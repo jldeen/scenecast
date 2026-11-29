@@ -1189,9 +1189,9 @@ PANELS.record = (panel, d) => {
       <div data-region="ai-run" class="ai-run"></div>
       <div data-region="ai-check"></div>
       <div class="rd-cols" aria-hidden="true"><span></span><span>Item</span><span>App</span><span>Time</span><span>State</span></div>
-      ${live ? '<div data-region="preshow" hidden></div>' : `<div class="sec">Pre-show</div>
-      <div data-region="preshow"></div>
-      <div data-region="install" class="install-steps"></div>`}
+      <div class="sec" ${live ? 'hidden' : ''}>Pre-show</div>
+      <div data-region="preshow" ${live ? 'hidden' : ''}></div>
+      <div data-region="install" class="install-steps" ${live ? 'hidden' : ''}></div>
       <div data-region="show"></div>
       ${copilotMode(d) ? `<details class="plan-edit" data-test="plan-edit"><summary>Edit the plan</summary>
         <p class="small muted" style="margin:8px 0">One step per line: <code>- Click "Plugins"</code>, <code>- Type "\u2026" in "Message"</code>, <code>- Press Enter</code>, <code>- Go to admin</code>, <code>- Wait for the answer</code>, <code>- You: \u2026</code> for something only you can do. <code>&gt;</code> lines are what to say. Steps that could send, save or change something ask you first.</p>
@@ -1980,6 +1980,7 @@ async function approveAndStart(id, plan, auto = null) {
   try { await call('ai_save', { id, plan }); await call('ai_approve', { id }); } catch { return; }
   if (auto && !(J(id).capture?.separate && J(id).capture?.profile === auto.profile)) return toast('Not started: the browser changed after the check', true);
   if (auto && (J(id).planEdits || 0) !== auto.edits) return toast('Not started: the plan changed after the check', true);
+  if (auto && !J(id).startAfterCheck) return toast('Not started: you turned off starting after the check', true);
   J(id).aiChain = null;
   const away = !!J(id).capture?.separate;
   const o = await step('ai-record', away ? 'ai_record_unattended' : 'ai_record', { id });
