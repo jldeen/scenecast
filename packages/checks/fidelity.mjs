@@ -735,7 +735,8 @@ try {
           const m = { ...d.ctl, frame: d.frame || undefined };
           await page.evaluate(([m, a]) => window.d1.reveal(m, a), [m, cp.app]); await sleep(200);
           const ctl = await locate(page, m, cp.app);
-          if (!ctl || !ctl.w) { bad.push(`${d.name}: control not on ${st}`); continue; }
+          // Recorded on another take of the screen (a citation in an answer that changed): its menu needs recording again.
+          if (!ctl || !ctl.w) { bad.push(`${d.name}: not on ${st} as the replica shows it: record that screen's clicks again (scenecast record side clicks)`); continue; }
           // The path's own next step on this screen (Show more connections opens the next screen): the click follows it.
           const at = await page.evaluate(([x, y, a]) => window.d1.clickAt(x, y, a), [ctl.x, ctl.y, cp.app]);
           if (at && at.step) { onPath++; continue; }

@@ -2,7 +2,7 @@
 // (window.__TAURI__.core.invoke) and their progress events; nothing here touches files or runs anything itself.
 import { explain } from './errors.js';
 import { runNow, makeAfterRun } from './run.js';
-import { plainQuotes, preflightDue, startsAfterCheck } from './record.js';
+import { plainQuotes, preflightDue, startsAfterCheck, asksLeft } from './record.js';
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -836,6 +836,7 @@ async function renderPanel() {
     el = $('#subpanel', panel);
     el.setAttribute('aria-labelledby', `tab-${S.tab}`);
   } else if ($('#tabs', panel)) panel.innerHTML = '';
+  if (S.tab !== 'record') delete panel.dataset.drawn;
   await PANELS[S.tab](el, d);
   renderRegions();
 }
@@ -1140,7 +1141,7 @@ function recShowRows(d) {
     const rev = AIS[d.id]?.review, differs = plan.flatMap(b => b.steps).filter(s => s.differs);
     // Changes left out when the plan was drafted (the app's pack can't undo them, or the control isn't the one her
     // script names), less any she has put back in the plan since.
-    const asks = (rev?.flags || []).filter(f => f.kind === 'needs-ok' && !(f.target && plan.some(b => b.steps.some(s => s.text.includes(`"${f.target}"`)))));
+    const asks = asksLeft(rev?.flags, plan.flatMap(b => b.steps));
     const from = rev?.from ? `Made from ${esc(rev.from)}, each step on the screens your demo shows.` : 'Copilot\u2019s plan.';
     return `<div class="sec">Show <span>${from} Read it, change anything, then approve.</span></div>
       ${differs.length ? `<div class="rd-row" data-test="plan-differs" data-count="${differs.length}">${mk('hold')}<div class="t"><b>${plural(differs.length, 'step')} ${differs.length === 1 ? 'isn\u2019t' : 'aren\u2019t'} quite what your script says</b><small>Copilot uses what the product shows. They\u2019re marked below.</small></div><span></span><span></span><span></span></div>` : ''}
@@ -1905,7 +1906,7 @@ function editedPlan() {
   const el = $('#ai-plan');
   if (!el) return '';
   const plan = plainQuotes(el.value);
-  if (plan !== el.value) el.value = plan;
+  if (plan !== el.value) { el.value = plan; el.dataset.dirty = '1'; }
   return plan;
 }
 async function saveAiField(field, value, id = S.id) {
@@ -2057,13 +2058,14 @@ const ACTIONS = {
     if (!plan.trim()) return toast('Draft the plan first', true);
     try { await saveAiFields(id); await call('ai_save', { id, plan }); } catch { return; }
     // The result is for the plan as it was sent: an edit while it runs makes it stale.
-    const profile = J(id).capture?.profile, sent = planText({ id });
+    const profile = J(id).capture?.profile, sent = plan;
     const o = await step('ai-check', 'ai_check_script', { id });
     if (!o) return;
     await loadAi(id); J(id)['ai-check'].checked = { plan: sent, profile }; renderRegions();
     // Asked to start when it passes: the plan it checked, unchanged since (in the editor, when it's this demo's).
     const now = S.id === id ? planText({ id }) : AIS[id]?.plan || '';
-    if (startsAfterCheck({ on: J(id).startAfterCheck, outcome: o, checked: sent, plan: now }) && J(id).capture?.profile === profile) {
+    // Still in the separate browser it checked in: never her own browser, with no click from her.
+    if (startsAfterCheck({ on: J(id).startAfterCheck, outcome: o, checked: sent, plan: now }) && J(id).capture?.separate && J(id).capture?.profile === profile) {
       toast('Nothing in the way: the recording starts');
       await approveAndStart(id, sent);
     }

@@ -9,6 +9,7 @@ import { CATALOG, explain } from '../ui/errors.js';
 const KNOWN = [
   ['not open: teams (a tab whose address has teams.cloud.microsoft), copilot (a tab whose address has copilot.cloud.microsoft). Open them in the browser the recorder is in, then start again', 'tabs-not-open'],
   ['no tab for admin (admin.cloud.microsoft)', 'tabs-not-open'],
+  ['The build stopped: 47 story rules matched nothing in this recording.', 'story-unmatched'],
   ['Copilot is recording another demo in the separate browser: this one opens fully once it\'s done', 'receiver-held'],
   ['signed in to a tenant, and the demo doesn\'t say which tenant to record in: add its domain as "tenant" to the profile\'s settings (~/.stuntdouble/capture/<profile>.json) or as capture.tenant in demo.json', 'no-demo-tenant'],
   ['not ready to record: no tab for admin (admin.cloud.microsoft)', 'tabs-not-open'],

@@ -673,10 +673,8 @@ pub(crate) fn own_out(cfg: &mut Value) {
     let elsewhere = cfg["out"]
         .as_str()
         .is_some_and(|o| o.starts_with('~') || Path::new(o).is_absolute());
-    if elsewhere {
-        if let Some(o) = cfg.as_object_mut() {
-            o.remove("out");
-        }
+    if elsewhere && let Some(o) = cfg.as_object_mut() {
+        o.remove("out");
     }
 }
 

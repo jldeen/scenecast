@@ -459,6 +459,13 @@ export default flow => {
         return window.d1.focus.locatePoint({ app: 'chat', states: ['chat-01-message'], find: 'A saved skill called zz-triage.' });
       });
       check('focus: a line ending in a bold name is found', !!bold, JSON.stringify(bold));
+      // The same words twice, one drawn over (the admin center's nav "Users" under a panel with its own "Users" tab).
+      const twice = await p3.evaluate(() => {
+        window.d1.doc('chat').body.insertAdjacentHTML('beforeend', '<p style="position:fixed;left:10px;top:200px;margin:0">zz-Users</p><div style="position:fixed;left:0;top:190px;width:300px;height:60px;background:#fff;z-index:9"></div><p style="position:fixed;left:400px;top:200px;margin:0">zz-Users</p>');
+        const l = window.d1.focus.locatePoint({ app: 'chat', states: ['chat-01-message'], find: 'zz-Users' });
+        return l && l.box;
+      });
+      check('focus: words shown twice land on the copy nothing covers', !!twice && twice[0] > 300, JSON.stringify(twice));
       await p3.close();
     }
     await b2.close();
