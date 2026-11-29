@@ -298,6 +298,7 @@ impl Library {
         if cfg["raw"].as_str().is_none_or(|r| r == default_raw) {
             cfg["raw"] = Value::from(format!("~/.scenecast/{new_id}/raw"));
         }
+        own_out(&mut cfg);
         fs::write(&file, serde_json::to_string_pretty(&cfg)? + "\n")?;
         if let Ok(mut manifest) = read_manifest(&to) {
             manifest.title = title;
@@ -666,6 +667,20 @@ pub fn copy_dir(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> std::io
     Ok(())
 }
 
+/// A demo's output folder is its own: one set outside its folder (another demo's, or the machine it was made on) goes,
+/// so the copy writes beside itself. Nov 27: an imported demo kept the exporter's, and a duplicate the original's.
+/// Read the same on every OS: a Mac's /Users/… shared to a Windows PC is outside the demo there too.
+pub(crate) fn own_out(cfg: &mut Value) {
+    let elsewhere = cfg["out"].as_str().is_some_and(|o| {
+        o.starts_with(['~', '/', '\\'])
+            || o.as_bytes().get(1) == Some(&b':')
+            || o.split(['/', '\\']).any(|c| c == "..")
+    });
+    if elsewhere && let Some(o) = cfg.as_object_mut() {
+        o.remove("out");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,6 +868,8 @@ mod tests {
         let mut cfg: Value =
             serde_json::from_slice(&fs::read(a.dir.join("demo.json")).unwrap()).unwrap();
         cfg["raw"] = Value::from(tmp.path().join("raw-hello").to_string_lossy().into_owned());
+        // Its output in a folder of its own, outside the demo: the copy gets its own (.out beside it).
+        cfg["out"] = Value::from(tmp.path().join("out-hello").to_string_lossy().into_owned());
         fs::write(a.dir.join("demo.json"), cfg.to_string()).unwrap();
         fs::create_dir_all(tmp.path().join("raw-hello")).unwrap();
         fs::write(
@@ -871,6 +888,21 @@ mod tests {
         );
         assert_ne!(a.port, b.port);
         assert_eq!(read_manifest(&b.dir).unwrap().title, "Hello again");
+        let bcfg: Value =
+            serde_json::from_slice(&fs::read(b.dir.join("demo.json")).unwrap()).unwrap();
+        assert!(bcfg.get("out").is_none(), "{bcfg}");
+        // A relative one that leaves the demo goes too; one inside it stays.
+        for (out, kept) in [
+            ("../shared-output", false),
+            ("build\\..\\..\\x", false),
+            ("/Users/someone/out", false),
+            ("C:\\Users\\someone\\out", false),
+            ("build/out", true),
+        ] {
+            let mut c = serde_json::json!({ "out": out });
+            own_out(&mut c);
+            assert_eq!(c.get("out").is_some(), kept, "{out}");
+        }
         // An explicit raw folder is shared, not copied: both demos point at the same recording.
         assert!(b.status.recorded);
 

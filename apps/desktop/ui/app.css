@@ -218,6 +218,9 @@ select.inline { width: auto; padding: 6px 10px; }
 .rd-foot svg.i { width: 15px; height: 15px; color: var(--muted); }
 .plan-edit { padding: 10px 20px 14px; border-top: 1px solid var(--rule); }
 .ai-run:not(:empty) { padding: 12px 20px; border-bottom: 1px solid var(--rule); }
+/* Start when the check passes: a quiet option under Run of show's buttons. */
+.check-start { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0; padding: 10px 20px; font-weight: 400; font-size: var(--t-label); color: var(--muted); border-bottom: 1px solid var(--rule); }
+.check-start input { margin: 0; }
 .install-steps:not(:empty) { padding: 6px 20px 16px; }
 .goal-row { display: flex; gap: 16px; align-items: flex-end; }
 .goal-row label { margin-bottom: 6px; }

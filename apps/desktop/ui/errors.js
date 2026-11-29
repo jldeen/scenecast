@@ -153,6 +153,11 @@ export const CATALOG = [
     title: () => 'Your disk is full', body: () => 'Free up some space, then try again.', action: () => null },
   { id: 'no-permission', test: /EACCES|EPERM|permission denied|operation not permitted/i,
     title: () => 'Scenecast can\u2019t write to its folder', body: () => 'Another app may be using it, or it\u2019s read-only. Try again in a moment.', action: () => null },
+  // A new take whose answers aren't the ones the demo's story rules were written for (Nov 27: 47 rules, a new take).
+  { id: 'story-unmatched', test: /story rules? matched nothing/i,
+    title: c => c.rules === 1 ? 'A line of your story doesn\u2019t match this recording' : `${c.rules || 'Some'} lines of your story don\u2019t match this recording`,
+    body: () => 'Copilot answered differently this time. Change those lines in Wording and dates, or record again.',
+    action: () => A('Open Wording and dates', { goto: 'edit' }) },
   { id: 'step-stopped', test: /the engine.s .+ (stopped|failed) .*exit|stopped with exit code|the build has errors|static export:|wrote no report|replica server stopped|worker stopped/i,
     title: c => `${c.step ? `${c.step}: ` : ''}something went wrong`, body: () => 'Scenecast stopped partway. The logs say what happened.',
     action: () => A('Show the logs', { action: 'show-logs' }) },
@@ -176,6 +181,7 @@ export function explain(message, ctx = {}) {
     // Record's own check already tried to fix it.
     checked: /^not ready to record/i.test(detail),
     url: (detail.match(/https?:\/\/\S+/) || [])[0]?.replace(/[).,]+$/, ''),
+    rules: +(detail.match(/(\d+) story rules? matched nothing/i) || [])[1] || 0,
   };
   if (!entry) return { id: 'unknown', title: c.step ? `${c.step}: something went wrong` : 'Something went wrong', body: 'Scenecast couldn\u2019t finish this. The details say what happened.', action: { label: 'Show the logs', action: 'show-logs' }, detail };
   return { id: entry.id, title: entry.title(c), body: entry.body(c), action: entry.action(c) || null, detail };

@@ -117,7 +117,10 @@ is put back as it started, before the run and after it. A run that stops part wa
 
 - **Sign in to it** once: its window opens on your screen, you sign in to the demo's apps, and it hides again.
 - **Check my script** first, about 7 minutes: it walks your plan there, changing nothing, and lists where a run would
-  stop and the steps it couldn't prove, each with what to fix.
+  stop and the steps it couldn't prove, each with what to fix. Tick **Start the recording when the check finds
+  nothing in the way**, and a check with nothing in the way starts the recording itself: no second click. Edit the plan
+  while it checks, and it doesn't start.
+- The separate browser never comes to the front, while it checks or records: what you type stays in your own app.
 - A step it can't prove, with no change after it, doesn't stop the run: it marks that beat and goes on. A change
   never follows a step it couldn't prove.
 

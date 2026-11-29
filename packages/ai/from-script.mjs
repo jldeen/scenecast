@@ -343,7 +343,7 @@ export function planFromTrack(track, { walker = null, apps = [], title, trace = 
         const pw = pack && packs.writeFor ? packWrite(packs.writeFor, pack, step, null, null) : null;
         if (pw && !undoable(pack, pw)) {
           S.refused = true;
-          flag('needs-ok', `${cap(formatStep(step))} in ${appTitle(S.app)}: it ${pw.what.split(/[;:(]/)[0].trim()}, and Scenecast can't put that back afterwards. Left out of the plan: add it back if you want it.`, { ...where(line), target: step.target });
+          flag('needs-ok', `${cap(formatStep(step))} in ${appTitle(S.app)}: it ${pw.what.split(/[;:(]/)[0].trim()}, and Scenecast can't put that back afterwards. Left out of the plan: add it back if you want it.`, { ...where(line), target: step.target, step: formatStep(step) });
           return drop();
         }
       }
@@ -464,7 +464,7 @@ export function planFromTrack(track, { walker = null, apps = [], title, trace = 
           ? `Copilot's plan clicks "${step.target}" for "${clean(hers).slice(0, 80)}", and clicking it ${what}. Your script doesn't name it. Left out of the plan: add it back if that's what you meant.`
           : other
           ? `Your script says "${said}", but that isn't on the screen. The closest is "${step.target}", and clicking it ${what}. Left out of the plan: add it back if that's what you meant.`
-          : `${cap(formatStep(step))} in ${appTitle(S.app)}: it ${what}, and Scenecast can't put that back afterwards. Left out of the plan: add it back if you want it.`, { ...where(line), target: step.target });
+          : `${cap(formatStep(step))} in ${appTitle(S.app)}: it ${what}, and Scenecast can't put that back afterwards. Left out of the plan: add it back if you want it.`, { ...where(line), target: step.target, step: formatStep(step) });
         // Nor is it the way to a later step: what it reaches, only it reaches.
         if (r.to) wrote.add(r.to);
         return drop();

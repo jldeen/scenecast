@@ -159,7 +159,8 @@ export const packChecked = packs => s => {
 // says so.
 // answer: the screen is what a write in this beat made (a prompt's answer, a save's card). A plan's proof there is never
 // the words the app wrote (a sentence, a quoted name: they change from run to run), so a run on another day finds it.
-// sent: a send in this beat made the screen (the new chat's name is its title).
+// sent: a send in this beat made the screen (the new chat's name is its title): true for the send itself, or, for a
+// step after it, the titles the screens before the send had (by then the screen before already has the new name).
 export const SENDS = /^sends\b/i;
 export function chooseProof(s, from, to, walker, { typed = [], next = null, live = null, first = [], answer = !!(s && s.writes), sent = SENDS.test((s && s.writes) || '') } = {}) {
   const rec = walker.screen(to);
@@ -180,7 +181,8 @@ export function chooseProof(s, from, to, walker, { typed = [], next = null, live
   // (A capture with no title of its own is named by its screen's id: that isn't one.)
   // Today's and the recording's: a live read can come before the app names the chat.
   const titlesNow = [...new Set([after.title, ...afters.map(a => a && a.title), rec && rec.title].filter(x => x && x !== to).map(pnorm))];
-  const madeTitles = sent ? titlesNow.filter(t => t && !before.some(b => b && pnorm(b.title || '') === t)) : [];
+  const base = (Array.isArray(sent) ? sent : before.map(b => b && b.title)).filter(Boolean).map(pnorm);
+  const madeTitles = sent ? titlesNow.filter(t => t && !base.includes(t)) : [];
   const titled = t => { const n = pnorm(t); return !!n && madeTitles.some(m => n === m || n.includes(m) || m.includes(n)); };
   const stable = t => !!t && /[a-z]/i.test(t) && !GREETING.test(String(t).trim()) && !titled(t) && !changes(t) && !(walker.written && walker.written(t)) && !(walker.unstable && walker.unstable(t, app)) && !(live && live.unstable && live.unstable(t)) && !typedIn(t);
   const proves = l => afters.every(sc => holds(sc, l) === true) && before.every(b => holds(b, l) === false);
@@ -238,7 +240,7 @@ export function chooseProof(s, from, to, walker, { typed = [], next = null, live
     for (const late of [false, true]) for (const digits of [false, true]) {
       // A number in what nearly all the site's screens show (its name: "Microsoft 365") doesn't change from screen to screen.
       const fine = t => stable(t) && (digits || !numbered(t) || frame.always.has(pnorm(t)));
-      const pick = l => msgOf(l) === late && textsOf(l).every(fine) && fromSound(l) && proves(l) && !(answer && l.kind === 'words' && answerLike(l.text));
+      const pick = l => msgOf(l) === late && textsOf(l).every(fine) && fromSound(l) && proves(l) && !(answer && (l.kind === 'words' || l.kind === 'gone') && textsOf(l).some(answerLike));
       const found = l => ({ lands: l, number: textsOf(l).some(t => numbered(t) && !frame.always.has(pnorm(t))), message: late });
       // The plan's own proof, while it still proves the step; where an app starts, words the rules only suggested
       // (no kind) come after its box.
@@ -343,16 +345,16 @@ export function proveLandings(plan, walker, flags = [], { checked = null } = {})
   if (!walker) return flags;
   const steps = plan.beats.flatMap((b, bi) => b.steps.map(s => [s, bi]));
   const typedAll = [...(walker.typedTexts ? walker.typedTexts() : []), ...steps.map(([s]) => s.kind === 'type' ? s.value : null).filter(Boolean)];
-  let cur = null, wrote = -1, sent = -1;
+  let cur = null, wrote = -1, sent = -1, base = [];
   for (const [k, [s, bi]] of steps.entries()) {
     if (s.writes) wrote = bi;
-    if (SENDS.test(s.writes || '')) sent = bi;
+    if (SENDS.test(s.writes || '')) { sent = bi; base = cur ? [walker.screen(cur), walker.shown && walker.shown(cur)].filter(Boolean).map(x => x.title) : []; }
     const to = s.lands && s.lands.screen, from = cur;
     if (!to) continue;
     cur = to;
     if (!walker.screen(to)) continue;
     const next = (steps.slice(k + 1).find(([x]) => !/^(wait|scroll)$/.test(x.kind)) || [])[0] || null;
-    const r = chooseProof(s, from, to, walker, { typed: typedAll.filter(v => !(s.kind === 'type' && v === s.value)), next, answer: wrote === bi, sent: sent === bi });
+    const r = chooseProof(s, from, to, walker, { typed: typedAll.filter(v => !(s.kind === 'type' && v === s.value)), next, answer: wrote === bi, sent: sent === bi && base });
     s.lands = { screen: to, ...r.lands, text: r.lands.kind === 'words' ? r.lands.text : null };
     if (r.differs && !s.differs) s.differs = r.differs;
     const flag = !r.lands.kind ? { kind: 'landing', text: `${formatStep(s)}: ${r.why}, so a run can't tell whether it worked` }
@@ -386,7 +388,9 @@ const sameProof = (a, b) => !!a && !!b && a.kind === b.kind && (a.state || null)
 //           needs, there now
 //   weak    the page changed, in a way the plan doesn't name (new words, another control, words gone), or by a number
 //   none    nothing a run can count on changed
-export function liveProof(s, { before = [], afters = [], next = null, typed = [], walker = null } = {}) {
+// sent: a send earlier in the step's beat made this screen (a Wait for the answer after Press Enter): the new chat's
+// name isn't a proof for this step either. The titles the screens before that send had (chooseProof's sent).
+export function liveProof(s, { before = [], afters = [], next = null, typed = [], walker = null, sent = SENDS.test((s && s.writes) || '') } = {}) {
   const screen = (s.lands && s.lands.screen) || null, reads = afters.filter(Boolean);
   if (!reads.length) return { lands: { screen, kind: null, text: null }, strength: 'none', why: "the page after it wasn't read" };
   const states = s.target && s.kind !== 'type' ? Object.keys(STATE).map(state => ({ kind: 'control', control: s.target, state })) : [];
@@ -395,7 +399,7 @@ export function liveProof(s, { before = [], afters = [], next = null, typed = []
   const flip = s.kind === 'click' && /^show (more|less)\b/i.exec(s.target || '');
   const toggled = flip ? [{ kind: 'control', control: s.target.replace(/^(show )(more|less)/i, (m, a, b) => a + ({ more: 'less', less: 'more', More: 'Less', Less: 'More' }[b] || b)), state: /^more$/i.test(flip[1]) ? 'open' : null }] : [];
   const expected = [...states, ...toggled, ...(next && next.target ? [{ kind: 'control', control: next.target, state: null }] : [])];
-  const r = chooseProof(s, null, screen, walker || NONE, { typed, next, first: expected, live: { afters: reads, befores: before.filter(Boolean), only: true } });
+  const r = chooseProof(s, null, screen, walker || NONE, { typed, next, first: expected, sent, live: { afters: reads, befores: before.filter(Boolean), only: true } });
   const l = r.lands, lands = { screen, ...l, text: l.kind === 'words' ? l.text : null };
   if (!l.kind) return { lands, strength: 'none', why: r.why };
   const own = s.lands && s.lands.kind ? s.lands : s.lands && s.lands.text ? { kind: 'words', text: s.lands.text } : null;

@@ -22,6 +22,22 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
 if (!['darwin', 'win32'].includes(process.platform)) { console.log('SKIP capture browser: macOS and Windows only'); process.exit(0); }
 if (!browserApp(channel)) { console.log(`SKIP no ${channel} installed`); process.exit(0); }
 
+// The app in front, as the system says (macOS: its bundle id; Windows: the foreground window's process). The capture
+// browser never takes it: Nov 27, it was the front app while Check my script ran, so what she typed went to it.
+function frontApp() {
+  if (process.platform === 'darwin') {
+    const asn = spawnSync('lsappinfo', ['front'], { encoding: 'utf8' }).stdout.trim();
+    const i = spawnSync('lsappinfo', ['info', '-only', 'bundleid', asn], { encoding: 'utf8' }).stdout || '';
+    return (/"CFBundleIdentifier"="([^"]+)"/.exec(i) || [])[1] || asn;
+  }
+  const ps = 'Add-Type -Name U -Namespace W -MemberDefinition \'[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);\'; $p = 0; [void][W.U]::GetWindowThreadProcessId([W.U]::GetForegroundWindow(), [ref]$p); if ($p) { (Get-Process -Id $p).ProcessName }';
+  return (spawnSync('powershell', ['-NoProfile', '-Command', ps], { encoding: 'utf8' }).stdout || '').trim();
+}
+const BROWSER = /chrome|edge/i, front0 = frontApp();
+const fronts = [];
+const inFront = what => fronts.push(`${what}: ${frontApp()}`);
+const stayedBack = () => BROWSER.test(front0) || fronts.every(f => !BROWSER.test(f.split(': ')[1]));
+
 const fx = startFixture({ chatPort: 47811, adminPort: 47812 });
 // A page that sends (POST) and reads (GET), and one with a closed shadow root.
 const seen = [];
@@ -43,6 +59,7 @@ try {
   console.log(`capture browser: ${JSON.stringify({ mode: info0.mode, fellBack: info0.fellBack, startMs: info0.startMs, ms: Date.now() - t0 })}`);
   check(`auto picks a mode that draws here (${platformWindow()} first)`, ['minimized', 'offscreen'].includes(info0.mode), JSON.stringify(info0.fellBack));
   check('nothing on the screen', info0.wins.every(w => w.state === 'minimized' || w.left <= -10000), JSON.stringify(info0.wins));
+  inFront('started');
 
   // An app at the demo's viewport, light, drawing, focused, never raised.
   const chat = await cb.open(fx.chat);
@@ -51,6 +68,7 @@ try {
   check('a page draws off the screen (rAF, timers)', p.raf >= 30 && p.timer250 < 400, JSON.stringify(p));
   check('at the demo\'s viewport', p.size[0] === 1600 && p.size[1] === 900 && p.dpr === 1, JSON.stringify(p));
   check('light, visible, focused', !p.dark && !p.hidden && p.focus, JSON.stringify(p));
+  inFront('a page open');
   // A shot at the demo's viewport and pixel ratio, whatever the display's; the page keeps its ratio after it.
   const shot = await chat.screenshot();
   const dims = [shot.readUInt32BE(16), shot.readUInt32BE(20)].join('x');
@@ -127,6 +145,8 @@ try {
   const n = await EXPOSE(sp);
   check('a closed shadow root handed to the page', n === 1 && await sp.evaluate(() => { const h = document.querySelector('x-closed'); return !!(window.__scShadow && window.__scShadow.get(h)); }), `found ${n}`);
   await sp.close();
+  inFront('the guard and a page that sends');
+  check(`it never comes to the front (was ${front0})`, stayedBack(), fronts.join('; '));
 } catch (e) { check('ran to the end', false, e.stack); }
 finally { await cb.close(); }
 

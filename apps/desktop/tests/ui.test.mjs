@@ -606,6 +606,21 @@ try {
   await click('mode-record');
   await waitFor('the run of show', () => exists('ai-record'), 20000).catch(() => false);
   await shot('16-plan');
+  // The plan editor while Record redraws (the check starting and ending): the editor, her edit, its caret and focus all
+  // stay. Nov 27: each redraw rebuilt it under her, and the open editor closed.
+  {
+    await b.execute(() => { document.querySelector('[data-test="plan-edit"]').open = true; });
+    const ed = await el('ai-plan-text');
+    await ed.addValue('x');
+    await b.execute(() => { const t = document.querySelector('[data-test="ai-plan-text"]'); window.__planEd = t; t.focus(); t.setSelectionRange(3, 3); });
+    // A redraw with nothing clicked on screen: the choice of browser set again, which also checks Record again.
+    await b.execute(() => document.querySelector('[data-test="separate-off"]').click());
+    await waitFor('Record checked again', async () => !(await exists('preflight-result')), 20000).catch(() => false);
+    await waitFor('the check to end', () => exists('preflight-result'), 120000).catch(() => false);
+    const kept = await b.execute(() => { const t = document.querySelector('[data-test="ai-plan-text"]'); return { same: t === window.__planEd, focused: document.activeElement === t, edit: /x$/.test(t.value), caret: t.selectionStart, open: document.querySelector('[data-test="plan-edit"]').open }; });
+    check('Record redraws without taking the plan editor away: the edit, the caret and focus stay', kept.same && kept.focused && kept.edit && kept.caret === 3 && kept.open, JSON.stringify(kept));
+    await b.execute(() => { const t = document.querySelector('[data-test="ai-plan-text"]'); t.value = t.value.replace(/x$/, ''); });
+  }
   await chat.bringToFront();
   // As on a Mac with the browser in front: the covered app window gets no animation frames (found on Jessica's Mac,
   // where the app sat on "Starting…" and the "May I?" never showed). Progress and questions must show anyway.

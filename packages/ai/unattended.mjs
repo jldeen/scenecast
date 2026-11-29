@@ -25,7 +25,7 @@ import { approval as approvalOf } from './make.mjs';
 import { liveWalker, walkerPacks } from './live.mjs';
 import { runReset, fillApi, setBefore, setBeforeProblem, claimScreen, checkClaim, checkLines } from './reset-run.mjs';
 import { leaveOutOf, leaveOn, leaveLog, leftFor, leaveApps, leaveFailure } from './leave-run.mjs';
-import { liveProof, writeGate, proofWords } from './landing.mjs';
+import { liveProof, writeGate, proofWords, SENDS } from './landing.mjs';
 import { forgetLastTake } from './finish.mjs';
 import { keepLastTake, endTake } from './take.mjs';
 import { walkerFromDemo } from './walker.mjs';
@@ -496,6 +496,9 @@ export async function recordUnattended({ demo, emit = () => {}, cmd: viaCmd, pac
     // reset after, and lists the step in run.needsYou.
     const recWalker = (() => { try { return walkerFromDemo(demo); } catch (e) { return null; } })();
     const flat = plan.beats.flatMap((b, bi) => b.steps.map((s, si) => ({ bi, si, s })));
+    // A send earlier in the beat, this step included: the screen's title is the name the app gave the new chat. The
+    // titles the screens before the beat's send had.
+    const sentIn = {};
     const nextActing = (bi, si) => { const i = flat.findIndex(x => x.bi === bi && x.si === si); return ((flat.slice(i + 1).find(x => x.s.target && /^(click|type|press|hover)$/.test(x.s.kind))) || {}).s || null; };
     // Each read in the reader's shape, what she leaves out of the replica marked left (never a proof).
     const screensOf = (reads, id) => (reads || []).map(r => { try { return leftFor(lo, id, readScreen(r.docs)); } catch (e) { return null; } }).filter(Boolean);
@@ -612,7 +615,9 @@ export async function recordUnattended({ demo, emit = () => {}, cmd: viaCmd, pac
       const afters = await w.reads(app).catch(() => []);
       lastReads[app] = afters;
       if (!c.ok) return { kind: c.kind, why: c.why, ...(wr ? { write: true } : {}) };
-      const lp = liveProof(step, { before: screensOf(before, step.kind === 'app' ? prev : app), afters: screensOf(afters, app), next: nextActing(bi, si), typed: typedSoFar.filter(t => t !== step.value), walker: recWalker });
+      const was = screensOf(before, step.kind === 'app' ? prev : app);
+      if (SENDS.test(step.writes || '')) sentIn[bi] = was.filter(Boolean).map(x => x.title);
+      const lp = liveProof(step, { before: was, afters: screensOf(afters, app), next: nextActing(bi, si), typed: typedSoFar.filter(t => t !== step.value), walker: recWalker, sent: sentIn[bi] || false });
       const byCheck = !!(checked && checked.ok);
       // A wait, a hover, a scroll or a step group's expand moves nothing: after a proven step, or one its own exact
       // control proved, the screen is still the proven one ("carried": writeGate counts it as proven).

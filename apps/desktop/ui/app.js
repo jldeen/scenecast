@@ -2,6 +2,7 @@
 // (window.__TAURI__.core.invoke) and their progress events; nothing here touches files or runs anything itself.
 import { explain } from './errors.js';
 import { runNow, makeAfterRun } from './run.js';
+import { plainQuotes, preflightDue, startsAfterCheck, asksLeft } from './record.js';
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -232,7 +233,7 @@ async function step(job, cmd, args, after) {
     if (x && !(S.view === 'demo' && S.id === id && tabJobs(S.tab).includes(job))) toast(`${x.title}. ${x.body}`, true);
     J(id)[job].error = msg;
   } finally {
-    if (mine()) { delete J(id).running[job]; delete J(id).owned[job]; }
+    if (mine()) { delete J(id).running[job]; delete J(id).owned[job]; J(id)[job].endedAt = Date.now(); }
     await refreshDemo(id);
     rerender();
   }
@@ -835,6 +836,7 @@ async function renderPanel() {
     el = $('#subpanel', panel);
     el.setAttribute('aria-labelledby', `tab-${S.tab}`);
   } else if ($('#tabs', panel)) panel.innerHTML = '';
+  if (S.tab !== 'record') delete panel.dataset.drawn;
   await PANELS[S.tab](el, d);
   renderRegions();
 }
@@ -867,7 +869,7 @@ function keepTyped(root) {
 }
 // Only what changed is changed: a status line ticking over doesn't replace the buttons beside it (a click on a button
 // that was just replaced is lost), and pictures already shown aren't loaded again.
-function morph(from, to) {
+function morph(from, to, keepRegions = false) {
   const a = [...from.childNodes], b = [...to.childNodes];
   if (a.length !== b.length) return from.replaceChildren(...b);
   a.forEach((x, i) => {
@@ -875,10 +877,12 @@ function morph(from, to) {
     if (x.nodeType !== y.nodeType || x.nodeName !== y.nodeName) return from.replaceChild(y, x);
     if (x.nodeType !== 1) { if (x.nodeValue !== y.nodeValue) x.nodeValue = y.nodeValue; return; }
     if (x.isEqualNode(y)) return;
-    // A Details the presenter opened stays open.
-    for (const { name } of [...x.attributes]) if (!y.hasAttribute(name) && !(name === 'open' && x.nodeName === 'DETAILS')) x.removeAttribute(name);
+    // A Details the presenter opened stays open, and a field she's editing stays marked unsaved.
+    for (const { name } of [...x.attributes]) if (!y.hasAttribute(name) && !(name === 'open' && x.nodeName === 'DETAILS') && name !== 'data-dirty') x.removeAttribute(name);
     for (const { name, value } of [...y.attributes]) if (x.getAttribute(name) !== value) x.setAttribute(name, value);
-    morph(x, y);
+    // A panel drawn again in place: its regions keep what they show (renderRegions brings them up to date).
+    if (keepRegions && x.dataset.region !== undefined && x.dataset.region === y.dataset.region) return;
+    morph(x, y, keepRegions);
   });
 }
 
@@ -1137,7 +1141,7 @@ function recShowRows(d) {
     const rev = AIS[d.id]?.review, differs = plan.flatMap(b => b.steps).filter(s => s.differs);
     // Changes left out when the plan was drafted (the app's pack can't undo them, or the control isn't the one her
     // script names), less any she has put back in the plan since.
-    const asks = (rev?.flags || []).filter(f => f.kind === 'needs-ok' && !(f.target && plan.some(b => b.steps.some(s => s.text.includes(`"${f.target}"`)))));
+    const asks = asksLeft(rev?.flags, plan.flatMap(b => b.steps));
     const from = rev?.from ? `Made from ${esc(rev.from)}, each step on the screens your demo shows.` : 'Copilot\u2019s plan.';
     return `<div class="sec">Show <span>${from} Read it, change anything, then approve.</span></div>
       ${differs.length ? `<div class="rd-row" data-test="plan-differs" data-count="${differs.length}">${mk('hold')}<div class="t"><b>${plural(differs.length, 'step')} ${differs.length === 1 ? 'isn\u2019t' : 'aren\u2019t'} quite what your script says</b><small>Copilot uses what the product shows. They\u2019re marked below.</small></div><span></span><span></span><span></span></div>` : ''}
@@ -1159,7 +1163,7 @@ const PANELS = {};
 PANELS.record = (panel, d) => {
   const sent = copilotMode(d) || coachMode(d) || d.mode === 'script';
   const live = recState(d).recording || recState(d).aiOn;
-  panel.innerHTML = `<div data-region="record-error"></div>
+  const html = `<div data-region="record-error"></div>
     ${copilotMode(d) || coachMode(d) ? '<div data-region="copilot-mini"></div>' : ''}
     ${copilotMode(d) ? `<section class="card goal" aria-label="What should the demo show?">
       <div class="goal-row"><div class="grow"><label for="ai-goal">What should the demo show? <span class="hint">One line is enough. Your talk track helps.</span></label>
@@ -1182,17 +1186,22 @@ PANELS.record = (panel, d) => {
       <div data-region="ai-run" class="ai-run"></div>
       <div data-region="ai-check"></div>
       <div class="rd-cols" aria-hidden="true"><span></span><span>Item</span><span>App</span><span>Time</span><span>State</span></div>
-      ${live ? '<div data-region="preshow" hidden></div>' : `<div class="sec">Pre-show</div>
-      <div data-region="preshow"></div>
-      <div data-region="install" class="install-steps"></div>`}
+      <div class="sec" ${live ? 'hidden' : ''}>Pre-show</div>
+      <div data-region="preshow" ${live ? 'hidden' : ''}></div>
+      <div data-region="install" class="install-steps" ${live ? 'hidden' : ''}></div>
       <div data-region="show"></div>
       ${copilotMode(d) ? `<details class="plan-edit" data-test="plan-edit"><summary>Edit the plan</summary>
         <p class="small muted" style="margin:8px 0">One step per line: <code>- Click "Plugins"</code>, <code>- Type "\u2026" in "Message"</code>, <code>- Press Enter</code>, <code>- Go to admin</code>, <code>- Wait for the answer</code>, <code>- You: \u2026</code> for something only you can do. <code>&gt;</code> lines are what to say. Steps that could send, save or change something ask you first.</p>
-        <label for="ai-plan" class="visually-hidden">Plan</label><textarea id="ai-plan" class="plan" data-test="ai-plan-text" data-save="plan"></textarea></details>` : ''}
+        <label for="ai-plan" class="visually-hidden">Plan</label><textarea id="ai-plan" class="plan" data-test="ai-plan-text" data-save="plan" spellcheck="false" autocorrect="off" autocapitalize="off" autocomplete="off"></textarea></details>` : ''}
       ${!copilotMode(d) && !coachMode(d) && !live ? `<div class="rd-foot small muted">${I.spark} Copilot can also coach you as you click: the next step and what to say. <button class="alink small" data-action="set-mode" data-mode-to="coach" data-test="mode-coach">Coach me</button></div>` : ''}
     </section>
     <div data-region="ai-after"></div>
     ${sent ? `<details class="card sent"><summary>What was sent to Copilot</summary><div data-region="ai-sent"></div></details>` : ''}`;
+  // Drawn again in place, not rebuilt: a check starting or ending redraws Record, and rebuilding it took the plan editor
+  // away while she typed in it (her caret, the open editor and its unsaved mark went with it).
+  const key = `record:${d.id}`;
+  if (panel.dataset.drawn === key) { const next = document.createElement('section'); next.innerHTML = html; morph(panel, next, true); }
+  else { panel.innerHTML = html; panel.dataset.drawn = key; }
   if (aiMode(d.mode)) loadAi(d.id);
   if (copilotMode(d)) invoke('capture_profiles', { id: d.id }).then(c => { J(d.id).capture = c; renderRegions(); }).catch(() => {});
   // The rundown (talk track beats), the profiles (who, and whether to ask which), and a quiet check (no fixes):
@@ -1200,8 +1209,7 @@ PANELS.record = (panel, d) => {
   invoke('rundown', { id: d.id }).then(r => { J(d.id).rundown = r; renderRegions(); }).catch(() => {});
   if (!J(d.id).profiles) invoke('browser_profiles', { id: d.id }).then(p => { J(d.id).profiles = p; renderRegions(); }).catch(() => {});
   const pf = J(d.id).preflight;
-  const stale = !pf?.startedAt || Date.now() - pf.startedAt > 120000;
-  if (stale && !busy(d.id) && !recState(d).recording) setTimeout(() => { if (S.id === d.id && S.tab === 'record' && !busy(d.id)) step('preflight', 'preflight', { fix: false }); }, 0);
+  if (preflightDue(pf) && !busy(d.id) && !recState(d).recording) setTimeout(() => { if (S.id === d.id && S.tab === 'record' && !busy(d.id)) step('preflight', 'preflight', { fix: false }); }, 0);
 };
 
 // ---- The AI modes on the Record step -----------------------------------------------------------------------------
@@ -1242,6 +1250,8 @@ Object.assign(REGIONS, {
   },
   'ai-check'(d) {
     if (!separate(d)) return '';
+    const opt = planBeats(planText(d)).length && !running('ai-record', d.id) ? `<label class="small check-start"><input type="checkbox" id="ai-check-start" data-test="ai-check-start" ${J(d.id).startAfterCheck ? 'checked' : ''}> Start the recording when the check finds nothing in the way</label>` : '';
+    return opt + (() => {
     const j = J(d.id)['ai-check'] || {};
     // A result is for the plan and profile it checked: after either changes, check again.
     if (!running('ai-check', d.id) && j.checked && (j.checked.plan !== planText(d) || j.checked.profile !== J(d.id).capture?.profile)) return '';
@@ -1252,6 +1262,7 @@ Object.assign(REGIONS, {
     if (!o.stops.length && !o.marks.length) return `<div class="notice ok" data-test="ai-check-done" data-stops="0" data-marks="0"><div><strong>Nothing in the way.</strong> Every step it could walk landed where your plan says.${later}</div></div>`;
     return `<div class="notice ${o.stops.length ? 'warn' : 'info'}" data-test="ai-check-done" data-stops="${o.stops.length}" data-marks="${o.marks.length}"><div><strong>${o.stops.length ? `It would stop ${plural(o.stops.length, 'time')}` : 'It would record to the end'}</strong>${o.marks.length ? `, and mark ${plural(o.marks.length, 'step')} it couldn\u2019t prove` : ''}. Fix these in the plan, then check again.${later}
       <ul>${o.stops.map(x => checkItem('stop', x)).join('')}${o.marks.map(x => checkItem('mark', x)).join('')}</ul></div></div>`;
+    })();
   },
   'ai-plan-progress'(d) {
     const j = J(d.id)['ai-plan'] || {};
@@ -1890,6 +1901,14 @@ PANELS.export = async (panel, d) => {
 // ---- Actions -----------------------------------------------------------------------------------------------------
 
 // The checks for only what changed: after a build, an edit or a new script. Never the whole checklist (that's Export).
+// The plan in the editor, its steps' quotes as the engine pairs them (smart quotes turned back), shown as saved.
+function editedPlan() {
+  const el = $('#ai-plan');
+  if (!el) return '';
+  const plan = plainQuotes(el.value);
+  if (plan !== el.value) { el.value = plan; el.dataset.dirty = '1'; }
+  return plan;
+}
 async function saveAiField(field, value, id = S.id) {
   AIS[id] = await call('ai_save', { id, [field]: value });
 }
@@ -1898,12 +1917,34 @@ async function saveAiFields(id = S.id) {
   if (!goal && !source) return;
   AIS[id] = await call('ai_save', { id, goal: goal ? goal.value : null, source: source ? source.value : null });
 }
-document.addEventListener('input', e => { if (e.target.dataset.save) e.target.dataset.dirty = '1'; if (e.target.id === 'ai-plan') scheduleRegions(); if ('appUrl' in e.target.dataset) createLabel(); });
+document.addEventListener('input', e => { if (e.target.dataset.save) e.target.dataset.dirty = '1'; if (e.target.id === 'ai-plan') { J(S.id).planEdits = (J(S.id).planEdits || 0) + 1; scheduleRegions(); } if ('appUrl' in e.target.dataset) createLabel(); });
 document.addEventListener('change', e => {
+  if (e.target.id === 'ai-check-start') { J(S.id).startAfterCheck = e.target.checked; return; }
   const f = e.target.dataset.save;
   if (!f || f === 'plan' || S.view !== 'demo') return;
   saveAiField(f, e.target.value).then(() => { delete e.target.dataset.dirty; }).catch(() => {});
 });
+// Approving is the plan as it is now, for the demo it was approved for (not whichever is open by the time a check
+// ends): its writes included. Any edit after this needs approving again.
+// auto: the check's start, for one that starts by itself ({ profile, edits }): it runs only in that separate browser,
+// still chosen after the plan is saved and approved, with no edit to the plan since the check.
+async function approveAndStart(id, plan, auto = null) {
+  try { await call('ai_save', { id, plan }); await call('ai_approve', { id }); } catch { return; }
+  if (auto && !(J(id).capture?.separate && J(id).capture?.profile === auto.profile)) return toast('Not started: the browser changed after the check', true);
+  if (auto && (J(id).planEdits || 0) !== auto.edits) return toast('Not started: the plan changed after the check', true);
+  if (auto && !J(id).startAfterCheck) return toast('Not started: you turned off starting after the check', true);
+  J(id).aiChain = null;
+  const away = !!J(id).capture?.separate;
+  const o = await step('ai-record', away ? 'ai_record_unattended' : 'ai_record', { id });
+  loadAi(id);
+  // Copilot's run stays on screen (what it did, what it asked); the replica is made meanwhile, a link away. A run in
+  // the separate browser writes no talk track: the finish makes the guide's from the plan (in her browser, the run
+  // writes its own, beat for beat). One that stopped before it recorded anything leaves the replica as it was.
+  // One that stopped part way: its beats weren't all recorded, so no finish from the whole plan.
+  const built = !!S.demos.find(x => x.id === id)?.status.built;
+  J(id).keptReplica = !!(o && away && o.stopped && built);
+  if (makeAfterRun(o, { away, built })) await makeReplica(id, { finish: away && !o.stopped });
+}
 async function quickChecks(id = S.id) {
   if (!S.demos.find(x => x.id === id)?.status.built) return;
   return step('checks', 'run_checks', { quick: true, id });
@@ -1998,21 +2039,10 @@ const ACTIONS = {
   },
   'ai-record': async () => {
     const id = S.id;
-    const plan = $('#ai-plan')?.value || '';
+    const plan = editedPlan();
     if (!plan.trim()) return toast('Draft the plan first', true);
-    // Approving is the plan as it is now: its writes included. Any edit after this needs approving again.
-    try { await saveAiFields(id); await call('ai_save', { id, plan }); await call('ai_approve', { id }); } catch { return; }
-    J(id).aiChain = null;
-    const away = !!J(id).capture?.separate;
-    const o = await step('ai-record', away ? 'ai_record_unattended' : 'ai_record', {});
-    loadAi(id);
-    // Copilot's run stays on screen (what it did, what it asked); the replica is made meanwhile, a link away. A run in
-    // the separate browser writes no talk track: the finish makes the guide's from the plan (in her browser, the run
-    // writes its own, beat for beat). One that stopped before it recorded anything leaves the replica as it was.
-    // One that stopped part way: its beats weren't all recorded, so no finish from the whole plan.
-    const built = !!S.demos.find(x => x.id === id)?.status.built;
-    J(id).keptReplica = !!(o && away && o.stopped && built);
-    if (makeAfterRun(o, { away, built })) await makeReplica(id, { finish: away && !o.stopped });
+    try { await saveAiFields(id); } catch { return; }
+    await approveAndStart(id, plan);
   },
   'ai-stop': () => call('ai_stop', { id: S.id }).then(() => toast('Stopping: what was recorded is kept')),
   separate: async t => {
@@ -2029,13 +2059,21 @@ const ACTIONS = {
   },
   'ai-check': async () => {
     const id = S.id;
-    const plan = $('#ai-plan')?.value || '';
+    const plan = editedPlan();
     if (!plan.trim()) return toast('Draft the plan first', true);
     try { await saveAiFields(id); await call('ai_save', { id, plan }); } catch { return; }
     // The result is for the plan as it was sent: an edit while it runs makes it stale.
-    const profile = J(id).capture?.profile, sent = planText({ id });
-    const o = await step('ai-check', 'ai_check_script', {});
-    if (o) { await loadAi(id); J(id)['ai-check'].checked = { plan: sent, profile }; renderRegions(); }
+    const profile = J(id).capture?.profile, sent = plan, edits = J(id).planEdits || 0;
+    const o = await step('ai-check', 'ai_check_script', { id });
+    if (!o) return;
+    await loadAi(id); J(id)['ai-check'].checked = { plan: sent, profile }; renderRegions();
+    // Asked to start when it passes: the plan it checked, unchanged since (in the editor, when it's this demo's).
+    const now = S.id === id ? planText({ id }) : AIS[id]?.plan || '';
+    // Still in the separate browser it checked in: never her own browser, with no click from her.
+    if (startsAfterCheck({ on: J(id).startAfterCheck, outcome: o, checked: sent, plan: now }) && (J(id).planEdits || 0) === edits && J(id).capture?.separate && J(id).capture?.profile === profile) {
+      toast('Nothing in the way: the recording starts');
+      await approveAndStart(id, sent, { profile, edits });
+    }
   },
   'coach-start': async () => {
     const id = S.id;

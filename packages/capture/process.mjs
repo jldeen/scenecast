@@ -890,11 +890,14 @@ for (const file of files) {
   JWT.lastIndex = 0;
 }
 for (const f of readdirSync(ASSETS)) if (/<script/i.test(readFileSync(join(ASSETS, f)).toString('latin1'))) leaks.push('assets/' + f + ' script');
-if (HOOK) { for (const u of HOOK.unused()) leaks.push('build hook: matched nothing: ' + u); report.hook = HOOK.report(); }
+const story = HOOK ? HOOK.unused() : [];
+if (HOOK) { for (const u of story) leaks.push('build hook: matched nothing: ' + u); report.hook = HOOK.report(); }
 for (const u of PACK_RULES.unused()) leaks.push('app pack rule matched nothing: ' + u);
 report.packs = { used: flow.packs || [], rules: PACK_RULES.report() };
 const ms = Date.now() - T0;
 console.log(JSON.stringify({ ...report, edits: EDITS.map(e => `${e.n}× ${e.what.slice(0, 50)}`), assets: used.size, missing: [...missing].slice(0, 40), missingCount: missing.size, leaks, ms }, null, 1));
+// The build's reason, in one line the app shows: a take whose answers aren't the ones the demo's story was written for.
+if (leaks.length && story.length) console.log(`error: ${story.length} story rule${story.length === 1 ? '' : 's'} matched nothing in this recording`);
 if (leaks.length) process.exit(1);
 // The manifest: what this build read (so an unchanged build is skipped and the server knows what's built in), and
 // what changed (for the quick check). Not written when --only built part of it.

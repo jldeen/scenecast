@@ -180,15 +180,23 @@ export function createFocus({ stage, points, current, docsOf, openGroup, groupBu
           if (nodes.length && nodes[nodes.length - 1][0].parentElement !== el && !/\s$/.test(all) && !/^[.,;:!?)]/.test(N(n.data))) all += ' ';
           nodes.push([n, all.length]); all += N(n.data);
         }
-        let m, from = 0;
+        let m, from = 0, covered = null;
         while ((m = re.exec(all.slice(from)))) {
           const a = from + m.index, z = a + m[0].length; from = Math.max(z, a + 1);
           const at = k => { let i = nodes.length - 1; while (i > 0 && nodes[i][1] > k) i--; return [nodes[i][0], k - nodes[i][1]]; };
           const rg = d.createRange(), [sn, so] = at(a), [en, eo] = at(z - 1); rg.setStart(sn, Math.min(so, sn.length)); rg.setEnd(en, Math.min(eo + 1, en.length));
           const o = off(d);
-          const rects = [...rg.getClientRects()].filter(r => r.width > 1 && r.height > 1).map(r => place(o, r));
-          if (rects.length) return { el: sn.parentElement, rects, hit: { range: rg } };
+          const own = [...rg.getClientRects()].filter(r => r.width > 1 && r.height > 1);
+          const rects = own.map(r => place(o, r));
+          if (!rects.length) continue;
+          // The same words twice (the admin center's nav "Users" under a panel with its own "Users" tab): the one
+          // nothing is drawn over, else the first.
+          const r0 = own[0], hit = d.elementFromPoint(r0.left + r0.width / 2, r0.top + r0.height / 2);
+          const found = { el: sn.parentElement, rects, hit: { range: rg } };
+          if (!hit || rg.intersectsNode(hit) || hit.contains(sn)) return found;
+          covered = covered || found;
         }
+        if (covered) return covered;
       }
       return null;
     };

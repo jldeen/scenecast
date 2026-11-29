@@ -357,8 +357,10 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     // a signed-in one keeps the real keychain, so its cookies stay encrypted with it.
     ...(process.platform === 'darwin' && (mockKeychain ?? (throwaway && !!process.env.CI)) ? ['--use-mock-keychain'] : []),
     // The window it starts with is only an anchor: small, so the system never opens it maximized (one bigger than
-    // the display does, and a maximized window won't minimize).
-    ...extraFlags, '--window-size=800,600', 'about:blank'];
+    // the display does, and a maximized window won't minimize). Off the screen it starts with none: the window Chrome
+    // opens as it starts takes the front (measured on macOS and Windows: the presenter's typing went to it, Nov 27), and
+    // the anchor is made after, in the background, as every page's window is.
+    ...extraFlags, '--window-size=800,600', ...(mode === 'visible' || mode === 'headless' ? ['about:blank'] : ['--no-startup-window'])];
   const t0 = Date.now();
   const chromeLog = join(dir, 'chrome.log');
   let child = null, direct = false;
@@ -410,6 +412,10 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   const ctx = browser.contexts()[0];
   const top = await browser.newBrowserCDPSession();
   if (extension) await top.send('Extensions.loadUnpacked', { path: extension });
+  if (!ctx.pages().length) {
+    await top.send('Target.createTarget', { url: 'about:blank', newWindow: true, background: true, width: 800, height: 600, ...(mode === 'offscreen' ? OFF : { windowState: 'minimized' }) });
+    for (let i = 0; i < 100 && !ctx.pages().length; i++) await sleep(50);
+  }
   const place = async (targetId, st) => {
     const w = await top.send('Browser.getWindowForTarget', { targetId }).catch(() => null);
     if (!w) return null;

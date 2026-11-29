@@ -119,6 +119,9 @@ test('a start screen that isn\'t as the plan has it, a write after a miss, and a
   assert.deepEqual(r.stops.map(x => [x.beat, x.step]), [[2, 4]]);
   const quoted = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: chat-saved · "Your skill is saved and ready to use"\n`);
   assert.match(predictStops(quoted, { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }] }] }, { writeKnown: known }).stops[0].why, /words the app makes up/);
+  // A gone proof whose words are the app's (the answer it wrote, gone or still there) is made up too.
+  const goneQuoted = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: chat-saved · gone "Save skill", still "Your skill is saved and ready to use"\n`);
+  assert.match(predictStops(goneQuoted, { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }] }] }, { writeKnown: known }).stops[0].why, /words the app makes up/);
   // A send proven by the name the app gave the new chat (the recorded screen's title), or by a greeting.
   const titled = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Press Enter — ask first\n  Writes: sends prompt 1 · chat:new-task\n  Lands on: chat-answer · "Kestrel PO-450101 Ship-Date Risk Summary"\n`);
   const sent = { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }] }] };
@@ -142,6 +145,11 @@ test('a start screen that isn\'t as the plan has it, a write after a miss, and a
   // A save that goes to a page with its own fixed title isn't flagged: only a send names a chat.
   const moved = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to notes\n  Lands on: notes-new · "New note"\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: notes-saved · "Saved notes"\n`);
   assert.deepEqual(predictStops(moved, sent, { writeKnown: known, titleOf: id => id === 'notes-saved' ? 'Saved notes' : 'New note' }).stops, []);
+  // A step after the send, proven by that name (a short one, not an answer's), can't prove the next write either.
+  const waited = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Press Enter — ask first\n  Writes: sends prompt 1 · chat:new-task\n  Lands on: chat-answer · control "Message Copilot"\n- Wait for the answer\n  Lands on: chat-answer · gone "Generating response", still "Supplier delay analysis"\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: chat-saved · control "Message Copilot"\n`);
+  const three = { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }, { status: 'after-write' }, { status: 'write' }] }] };
+  const w = predictStops(waited, three, { writeKnown: known, titleOf: id => id === 'chat-answer' ? 'Supplier delay analysis' : 'New chat' });
+  assert.deepEqual([w.marks.map(x => [x.beat, x.step]), w.stops.map(x => [x.beat, x.step])], [[[1, 3]], [[1, 4]]]);
   const hello = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Press Enter — ask first\n  Writes: sends prompt 1 · chat:new-task\n  Lands on: chat-answer · "Good morning"\n`);
   assert.match(predictStops(hello, sent, { writeKnown: known }).stops[0].why, /words the app makes up \("Good morning"\)/);
 });

@@ -25,6 +25,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/^-+|-+$/g, '') || 'point';
 const freePort = () => new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 
+// What focus.json keeps: the plan's own points when it has them (the Focus lines she approved), and then none of the
+// script's guesses (Nov 27: 40 of them landed on top of her 34, several on the wrong beat); else the script's points.
+// Points she added in the editor stay either way.
+export function focusToWrite(fresh, kept) {
+  return kept.some(p => p.source === 'plan') ? kept : [...fresh, ...kept];
+}
+
 export async function startServer(dir) {
   const port = await freePort();
   const p = spawn(process.execPath, [__at('player', 'serve.mjs'), '--demo', dir, '--port', String(port)], { stdio: 'ignore', env: { ...process.env, REPLICA_NO_OPEN: '1' } });
@@ -88,11 +95,19 @@ export async function runScript({ demo, file, url = null, matcher: matcherSpec, 
 
     // 4 · Focus points, checked in the replica.
     const points = [], ids = new Set(readFocusJson(demo.dir).points.filter(p => p.source !== 'script').map(p => p.id));
+    // A demo made from a plan has its points (its Focus lines): a line's points are the plan's for that line, checked
+    // and cued as the replica plays them, and no guesses (focusToWrite).
+    const planPts = readFocusJson(demo.dir).points.filter(p => p.source === 'plan');
     const lines = [];
+    // A plan point's screen: where its beat has its state.
+    const posOf = p => { const on = seq.map((x, k) => k).filter(k => seq[k].state === p.states[0] && seq[k].app === p.app); return on.find(k => beatAt(k, beatsAt) === p.beat) ?? on[0] ?? -1; };
     for (const [i, line] of script.lines.entries()) {
-      const r = results[i], at = seq[r.pos], st = at.state, app = at.app;
+      // A line with plan points is on their screen, not the one the matcher guessed: the sheet and the cue sheet
+      // take her there, and the points show on it.
+      const r = results[i], own = planPts.filter(p => p.line === line.id), planAt = own.length ? posOf(own[0]) : -1;
+      const pos = planAt >= 0 ? planAt : r.pos, at = seq[pos], st = at.state, app = at.app;
       await goTo(page, app, st);
-      const found = await page.evaluate(async ({ app, picks, W, H }) => {
+      const found = planAt >= 0 ? [] : await page.evaluate(async ({ app, picks, W, H }) => {
         const m = await import('/app/focus-target.js');
         const root = window.d1.doc(app), { items, els } = m.items(root);
         const locate = t => window.d1.focus.locatePoint(t);
@@ -129,7 +144,8 @@ export async function runScript({ demo, file, url = null, matcher: matcherSpec, 
         ids.add(id);
         pts.push({ id, beat: beatAt(r.pos, beatsAt), app, states: [st], ...(d.target.find ? { find: d.target.find } : { union: d.target.union }), mark: d.mark, ...(d.dir ? { dir: d.dir } : {}), line: line.id, label: d.text.slice(0, 80), source: 'script', score: r.picks[d.pick].score });
       });
-      points.push(...pts);
+      const mine = planPts.length ? planPts.filter(p => p.line === line.id) : pts;
+      points.push(...mine);
       // The screen with what backs the line highlighted, numbered in focus order.
       await page.evaluate(({ boxes }) => {
         for (const [n, b] of boxes.entries()) {
@@ -143,9 +159,10 @@ export async function runScript({ demo, file, url = null, matcher: matcherSpec, 
       const shot = `shots/line-${line.id.replace(/\./g, '-')}.png`;
       writeFileSync(join(out, shot), await page.screenshot());
       await page.evaluate(() => document.querySelectorAll('.sc-hl').forEach(e => e.remove()));
-      const status = !pts.length ? 'unbacked' : r.missing.length || found.some(d => d.error) ? 'partial' : 'backed';
-      lines.push({ ...line, state: st, app, pos: r.pos, beatKey: beatAt(r.pos, beatsAt), status, score: r.score, missing: r.missing, problems: found.filter(d => d.error).map(d => d.error), points: pts.map(p => p.id), backing: found.filter(d => !d.error).map(d => d.text), shot });
-      emit('matched', { line: line.id, state: st, status, points: pts.length, missing: r.missing });
+      const missing = planAt >= 0 ? [] : r.missing;
+      const status = !mine.length ? 'unbacked' : missing.length || found.some(d => d.error) ? 'partial' : 'backed';
+      lines.push({ ...line, state: st, app, pos, beatKey: beatAt(pos, beatsAt), status, score: r.score, missing, problems: found.filter(d => d.error).map(d => d.error), points: mine.map(p => p.id), backing: found.filter(d => !d.error).map(d => d.text), shot });
+      emit('matched', { line: line.id, state: st, status, points: mine.length, missing });
     }
 
     // Where each point lands, played the way ⌥F plays it.
@@ -168,7 +185,7 @@ export async function runScript({ demo, file, url = null, matcher: matcherSpec, 
     // 5 · Files.
     const kept = readFocusJson(demo.dir).points.filter(p => p.source !== 'script');
     const fresh = ordered.map(({ score, ...p }) => p);
-    const all = orderFocus([...fresh, ...kept], flow);
+    const all = orderFocus(focusToWrite(fresh, kept), flow);
     if (write) writeJsonAtomic(join(demo.dir, FOCUS_JSON), { version: 1, script: scriptName, points: all });
     const report = {
       at: new Date().toISOString(), script: scriptName, title: script.title, matcher: matcher.name,
