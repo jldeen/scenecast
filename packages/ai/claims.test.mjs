@@ -54,11 +54,16 @@ test('a claim holds, differs (with what the tenant shows) or can\u2019t be check
   // A count, by the noun she uses.
   assert.equal(judge(orders, [sc(['3 customer orders at risk'])]).verdict, 'holds');
   assert.equal(judge(orders, [sc(['5 customer orders at risk'])]).verdict, 'differs');
-  // Nothing read, or the answer comes after the send: checked again after recording.
-  assert.match(judge(cost, [], { later: true }).why, /after recording/);
+  // A beat that sends a prompt first: its line is about the answer, so the screens before it aren't compared.
+  const later = judge(orders, [sc(['5 customer orders at risk'])], { later: true });
+  assert.deepEqual([later.verdict, /after recording/.test(later.why)], ['unchecked', true]);
   assert.match(judge(filled, [sc(['$5'])]).why, /\{\{cost\.chargeback\}\}/);
   const all = judgeAll(claimsOf(SCRIPT), b => b === 2 ? { screens: [sc(['Penalties: $0'])] } : null);
   assert.deepEqual(all.map(x => x.verdict), ['differs', 'unchecked', 'unchecked']);
+  // A scale word is part of its number, in digits as in words.
+  assert.deepEqual(['$2 million', '35 thousand dollars', '1.5 million orders'].map(t => valuesIn(t).map(v => [v.kind, v.value, v.raw])),
+    [[['money', 2e6, '$2 million']], [['money', 35000, '35 thousand dollars']], [['count', 1.5e6, '1.5 million']]]);
+  assert.equal(judge(claimsOf('## B\n> We ship 1.5 million orders a year.')[0], [sc(['1.5M orders shipped'])]).verdict, 'holds');
 });
 
 // ---- Start from a brief (brief.mjs) ---------------------------------------------------------------------------------
@@ -67,7 +72,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BRIEF, draftFromBrief, lintScript, decide, storyEdits, claimsAfter, asShown } from './brief.mjs';
 import { makeModel } from './model.mjs';
-import { compileEdits, applyEdits } from '@stuntdouble/core/lib/edits.mjs';
+import { compileEdits, applyEdits, editSig } from '@stuntdouble/core/lib/edits.mjs';
+import { buildDiff } from '@stuntdouble/core/lib/buildkey.mjs';
 import { applyEditorOverrides, checkEditorOverrides } from '@stuntdouble/core/lib/overrides.mjs';
 
 const demoDir = () => {
@@ -100,6 +106,13 @@ test('her choice for a claim that doesn\u2019t hold: her line says the tenant\u2
   decide(demo, 'k1', 'line', claims);
   for (const f of ['brief-script.md', 'plan.md']) assert.match(readFileSync(join(demo.dir, f), 'utf8'), /costs about \$0 in penalties\./, f);
   assert.equal(JSON.parse(readFileSync(join(demo.dir, 'claims.json'), 'utf8')).claims.k1.choice, 'line');
+  // Only the value that differs changes, not other numbers with its digits; a count is never a story rule.
+  const days = 'In 3 days we saved $35,000 on late orders.';
+  writeFileSync(join(demo.dir, 'plan.md'), `# D\n## Beat 2 · Cost\n> ${days}\n`);
+  const dc = [{ key: 'k3', beat: 2, text: days, verdict: 'differs', shown: [{ claimed: '3', kind: 'count', shown: ['5'] }] }];
+  decide(demo, 'k3', 'line', dc);
+  assert.match(readFileSync(join(demo.dir, 'plan.md'), 'utf8'), /> In 5 days we saved \$35,000 on late orders\./);
+  assert.throws(() => decide(demo, 'k3', 'rule', dc), /can\u2019t change a count/);
 
   // A story rule: on the beat's recorded screens and the answer streamed into them, $0 becomes hers; nowhere else.
   writeFileSync(join(demo.dir, 'brief-script.md'), `# D\n\n## Beat 1 · Open\n> Hi.\n\n## Beat 2 · Cost\n> ${line}\n`);
@@ -114,6 +127,8 @@ test('her choice for a claim that doesn\u2019t hold: her line says the tenant\u2
   assert.equal(applyEdits('Penalties: $0 · fee $0.50', compileEdits(edits), 'b'), 'Penalties: $35,000 · fee $0.50');
   assert.equal(applyEdits('Penalties: $0', compileEdits(edits), 'a'), 'Penalties: $0');
   assert.equal(applyEdits('Penalties: $0', compileEdits(edits), 'stream:s1'), 'Penalties: $35,000');
+  // Served before the next build, as the replica's server applies it: whole values still.
+  assert.equal(applyEdits('Penalties: $0 · fee $0.50', compileEdits(buildDiff(null, { edits: edits.map(editSig) }).serveEdits), 'b'), 'Penalties: $35,000 · fee $0.50');
   // Through the editor's file, with its scope.
   assert.deepEqual(checkEditorOverrides({ edits }), []);
   assert.deepEqual(applyEditorOverrides({ beats: [] }, { edits, beats: {} }).edits, edits);

@@ -123,12 +123,17 @@ export function decide(demo, key, choice, claims) {
   if (!['data', 'line', 'rule'].includes(choice)) throw new Error(`"${choice}": a claim is settled by data, line or rule`);
   const c = (claims || []).find(x => x.key === key);
   if (!c) throw new Error('that claim isn\u2019t in the last check: check your script again');
+  // A plain count ("3 late orders") as a story rule would change that number everywhere on its screens, in the page's
+  // markup too: it's the line or the data.
+  if (choice === 'rule' && (c.shown || []).some(s => s.kind === 'count')) throw new Error('a story rule can\u2019t change a count: change the line or the data');
   const d = readDecisions(demo.dir);
   d.claims[key] = { choice, beat: c.beat, text: c.text, shown: c.shown || [], at: new Date().toISOString() };
   if (choice === 'line') {
-    const s = (c.shown || [])[0];
-    if (!s || !s.shown.length) throw new Error('the check found nothing on the screens to say instead');
-    const now = c.text.split(s.claimed).join(s.shown[0]);
+    // Each value that differs, where it is in her line (not every place its digits are): from the end, so the places
+    // before it stay where they were.
+    const at = (c.shown || []).filter(s => s.shown.length).map(s => [valuesIn(c.text).find(v => v.raw === s.claimed), s.shown[0]]).filter(([v]) => v).sort((a, b) => b[0].at - a[0].at);
+    if (!at.length) throw new Error('the check found nothing on the screens to say instead');
+    const now = at.reduce((t, [v, to]) => t.slice(0, v.at) + to + t.slice(v.at + v.raw.length), c.text);
     // The line as she says it, in every file that has it: the script, the plan made from it, the source kept with it.
     for (const f of [SCRIPT_FILE, 'source.md', 'plan.md']) {
       const p = join(demo.dir, f);
@@ -169,7 +174,7 @@ export async function storyEdits(demo, flow) {
     const j = judge({ ...claim, beat: r.beat }, screens.map(s => s.screen));
     if (j.verdict !== 'differs') continue;
     const ids = [...new Set(screens.flatMap(s => [s.snap, ...s.streams]))];
-    for (const s of j.shown) {
+    for (const s of j.shown.filter(x => x.kind !== 'count')) {
       const mine = claim.values.find(v => v.raw === s.claimed);
       for (const theirs of s.shown) out.push({ replace: [theirs, asShown(mine)], in: ids, whole: true, story: key });
     }

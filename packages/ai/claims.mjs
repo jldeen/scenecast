@@ -38,18 +38,19 @@ export function valuesIn(text) {
   const t = String(text || ''), out = [];
   const add = (kind, value, raw, at) => { if (value !== null && Number.isFinite(value) && !out.some(o => at >= o.at && at < o.at + o.raw.length)) out.push({ kind, value, raw, at }); };
   for (const m of t.matchAll(MONTH)) add('date', (MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1) * 100 + +m[2], m[0], m.index);
-  for (const m of t.matchAll(/(\$|USD\s?)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?([kKmM](?![a-z]))?\+?(\s?%|\s?percent\b|\s?(?:dollars|USD)\b)?/g)) {
-    const n = parseFloat(m[2].replace(/,/g, '')) * (m[3] ? (/k/i.test(m[3]) ? 1e3 : 1e6) : 1);
+  for (const m of t.matchAll(/(\$|USD\s?)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?([kKmM](?![a-z])|(?:thousand|million|billion)\b)?\+?(\s?%|\s?percent\b|\s?(?:dollars|USD)\b)?/g)) {
+    const n = parseFloat(m[2].replace(/,/g, '')) * (m[3] ? (/^(k|thousand)/i.test(m[3]) ? 1e3 : /^billion/i.test(m[3]) ? 1e9 : 1e6) : 1);
     if (/^\d{4}$/.test(m[2]) && !m[1] && !m[3] && !m[4] && +m[2] >= 1900 && +m[2] <= 2100) continue;
     if (!m[1] && !m[4] && /^[A-Z]{2}-?$/.test(t.slice(Math.max(0, m.index - 3), m.index).trim().slice(-3))) continue;
     if (!m[1] && !m[4] && /[A-Za-z]-$/.test(t.slice(Math.max(0, m.index - 2), m.index))) continue;
     add(m[1] || /dollar|usd/i.test(m[4] || '') ? 'money' : m[4] ? 'percent' : 'count', n, m[0].trim(), m.index);
   }
   for (const m of t.matchAll(NUMWORDS)) {
-    const raw = m[0].trim(), n = wordsToNumber(raw);
-    if (n === null || /^(one)$/i.test(raw)) continue;
-    const after = t.slice(m.index + m[0].length, m.index + m[0].length + 12);
-    add(/^\s*dollars?\b/i.test(after) ? 'money' : /^\s*percent\b/i.test(after) ? 'percent' : 'count', n, raw, m.index);
+    const words = m[0].trim(), n = wordsToNumber(words);
+    if (n === null || /^(one)$/i.test(words)) continue;
+    // Its unit is part of it ("thirty-five thousand dollars"), so her line changes as a whole.
+    const end = m.index + words.length, unit = /^\s*(dollars?|percent)\b/i.exec(t.slice(end));
+    add(unit ? (/^d/i.test(unit[1]) ? 'money' : 'percent') : 'count', n, t.slice(m.index, end + (unit ? unit[0].length : 0)), m.index);
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -92,13 +93,14 @@ function same(claimed, shown, approx) {
 // A screen's lines: its items' texts (readScreen), or plain text split by line.
 const linesOf = sc => typeof sc === 'string' ? sc.split('\n') : [...(sc.headings || []), ...(sc.items || []).map(i => i.text), ...(sc.controls || []).map(c => c.name)].filter(Boolean);
 
-// One claim against the screens its beat shows. opts.later: the beat sends a prompt or saves something its screens
-// before recording can't show (an answer), so a missing value is "can't check before recording".
+// One claim against the screens its beat shows. opts.later: the beat sends a prompt or saves something first, so what
+// its line is about only shows once it records (the screens before aren't compared): checked again after recording.
 export function judge(claim, screens, { later = false } = {}) {
   if (claim.placeholders.length) return { verdict: 'unchecked', why: `it has ${claim.placeholders.map(p => `{{${p}}}`).join(', ')} to fill in` };
   if (!claim.values.length) return { verdict: 'unchecked', why: 'it has no number to compare with the screens: read it against them yourself' };
+  if (later) return { verdict: 'unchecked', why: 'its beat sends a prompt or saves something first, so it\u2019s checked again after recording' };
   const lines = screens.flatMap(linesOf).map(t => String(t)).filter(Boolean);
-  if (!lines.length) return { verdict: 'unchecked', why: later ? 'its screens only show once the prompt is sent, so it\u2019s checked again after recording' : 'none of its screens were read' };
+  if (!lines.length) return { verdict: 'unchecked', why: 'none of its screens were read' };
   const shownAll = [], missing = [];
   for (const v of claim.values) {
     const near = lines.map(t => ({ t, vals: valuesIn(t).filter(x => x.kind === v.kind), words: new Set(wordsOf(t)) })).filter(x => x.vals.length);
@@ -112,11 +114,11 @@ export function judge(claim, screens, { later = false } = {}) {
       const best = Math.min(...x.vals.map(d));
       return x.vals.filter(s => d(s) === best);
     };
-    if (about.length) { shownAll.push({ claimed: v.raw, shown: [...new Set(about.flatMap(x => nearest(x).map(s => s.raw)))], on: about[0].t.slice(0, 120) }); continue; }
+    if (about.length) { shownAll.push({ claimed: v.raw, kind: v.kind, shown: [...new Set(about.flatMap(x => nearest(x).map(s => s.raw)))], on: about[0].t.slice(0, 120) }); continue; }
     missing.push(v.raw);
   }
   if (shownAll.length) return { verdict: 'differs', shown: shownAll, why: shownAll.map(s => `your tenant shows ${s.shown.join(' or ')} where your line says ${s.claimed}`).join('; ') };
-  if (missing.length) return { verdict: 'unchecked', why: later ? `${missing.join(', ')} isn\u2019t on its screens before the prompt is sent, so it\u2019s checked again after recording` : `${missing.join(', ')} isn\u2019t on its screens, and nothing there says otherwise` };
+  if (missing.length) return { verdict: 'unchecked', why: `${missing.join(', ')} isn\u2019t on its screens, and nothing there says otherwise` };
   return { verdict: 'holds' };
 }
 

@@ -8,7 +8,7 @@
 //   node test/selftest.mjs [--keep]        (--keep leaves the temp demo folder and prints where it is)
 import './reap.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync, readdirSync, statSync, unlinkSync, utimesSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync, readdirSync, statSync, unlinkSync, utimesSync, renameSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -336,6 +336,20 @@ export default flow => {
     check('clicks: the menu with its lazy stylesheet', (H.clicks || []).some(c => c.name === 'More options' && c.restore === 'escape') && /fx-menu/.test(Object.values(H.css).join('')), JSON.stringify((H.clicks || []).map(c => [c.name, c.restore])));
   }
 
+  {
+    // A story rule (Start from a brief), in a copy of the demo: her words on every frame of the answer it names, the
+    // recorded words left on the screens it doesn't.
+    const story = join(tmp, 'story');
+    cpSync(DEMO, story, { recursive: true });
+    const [name] = Object.keys(flow.streams);
+    writeFileSync(join(story, 'flow.editor.json'), JSON.stringify({ version: 1, edits: [{ replace: ['six days', 'five days'], in: [`stream:${name}`], whole: true, story: 'c1' }] }));
+    const b = await run(['build', '--from-raw'], { cwd: story });
+    const dir = join(story, 'data', 'streams', name);
+    const frames = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.html')).map(f => readFileSync(join(dir, f), 'utf8')) : [];
+    const snap = readFileSync(join(story, 'data', 'snaps', S[flow.streams[name].to].snap + '.html'), 'utf8');
+    check('build: a story rule shows her words on every frame of its answer, and nowhere else', b.code === 0 && frames.some(h => /five days/.test(h)) && !frames.some(h => /six days/.test(h)) && /six days/.test(snap), b.out.slice(-800));
+    rmSync(story, { recursive: true, force: true });
+  }
   {
     const simple = join(tmp, 'no-stream');
     const created = await run(['new', 'no-stream', '--dir', tmp, '--app', `chat=${fx.chat}`]);

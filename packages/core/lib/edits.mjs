@@ -12,7 +12,7 @@
 export const textRe = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "(?:'|\u2019|&#39;|&apos;)").replace(/ /g, '\\s+');
 // A whole value: no letter, digit or $ against it, and no more digits after a point or comma.
 export const wholeRe = t => `(?<![\\w$.,])${textRe(t)}(?![\\w]|[.,]\\d)`;
-export const editSig = e => JSON.stringify([e.remove || null, e.replace || null, e.dropTooltip || null, e.in || null]);
+export const editSig = e => JSON.stringify([e.remove || null, e.replace || null, e.dropTooltip || null, e.in || null, ...(e.whole ? [true] : [])]);
 export function compileEdits(edits) {
   return (edits || []).filter(e => e.remove || e.replace).map(e => ({
     ...e, n: 0, sig: editSig(e), what: e.remove || e.replace[0], to: e.remove ? '' : e.replace[1],

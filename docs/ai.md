@@ -77,9 +77,11 @@ comes back one of three ways:
   - **Change the data:** you change it in your tenant, then check again. Scenecast never changes your data.
   - **Change the line:** your line says what your tenant shows, in your script and your plan.
   - **Keep it as a story rule:** the replica shows your figure where your tenant shows its own. A replica built with
-    the tenant's figure still on those screens stops.
-- **Can't check before recording:** Copilot's answers only exist once the prompt is sent. These don't stop anything:
-  they're checked again on the recorded screens, before your replica is done.
+    the tenant's figure still on those screens stops. Not for a plain count ("3 late orders"): change the line or the
+    data.
+- **Can't check before recording:** Copilot's answers only exist once the prompt is sent, so a line in a beat that
+  sends a prompt or saves something is checked later. These don't stop anything: they're checked again on the recorded
+  screens, before your replica is done.
 
 A check that finds a line that doesn't match never starts the recording by itself: it waits for your choice.
 
