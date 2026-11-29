@@ -1,0 +1,141 @@
+// Claims in her script, checked against her tenant's screens (claims.mjs).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { valuesIn, wordsToNumber, claimsOf, judge, judgeAll, claimKey } from './claims.mjs';
+
+test('values in words and digits: money, percents, counts and dates', () => {
+  assert.equal(wordsToNumber('thirty-five thousand'), 35000);
+  assert.equal(wordsToNumber('one hundred twenty'), 120);
+  const v = s => valuesIn(s).map(x => [x.kind, x.value]);
+  assert.deepEqual(v('about thirty-five thousand dollars in penalties'), [['money', 35000]]);
+  assert.deepEqual(v('Chargeback: $70,146 from Brightline.'), [['money', 70146]]);
+  assert.deepEqual(v('for $70K+, and who pays'), [['money', 70000]]);
+  assert.deepEqual(v('ninety-two percent of them, and 13% more'), [['percent', 92], ['percent', 13]]);
+  assert.deepEqual(v('three customer orders ship late'), [['count', 3]]);
+  assert.deepEqual(v('from Nov 12 to November 26'), [['date', 1112], ['date', 1126]]);
+  // Names and years aren't amounts: PO-450101, NRC-MB-2000, 2026.
+  assert.deepEqual(v('PO-450101 for NRC-MB-2000 in 2026'), []);
+});
+
+const SCRIPT = `# Demo 1
+
+## Beat 1 · Open
+> Thank you, Arun. Hi everyone.
+**Do:** Go to Teams.
+
+## Beat 2 · The cost
+> Copilot says the delay costs about thirty-five thousand dollars in penalties.
+**Check before recording:** the Cost of Delay model shows the penalty.
+> Three customer orders ship late.
+> And it's {{cost.chargeback}} in chargebacks.
+`;
+
+test('the claims in a script: lines with a number or a claim, with their beat and check', () => {
+  const c = claimsOf(SCRIPT);
+  assert.deepEqual(c.map(x => [x.beat, x.line]), [[2, 1], [2, 2], [2, 3]]);
+  assert.equal(c[0].check, 'the Cost of Delay model shows the penalty.');
+  assert.equal(c[0].approx, true);
+  assert.deepEqual(c[2].placeholders, ['cost.chargeback']);
+  // The same claim keeps its key however the script around it changes.
+  assert.equal(claimKey(c[0]), claimKey(claimsOf(SCRIPT.replace('Arun', 'Sam'))[0]));
+});
+
+test('a claim holds, differs (with what the tenant shows) or can\u2019t be checked before recording', () => {
+  const [cost, orders, filled] = claimsOf(SCRIPT);
+  const sc = lines => ({ headings: [], controls: [], items: lines.map((text, i) => ({ i, text })) });
+  // Her number, on its screen (rounded: "about").
+  assert.equal(judge(cost, [sc(['Penalty: $35,073', 'Late orders'])]).verdict, 'holds');
+  // The tenant shows another one, next to the same thing.
+  const d = judge(cost, [sc(['Cost of Delay', 'Penalties: $0', 'Freight: $1,200'])]);
+  assert.deepEqual([d.verdict, d.shown[0].shown], ['differs', ['$0']]);
+  assert.match(d.why, /\$0 where your line says thirty-five thousand/);
+  // An amount about something else isn't taken for hers.
+  assert.equal(judge(cost, [sc(['Freight: $1,200'])]).verdict, 'unchecked');
+  // A count, by the noun she uses.
+  assert.equal(judge(orders, [sc(['3 customer orders at risk'])]).verdict, 'holds');
+  assert.equal(judge(orders, [sc(['5 customer orders at risk'])]).verdict, 'differs');
+  // Nothing read, or the answer comes after the send: checked again after recording.
+  assert.match(judge(cost, [], { later: true }).why, /after recording/);
+  assert.match(judge(filled, [sc(['$5'])]).why, /\{\{cost\.chargeback\}\}/);
+  const all = judgeAll(claimsOf(SCRIPT), b => b === 2 ? { screens: [sc(['Penalties: $0'])] } : null);
+  assert.deepEqual(all.map(x => x.verdict), ['differs', 'unchecked', 'unchecked']);
+});
+
+// ---- Start from a brief (brief.mjs) ---------------------------------------------------------------------------------
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BRIEF, draftFromBrief, lintScript, decide, storyEdits, claimsAfter, asShown } from './brief.mjs';
+import { makeModel } from './model.mjs';
+import { compileEdits, applyEdits } from '@stuntdouble/core/lib/edits.mjs';
+import { applyEditorOverrides, checkEditorOverrides } from '@stuntdouble/core/lib/overrides.mjs';
+
+const demoDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sc-brief-'));
+  mkdirSync(join(dir, 'data', 'snaps'), { recursive: true });
+  return { dir, data: join(dir, 'data'), cfg: { apps: [{ id: 'teams', title: 'Microsoft Teams' }, { id: 'copilot', title: 'Microsoft 365 Copilot' }] } };
+};
+
+test('a brief becomes the story and the Do/Say script, with Copilot\u2019s questions and what the rules catch', async () => {
+  const demo = demoDir();
+  await assert.rejects(draftFromBrief({ demo, model: await makeModel({ kind: 'stub' }) }), /the brief is empty/);
+  writeFileSync(join(demo.dir, 'brief.md'), BRIEF.replace('<name>, about <N> minutes', 'Supplier delay, about 4 minutes').replace('  1.\n', '  1. Kestrel posts a late shipment in Teams.\n').replace('  2.\n', '  2. Copilot says the delay costs $35,073!\n'));
+  const r = await draftFromBrief({ demo, model: await makeModel({ kind: 'stub' }) });
+  const text = readFileSync(join(demo.dir, 'brief-script.md'), 'utf8');
+  assert.match(text, /^# Supplier delay\n\n## Beat 1 · Kestrel posts a late shipment in Teams\n\n> Kestrel posts a late shipment in Teams\.\n\n\*\*Do:\*\* /);
+  assert.match(text, /\*\*Check before recording:\*\* the screen shows what this line says/);
+  assert.deepEqual(r.questions, ['Who is watching, and what do they already know?']);
+  assert.equal(r.claims, 1);
+  assert.deepEqual(r.lint.map(x => x.why), ['no exclamation marks: calm and confident']);
+  assert.deepEqual(lintScript('## B\n> It unlocks a seamless flow. Learn more, Jess.').map(x => x.why.split(':')[0]), ['"unlocks" is hype', '"Learn more" sells it', 'say "Jessica"']);
+});
+
+test('her choice for a claim that doesn\u2019t hold: her line says the tenant\u2019s figure, or a story rule shows hers', async () => {
+  const demo = demoDir();
+  const line = 'Copilot says the delay costs about thirty-five thousand dollars in penalties.';
+  writeFileSync(join(demo.dir, 'brief-script.md'), `# D\n\n## Beat 1 · Open\n> Hi.\n\n## Beat 2 · Cost\n> ${line}\n`);
+  writeFileSync(join(demo.dir, 'plan.md'), `# D\n## Beat 2 · Cost\n- Go to copilot\n> ${line}\n`);
+  const claims = [{ key: 'k1', beat: 2, text: line, verdict: 'differs', shown: [{ claimed: 'thirty-five thousand dollars', shown: ['$0'] }] }];
+  assert.throws(() => decide(demo, 'k1', 'maybe', claims), /data, line or rule/);
+  decide(demo, 'k1', 'line', claims);
+  for (const f of ['brief-script.md', 'plan.md']) assert.match(readFileSync(join(demo.dir, f), 'utf8'), /costs about \$0 in penalties\./, f);
+  assert.equal(JSON.parse(readFileSync(join(demo.dir, 'claims.json'), 'utf8')).claims.k1.choice, 'line');
+
+  // A story rule: on the beat's recorded screens and the answer streamed into them, $0 becomes hers; nowhere else.
+  writeFileSync(join(demo.dir, 'brief-script.md'), `# D\n\n## Beat 1 · Open\n> Hi.\n\n## Beat 2 · Cost\n> ${line}\n`);
+  const k2 = claimKey(claimsOf(readFileSync(join(demo.dir, 'brief-script.md'), 'utf8'))[0]);
+  decide(demo, k2, 'rule', [{ ...claims[0], key: k2 }]);
+  writeFileSync(join(demo.dir, 'data', 'snaps', 'a.html'), '<p>Hi</p>');
+  writeFileSync(join(demo.dir, 'data', 'snaps', 'b.html'), '<p>Penalties: $0 · fee $0.50</p>');
+  const flow = { states: { a: { app: 'copilot', snap: 'a' }, b: { app: 'copilot', snap: 'b' } }, path: [{ checkpoint: 'a' }, { checkpoint: 'b' }],
+    beats: [{ active: 'copilot', states: { copilot: 'a' } }, { active: 'copilot', states: { copilot: 'a' } }, { active: 'copilot', states: { copilot: 'b' } }], streams: { s1: { to: 'b' } } };
+  const edits = await storyEdits(demo, flow);
+  assert.deepEqual(edits, [{ replace: ['$0', '$35,000'], in: ['b', 'stream:s1'], whole: true, story: k2 }]);
+  assert.equal(applyEdits('Penalties: $0 · fee $0.50', compileEdits(edits), 'b'), 'Penalties: $35,000 · fee $0.50');
+  assert.equal(applyEdits('Penalties: $0', compileEdits(edits), 'a'), 'Penalties: $0');
+  assert.equal(applyEdits('Penalties: $0', compileEdits(edits), 'stream:s1'), 'Penalties: $35,000');
+  // Through the editor's file, with its scope.
+  assert.deepEqual(checkEditorOverrides({ edits }), []);
+  assert.deepEqual(applyEditorOverrides({ beats: [] }, { edits, beats: {} }).edits, edits);
+  assert.equal(checkEditorOverrides({ edits: [{ replace: ['a', 'b'], in: 'b' }] }).length, 1);
+  // After recording, the rule is a rule; a claim that holds on the recorded screens holds.
+  assert.deepEqual((await claimsAfter(demo, flow)).map(c => c.verdict), ['rule']);
+  assert.equal(asShown({ kind: 'date', value: 1126, raw: 'November 26' }), 'Nov 26');
+});
+
+test('Check my script judges her script\u2019s claims on the screens its walk read, beat by beat', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const { claimsLive } = await import('./brief.mjs');
+  const demo = demoDir(), shots = join(demo.dir, 'walk');
+  mkdirSync(shots);
+  writeFileSync(join(demo.dir, 'source.md'), '<!-- From: talk.md -->\n\n## Beat 1 · Cost\n> The model says penalties are about $35,000.\n\n## Beat 2 · Answer\n> Three customer orders ship late.\n');
+  const read = html => gzipSync(JSON.stringify([{ at: new Date().toISOString(), docs: [{ key: 'main', title: 't', html }] }]));
+  writeFileSync(join(shots, '1-1.reads.json.gz'), read('<main><h1>Cost of Delay</h1><p>Penalties: $0</p></main>'));
+  const walk = { beats: [{ beat: 1, steps: [{ status: 'reached' }] }, { beat: 2, steps: [{ status: 'write' }, { status: 'after-write' }] }] };
+  const got = await claimsLive(demo, walk, shots);
+  assert.deepEqual(got.map(c => [c.beat, c.verdict]), [[1, 'differs'], [2, 'unchecked']]);
+  assert.match(got[1].why, /after recording/);
+  // Material she wrote herself isn't a script: no claims from it.
+  writeFileSync(join(demo.dir, 'source.md'), '## Notes\n> costs $5\n');
+  assert.deepEqual(await claimsLive(demo, walk, shots), []);
+});

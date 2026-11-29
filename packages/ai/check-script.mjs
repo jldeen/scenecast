@@ -129,7 +129,10 @@ export async function checkScript({ demo, emit = () => {}, cmd }) {
   const { walkerFromDemo } = await import('./walker.mjs');
   const rec = walkerFromDemo(demo);
   const titleOf = id => { const t = ((rec && rec.screen(id)) || {}).title; return t && t !== id ? t : null; };
-  const r = { ...predictStops(plan, walk, { writeKnown, names, titleOf }), secs: walk.secs };
+  // Her script's claims, against the screens this walk read (Start from a brief): no extra minutes.
+  const { claimsLive } = await import('./brief.mjs');
+  const claims = await claimsLive(demo, walk, path.join(aiDir(demo), 'walk-screens'));
+  const r = { ...predictStops(plan, walk, { writeKnown, names, titleOf }), claims, secs: walk.secs };
   fs.mkdirSync(aiDir(demo), { recursive: true });
   fs.writeFileSync(path.join(aiDir(demo), 'check-script.json'), JSON.stringify(r, null, 1) + '\n');
   return r;

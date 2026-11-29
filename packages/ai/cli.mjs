@@ -4,6 +4,11 @@
 //   ai plan    --demo <dir> --script <file>             Make it from my script: plan.md from her talk track (Word,
 //                               Markdown, RunLines or Do/Say lines), mapped to the recorded screens when there are any
 //   ai plan    --demo <dir> --walkthrough <recording.json> [--script <file>]   the same from one walkthrough
+//   ai brief   --demo <dir>     Start from a brief: brief.md → the story and the Do/Say script (brief-script.md),
+//                               with Copilot's questions and what the script rules catch
+//   ai claims  --demo <dir> [--after] [--choose <key> --as data|line|rule]   her script's claims: as the last Check
+//                               my script found them, or (--after) against the recorded screens, story rules written
+//                               as edits; --choose settles one (claims.json)
 //   ai approve --demo <dir>     approve plan.md as it is now (its writes included; any edit needs approving again)
 //   ai reset   --demo <dir>     reset.md: the plan's writes undone, and a read-only checklist
 //   ai reground --demo <dir> [--walk <dir>] [--plan <file>]   the plan's proofs again, on the screens a live walk
@@ -33,6 +38,8 @@ import { makeModel } from './model.mjs';
 import { readSettings, writeSettings } from './copilot.mjs';
 import { aiDir, answer, stop } from './run.mjs';
 // Exit once everything printed is out (a pipe to the app is written asynchronously; exiting at once cut it at 64 KB).
+// The claims last checked against the recorded screens (ai claims --after).
+const readAfter = d => { try { return JSON.parse(readFileSync(join(aiDir(d), 'claims-after.json'), 'utf8')); } catch (e) { return {}; } };
 const exitWhenOut = code => process.stdout.write('', () => process.exit(code));
 
 const args = process.argv.slice(2);
@@ -111,6 +118,28 @@ async function main() {
     case 'check': { const { checkLive } = await import('./unattended.mjs'); const c = await checkLive({ demo: demo(), emit }); return { pass: c.pass, wrong: c.wrong, cant: c.cant, secs: c.secs, lines: c.lines.map(l => ({ text: l.text, status: l.status, ...(l.why ? { why: l.why } : {}) })), ...(c.ownStatus ? { ownStatus: c.ownStatus } : {}) }; }
     // Check my script: a read-only walk of the plan in the capture browser, and where a run would likely stop (the run's
     // own rules). → { ok, stops, marks, unchecked, secs }
+    case 'brief': {
+      const d = demo(), { draftFromBrief } = await import('./brief.mjs');
+      const m = await makeModel({ kind, sentDir: join(aiDir(d), 'sent'), settings, on: emit, cacheDir: join(aiDir(d), 'cache'), timeoutMs: 600000 });
+      return draftFromBrief({ demo: d, model: m, emit });
+    }
+    case 'claims': {
+      const d = demo(), b = await import('./brief.mjs');
+      const key = arg(args, '--choose', null);
+      if (key) {
+        const last = JSON.parse(readFileSync(join(aiDir(d), 'check-script.json'), 'utf8'));
+        return { decided: b.decide(d, key, arg(args, '--as', ''), [...(last.claims || []), ...(readAfter(d).claims || [])]) };
+      }
+      if (!args.includes('--after')) return { claims: (existsSync(join(aiDir(d), 'check-script.json')) ? JSON.parse(readFileSync(join(aiDir(d), 'check-script.json'), 'utf8')).claims : null) || [] };
+      const flow = JSON.parse(readFileSync(join(d.dir, 'flow.json'), 'utf8'));
+      const { readEditorOverrides, writeJsonAtomic, EDITOR_JSON } = await import('@stuntdouble/core/lib/overrides.mjs');
+      // Story rules as edits on the screens this take recorded: the last take's go, hers stay.
+      const ed = readEditorOverrides(d.dir), story = await b.storyEdits(d, flow);
+      writeJsonAtomic(join(d.dir, EDITOR_JSON), { ...ed, edits: [...ed.edits.filter(e => !e.story), ...story] });
+      const claims = await b.claimsAfter(d, flow), { writeFileSync: wf } = await import('node:fs');
+      wf(join(aiDir(d), 'claims-after.json'), JSON.stringify({ at: new Date().toISOString(), claims }, null, 1) + '\n');
+      return { claims, rules: story.length };
+    }
     case 'check-script': { const { checkScript } = await import('./check-script.mjs'); return checkScript({ demo: demo(), emit }); }
     case 'walk': {
       const d = demo();

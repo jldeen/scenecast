@@ -147,6 +147,18 @@ export async function ask(task, input) {
     case 'script': return script(input);
     // No stand-in for reading a talk track: the rules alone make that plan (from-script.mjs).
     case 'script-plan': return { beats: null };
+    case 'brief-script': return briefScript(input);
     default: throw new Error('unknown task ' + task);
   }
+}
+
+// A brief's beats as the script: each numbered beat a beat, its words her line and what she does; a number in it gets
+// its check. The title from its Demo line.
+function briefScript({ brief }) {
+  const t = String(brief || '');
+  const field = name => (new RegExp(`\\*\\*${name}:\\*\\*\\s*(.+)`, 'i').exec(t) || [])[1] || '';
+  const beats = [...t.matchAll(/^[ \t]+\d+\.[ \t]+(\S.*)$/gm)].map(m => m[1].trim()).filter(b => !/^</.test(b)).map(b => ({
+    title: b.replace(/[.!?]+$/, '').split(/[.:] |, /)[0].slice(0, 40), say: [/[.!?]$/.test(b) ? b : `${b}.`], do: b, check: /\d|\$/.test(b) ? 'the screen shows what this line says' : null,
+  }));
+  return { title: field('Demo').split(',')[0].replace(/<[^>]*>/g, '').trim() || 'Demo', questions: field('Audience').replace(/<[^>]*>/g, '').replace(/[\s.]/g, '') ? [] : ['Who is watching, and what do they already know?'], beats };
 }

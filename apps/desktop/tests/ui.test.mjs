@@ -592,6 +592,13 @@ try {
   const planText = await b.execute(() => document.querySelector('[data-test="ai-plan-text"]').value);
   check('the plan fills the run of show, with the steps that ask first', await exists('plan-beat-1') && /asks you first/.test(await b.execute(() => document.querySelector('[data-test="run-of-show"]').innerText)));
   check('Record for me: a plan in plain words, sends asking first', /Click "Plugins"/.test(planText) && /Press Enter — ask first/.test(planText) && /Click "Send" — ask first/.test(planText), planText);
+  // Start from a brief: Copilot (the stand-in here) drafts the story and the script from her brief, beat by beat, kept
+  // with the demo. (Its plan is made the way Make it from my script makes one; this test's plan stays the goal's.)
+  await click('brief-open');
+  await type('ai-brief', '# Brief\n\n- **Demo:** Supplier delay, about 3 minutes.\n- **Beats:**\n  1. Ask Copilot about PO-450101.\n  2. Open Plugins.\n');
+  await click('brief-draft');
+  const drafted = await waitFor('the script from the brief', async () => (await exists('ai-brief-script')) && b.execute(() => document.querySelector('[data-test="ai-brief-script"]').value), 120000).catch(() => '');
+  check('Start from a brief: Copilot drafts the script, beat by beat, kept with the demo', /## Beat 1 · Ask Copilot about PO-450101/.test(drafted) && /## Beat 2 · Open Plugins/.test(drafted) && existsSync(join(FM, 'brief-script.md')) && /Supplier delay/.test(readFileSync(join(FM, 'brief.md'), 'utf8')), String(drafted).slice(0, 400));
   // In a separate browser: the choice is kept with the demo (its recorder), with Check my script beside Approve; then
   // back in her browser for the rest of this test.
   await click('separate-on');

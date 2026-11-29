@@ -101,8 +101,9 @@ function edited(path, f) {
     return JSON.stringify(v);
   }
   if (ext !== '.html' || !(path.startsWith('/snaps/') || path.startsWith('/streams/'))) return null;
-  const m = /^\/snaps\/([^/.]+)\.html$/.exec(path);
-  return applyEdits(readFileSync(f, 'utf8'), live.pending, m ? decodeURIComponent(m[1]) : null);
+  // A capture's id for edits limited to some: its snap id, or stream:<name> for a frame of an answer.
+  const m = /^\/snaps\/([^/.]+)\.html$/.exec(path), sm = /^\/streams\/([^/]+)\/[^/]+\.html$/.exec(path);
+  return applyEdits(readFileSync(f, 'utf8'), live.pending, m ? decodeURIComponent(m[1]) : sm ? `stream:${decodeURIComponent(sm[1])}` : null);
 }
 
 // ---- the editor's files ------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@
 //   adapt   { goal, step, beat, app, outline, tried }               → { do: str } | { ask: str } | { skip: str }
 //   next    { goal, done: [str], app, outline }                     → { step: str|null, say: str|null }
 //   script  { title, goal, beats: [{ app, actions, screen }] }     → { title, beats: [{ title, do, lines: [str] }] }
+//   brief-script { brief, apps: [{ id, title }] }                → { title, questions: [str], beats: [{ title, say: [str], do, check }] }
 //   script-plan { script, apps, screens: [{ id, app, title, headings, controls, moves }] }
 //                                                                   → { beats: [{ n, lines: [{ id, steps: [str], point }] }] }
 //
@@ -54,6 +55,14 @@ JSON: {"do": str} or {"ask": str} or {"skip": str}`,
   next: `${RULES}
 The presenter is clicking through the demo themselves. Suggest the very next step toward the goal from what's on screen now, and the line to say while doing it. If the goal is done, step is null.
 JSON: {"step": str|null, "say": str|null}`,
+  // narrated-film's talk-track and script rules (references/talk-track.md, script-rules.md), for a live demo she
+  // presents herself: her words, said out loud, over the real product.
+  'brief-script': `You write the story and script of a live product demo from the presenter's rough brief. She presents it herself, over the real product, in the apps listed in "apps".
+Find the hero first: what is new about how this is done, and what it changes. Table stakes ("saves time") aren't the hero. Then the arc, in the brief's beats when it has them (3 to 6), else today's problem on a real screen, the turn, what she does, and after.
+Each beat: a short title; "say", one to three lines she says out loud, plain and first person, short sentences with one idea each, calm and confident; "do", what she does in the apps in plain words, naming the controls as the product names them; and "check", when a line states a fact, a number or a result, the condition it depends on on screen ("say 'about $35,000' only if the Cost of Delay model shows it"), else null.
+Rules: no slogans, no hype ("seamless", "game-changing", "unlock", "supercharge", "magic"), no calls to action, no exclamation marks. Use the brief's "Must say" words and never its "Never say" ones. Every number is measured (from the brief's Numbers, said with where it comes from), attributed ("Seth tells us"), hypothetical (said as one), or a {{placeholder}} naming what it needs. Never invent a number. A goal isn't a result: say it as the goal until a number shows it. Her name is Jessica, never "Jess".
+"questions": up to three, only what a sensible default doesn't answer (empty when the brief is enough).
+JSON: {"title": str, "questions": [str], "beats": [{"title": str, "say": [str], "do": str, "check": str|null}]}`,
   'script-plan': `You turn a presenter's talk track into the steps of her demo, on screens that were recorded before. You never invent a control: every Click, Hover and Type uses a control that a screen lists.
 Input: "script" has her beats in order. Each line is what she says ("say"), with what she does ("do") and what's on screen ("screen") when her script says so. "prompts" are the exact words she types. "apps" are the apps, each with the screen it starts on. "screens" are the recorded screens: each one's app, title, headings, controls, and "moves" (a recorded step on that screen, then the screen it leads to after "→"), and "words" when the presenter allows them (what it shows, line by line; "opened": what its step lists show once the step named in "by" opens them). "beats", when given, are the demo's beats as its replica has them: the app and screen each one opens (her script's ⌥ keys and → go to them).
 Each app keeps its own screen: "Go to <app id>" shows that app where it was left (its start screen the first time). From a screen, a move's step leads to the screen after "→"; a control that isn't in a move stays on the same screen. "Beat <n>" opens beat n's app on its screen.

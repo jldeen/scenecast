@@ -60,6 +60,29 @@ to say against the time your script gives it), and anything that needs you. The 
 ran: a beat of your script that isn't in it isn't in the guide or on a key, and each beat starts where the take was
 when it began. One walkthrough works the same way (`scenecast ai plan --walkthrough recording.json`).
 
+## Start from a brief
+
+No script yet? **Start from a brief…** on Record takes a few lines on the story: the demo, who's watching, its beats in
+order, what to say and never say, and where its numbers come from. Leave the rest blank. Copilot drafts the story and
+the script, beat by beat, in the same Do and Say form as a script of your own: lines to say, what you do, and, under a
+line that states a fact or a number, what it depends on. It asks up to three questions when the brief leaves something
+out, and flags hype, a call to action or an exclamation mark. Read the script, change anything, then **Make the plan
+from it**.
+
+**Check my script** then checks your script's numbers in your tenant too, in the same walk. Each line with a number
+comes back one of three ways:
+
+- **It holds:** your tenant shows it.
+- **It doesn't match:** your line says "about $35,000 in penalties", and your tenant shows $0. Choose:
+  - **Change the data:** you change it in your tenant, then check again. Scenecast never changes your data.
+  - **Change the line:** your line says what your tenant shows, in your script and your plan.
+  - **Keep it as a story rule:** the replica shows your figure where your tenant shows its own. A replica built with
+    the tenant's figure still on those screens stops.
+- **Can't check before recording:** Copilot's answers only exist once the prompt is sent. These don't stop anything:
+  they're checked again on the recorded screens, before your replica is done.
+
+A check that finds a line that doesn't match never starts the recording by itself: it waits for your choice.
+
 ## GitHub Copilot, through your own sign-in
 
 The AI is **GitHub Copilot**, through your own GitHub account and its Copilot plan: no keys to hand out. On the

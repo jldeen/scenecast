@@ -2,7 +2,7 @@
 // (window.__TAURI__.core.invoke) and their progress events; nothing here touches files or runs anything itself.
 import { explain } from './errors.js';
 import { runNow, makeAfterRun } from './run.js';
-import { plainQuotes, preflightDue, startsAfterCheck, asksLeft } from './record.js';
+import { plainQuotes, preflightDue, startsAfterCheck, asksLeft, BRIEF_FORM, planSteps } from './record.js';
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -719,7 +719,7 @@ function tabDone(t, s) {
   return { record: s.recorded, review: s.built && !!s.fidelity?.pass, build: s.built, fidelity: !!s.fidelity?.pass, script: s.focusPoints > 0 }[t];
 }
 function tabJobs(t) {
-  return { record: ['preflight', 'record', 'record-stop', 'extension', 'install', 'ai-plan', 'ai-record', 'ai-check', 'capture-sign-in', 'ai-script', 'coach'], review: ['build', 'checks', 'fidelity', 'script', 'ai-script'], build: ['build', 'checks'], fidelity: ['fidelity'], script: ['script'], export: ['export'] }[t] || [];
+  return { record: ['preflight', 'record', 'record-stop', 'extension', 'install', 'ai-plan', 'ai-record', 'ai-check', 'capture-sign-in', 'ai-script', 'coach', 'ai-brief', 'ai-claims'], review: ['build', 'checks', 'fidelity', 'script', 'ai-script'], build: ['build', 'checks'], fidelity: ['fidelity'], script: ['script'], export: ['export'] }[t] || [];
 }
 const gateDone = (g, s) => ({ record: s.recorded || s.built, review: s.built && !!s.fidelity?.pass, present: !!s.rehearsedAt, share: !!s.exportedAt })[g];
 const gateJobs = g => g === 'review' ? [...new Set(REVIEW.flatMap(([t]) => tabJobs(t)))] : tabJobs(gateTab(g));
@@ -1171,6 +1171,9 @@ PANELS.record = (panel, d) => {
         ${planBeats(AIS[d.id]?.plan).length ? `<button class="btn" data-action="ai-plan" data-test="ai-plan-again" ${running('ai-plan', d.id) ? 'disabled' : ''}>${I.spark} Draft it again</button>` : ''}</div>
       <div class="row" style="margin-top:8px"><button class="btn" data-action="ai-plan-script" data-test="ai-plan-script" ${running('ai-plan', d.id) ? 'disabled' : ''}>Make it from my script\u2026</button>
         <span class="hint small">Your talk track, in Word, Markdown, RunLines or text. Copilot puts each Do line on the real screens.</span></div>
+      <div class="row" style="margin-top:6px"><button class="btn" data-action="brief-open" data-test="brief-open">Start from a brief\u2026</button>
+        <span class="hint small">A few lines on the story. Copilot drafts the script, and Check my script checks its numbers in your tenant.</span></div>
+      <div data-region="brief"></div>
       <div data-region="separate"></div>
       <details style="margin-top:6px"><summary>Add notes, a doc or an email to work from</summary>
         <label for="ai-source" class="visually-hidden">Material to work from</label><textarea id="ai-source" rows="3" data-test="ai-source" data-save="source" style="margin-top:8px"></textarea>
@@ -1237,7 +1240,37 @@ const signInFailed = d => {
   const j = J(d.id)['capture-sign-in'], e = j && (j.error || (j.outcome && !j.outcome.ok && j.outcome.error));
   return e && !running('capture-sign-in', d.id) ? errorBox(e, 'capture-sign-in') : '';
 };
+// Her script's numbers, checked against her tenant (Start from a brief): each that doesn't hold with her three
+// choices; one that can't be checked before recording (an answer comes only once the prompt is sent) says so, and
+// doesn't stop anything. after: against the recorded screens.
+const CLAIM_DONE = { data: 'You\u2019re changing the data: check again once it\u2019s changed.', line: 'Your line now says what your tenant shows.', rule: 'A story rule: the replica shows your figure here.' };
+function claimList(d, claims, after = false) {
+  if (!claims?.length) return '';
+  const open = claims.filter(c => c.verdict === 'differs' && !c.choice), rest = claims.filter(c => c.verdict !== 'holds' && !open.includes(c));
+  if (!open.length && !rest.length) return `<p class="small" data-test="ai-claims" data-open="0">${after ? 'Your script\u2019s numbers match what was recorded.' : `Your script\u2019s numbers hold in your tenant (${plural(claims.length, 'line')}).`}</p>`;
+  const row = c => `<li data-test="claim" data-verdict="${esc(c.verdict)}" data-choice="${esc(c.choice || '')}">Beat ${c.beat}: \u201c${esc(c.text)}\u201d<br><small>${c.verdict === 'differs' && c.choice ? esc(CLAIM_DONE[c.choice]) : c.verdict === 'rule' ? esc(CLAIM_DONE.rule) : c.verdict === 'unchecked' ? `Can\u2019t check before recording: ${esc(c.why)}.` : `${esc(c.why[0].toUpperCase() + c.why.slice(1))}.`}</small>
+    ${c.verdict === 'differs' && !c.choice ? `<div class="row" style="margin-top:6px">${[['data', 'Change the data'], ['line', 'Change the line'], ['rule', 'Keep it as a story rule']].map(([k, label]) => `<button class="btn small" data-action="claim" data-key="${esc(c.key)}" data-as="${k}" ${after ? 'data-after="1"' : ''} data-test="claim-${k}">${label}</button>`).join('')}</div>` : ''}</li>`;
+  return `<div class="notice ${open.length ? 'warn' : 'info'}" data-test="ai-claims" data-open="${open.length}"><div><strong>${open.length ? `${plural(open.length, 'line')} of your script ${open.length === 1 ? 'doesn\u2019t' : 'don\u2019t'} match ${after ? 'what was recorded' : 'your tenant'}` : 'Your script\u2019s numbers'}</strong>
+    <ul>${[...open, ...rest].map(row).join('')}</ul></div></div>`;
+}
 Object.assign(REGIONS, {
+  // Start from a brief: her brief, Copilot's questions, what the script rules caught, and the script to read.
+  brief(d) {
+    const a = AIS[d.id] || {}, j = J(d.id)['ai-brief'] || {}, o = j.outcome;
+    if (!J(d.id).briefOpen && !a.briefScript) return '';
+    const busy = running('ai-brief', d.id);
+    const asks = o?.questions?.length ? `<div class="notice info" data-test="brief-questions"><div><strong>Copilot asks</strong> Add your answers to the brief, then draft it again.<ul>${o.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul></div></div>` : '';
+    const lint = o?.lint?.length ? `<div class="notice warn" data-test="brief-lint"><div><strong>Worth changing</strong><ul>${o.lint.map(x => `<li>Beat ${x.beat}: ${esc(x.why)}</li>`).join('')}</ul></div></div>` : '';
+    return `<section class="brief" aria-label="Start from a brief" data-test="brief" style="margin-top:10px">
+      <label for="ai-brief">Your brief <span class="hint">Fill in what you know; leave the rest.</span></label>
+      <textarea id="ai-brief" rows="10" data-test="ai-brief" data-save="brief" spellcheck="false" autocorrect="off" autocapitalize="off">${esc(a.brief || BRIEF_FORM)}</textarea>
+      <div class="row" style="margin-top:6px"><button class="btn" data-action="brief-draft" data-test="brief-draft" ${busy ? 'disabled' : ''}>${busy ? 'Drafting\u2026' : a.briefScript ? 'Draft it again' : 'Draft the script'}</button></div>
+      ${busy ? `${progressBar(true)}<p class="small" data-test="brief-drafting">Copilot is drafting the story and the script.</p>` : errorBox(j.error, 'ai-brief')}
+      ${a.briefScript ? `${asks}${lint}<label for="ai-brief-script" style="margin-top:10px">The script <span class="hint">Read it and change anything. Check my script checks its numbers in your tenant.</span></label>
+        <textarea id="ai-brief-script" rows="14" data-test="ai-brief-script" data-save="briefScript" spellcheck="false" autocorrect="off" autocapitalize="off">${esc(a.briefScript)}</textarea>
+        <div class="row" style="margin-top:6px"><button class="btn" data-action="brief-plan" data-test="brief-plan" ${running('ai-plan', d.id) ? 'disabled' : ''}>Make the plan from it</button></div>` : ''}
+    </section>`;
+  },
   separate(d) {
     const c = J(d.id).capture;
     if (!c || running('ai-record', d.id)) return '';
@@ -1254,14 +1287,14 @@ Object.assign(REGIONS, {
     return opt + (() => {
     const j = J(d.id)['ai-check'] || {};
     // A result is for the plan and profile it checked: after either changes, check again.
-    if (!running('ai-check', d.id) && j.checked && (j.checked.plan !== planText(d) || j.checked.profile !== J(d.id).capture?.profile)) return '';
+    if (!running('ai-check', d.id) && j.checked && (planSteps(j.checked.plan) !== planSteps(planText(d)) || j.checked.profile !== J(d.id).capture?.profile)) return '';
     if (running('ai-check', d.id)) return `${progressBar(true)}<p class="small" data-test="ai-checking">Walking your plan in the separate browser, changing nothing. About 7 minutes.</p>`;
     const o = j.outcome;
     if (!o) return errorBox(j.error, 'ai-check');
     const later = o.unchecked ? ` ${plural(o.unchecked, 'step')} after a change can only be seen when it records.` : '';
-    if (!o.stops.length && !o.marks.length) return `<div class="notice ok" data-test="ai-check-done" data-stops="0" data-marks="0"><div><strong>Nothing in the way.</strong> Every step it could walk landed where your plan says.${later}</div></div>`;
+    if (!o.stops.length && !o.marks.length) return `<div class="notice ok" data-test="ai-check-done" data-stops="0" data-marks="0"><div><strong>Nothing in the way.</strong> Every step it could walk landed where your plan says.${later}</div></div>${claimList(d, o.claims)}`;
     return `<div class="notice ${o.stops.length ? 'warn' : 'info'}" data-test="ai-check-done" data-stops="${o.stops.length}" data-marks="${o.marks.length}"><div><strong>${o.stops.length ? `It would stop ${plural(o.stops.length, 'time')}` : 'It would record to the end'}</strong>${o.marks.length ? `, and mark ${plural(o.marks.length, 'step')} it couldn\u2019t prove` : ''}. Fix these in the plan, then check again.${later}
-      <ul>${o.stops.map(x => checkItem('stop', x)).join('')}${o.marks.map(x => checkItem('mark', x)).join('')}</ul></div></div>`;
+      <ul>${o.stops.map(x => checkItem('stop', x)).join('')}${o.marks.map(x => checkItem('mark', x)).join('')}</ul></div></div>${claimList(d, o.claims)}`;
     })();
   },
   'ai-plan-progress'(d) {
@@ -1320,6 +1353,11 @@ Object.assign(REGIONS, {
     const c = J(d.id).aiChain;
     if (!c) return '';
     if (c.stage === 'error') return errorBox(c.error);
+    if (c.stage === 'done' && c.claims?.length) return claimList(d, c.claims, true) + REGIONS['ai-after-ready'](d, c);
+    return REGIONS['ai-after-ready'](d, c);
+  },
+  'ai-after-ready'(d, c) {
+    if (!c || !c.stage) return '';
     if (c.stage !== 'done') return `${progressBar(true)}<p class="small" data-test="ai-after" data-stage="${c.stage}">Making your replica: <button class="link" data-goto="review">see it in Review</button>.</p>`;
     if (c.checking) return `<div class="notice ok" data-test="ai-after-ready" data-checking="${esc(c.checking)}"><div><strong>Your replica is ready to present.</strong> Each screen is being compared with the real product: <button class="link" data-goto="review">see it in Review</button>.</div></div>`;
     return `<div class="notice ok" data-test="ai-after-done" data-finished="${!!J(d.id)['ai-finish']?.outcome}" data-checks="${J(d.id).checks?.outcome?.pass ?? ''}" data-compared="${!!J(d.id).review?.compared}"><div><strong>Your replica is made.</strong> <button class="link" data-goto="review">Review it</button>: every screen next to the real product, with your talk track on its screens.</div></div>`;
@@ -1374,6 +1412,8 @@ async function makeReplica(id, { write = false, finish = false } = {}) {
       const sc = await step('script', 'script_run', { id });
       if (!sc) throw new Error(J(id).script?.error || 'the talk track wasn\u2019t put on its screens: see Talk track');
     }
+    // Her script's numbers, against what was recorded: a line that doesn't match shows before it's done.
+    if (aiMode(S.demos.find(x => x.id === id)?.mode)) { const c = await step('ai-claims', 'ai_claims', { id }); J(id).aiChain.claims = c?.claims || []; }
     set('done');
     toast('Your replica is ready to present');
   } catch (e) { J(id).aiChain = { ...(J(id).aiChain || {}), stage: 'error', error: e.message }; }
@@ -2024,6 +2064,39 @@ const ACTIONS = {
     const o = await step('ai-plan', 'ai_plan', { script: f.path });
     J(id).planFrom = null;
     if (o) { const p = $('#ai-plan'); if (p) delete p.dataset.dirty; await loadAi(id); }
+  },
+  'brief-open': () => { J(S.id).briefOpen = true; renderRegions(); setTimeout(() => $('#ai-brief')?.focus(), 0); },
+  'brief-draft': async () => {
+    const id = S.id, el = $('#ai-brief');
+    try { await call('ai_save', { id, brief: el ? el.value : '' }); } catch { return; }
+    if (el) delete el.dataset.dirty;
+    const o = await step('ai-brief', 'ai_brief', { id });
+    if (!o) return;
+    await loadAi(id);
+    const s = $('#ai-brief-script');
+    if (s) { s.value = AIS[id].briefScript || ''; delete s.dataset.dirty; }
+  },
+  // The plan from the drafted script, as Make it from my script makes it.
+  'brief-plan': async () => {
+    const id = S.id, s = $('#ai-brief-script');
+    if (s) { try { await call('ai_save', { id, briefScript: s.value }); } catch { return; } delete s.dataset.dirty; }
+    await saveAiFields(id);
+    J(id).planFrom = 'your brief';
+    const o = await step('ai-plan', 'ai_plan', { script: within(demo().dir, 'brief-script.md') });
+    J(id).planFrom = null;
+    if (o) { const p = $('#ai-plan'); if (p) delete p.dataset.dirty; await loadAi(id); }
+  },
+  // Her choice for a line that doesn't match: change the data, change the line, or keep hers as a story rule.
+  claim: async t => {
+    const id = S.id, after = !!t.dataset.after, choice = t.dataset.as;
+    try { await call('ai_claim', { id, key: t.dataset.key, choice }); } catch { return; }
+    const list = after ? J(id).aiChain?.claims : J(id)['ai-check']?.outcome?.claims;
+    const c = (list || []).find(x => x.key === t.dataset.key);
+    if (c) c.choice = choice;
+    if (choice === 'line') { const p = $('#ai-plan'); if (p) delete p.dataset.dirty; await loadAi(id); }
+    // After recording, a story rule goes on the recorded screens now.
+    if (after && choice === 'rule') { const r = await step('ai-claims', 'ai_claims', { id }); if (r && J(id).aiChain) J(id).aiChain.claims = r.claims; }
+    renderRegions();
   },
   'ai-plan': async () => {
     const id = S.id;
