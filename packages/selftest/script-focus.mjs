@@ -91,6 +91,19 @@ export async function scriptAndEditor({ DEMO, BIN, check, times = {} }) {
   const fid = read('.out/fidelity.json'), fc = fid.items.find(i => i.id === 'focus') || {};
   check('checklist: the script\'s focus points land the same twice', r.code === 0 && fc.status === 'pass' && new RegExp(`^${rep.points.length + 4} points`).test(fc.detail), JSON.stringify(fc));
   const afterScript = readFileSync(join(DEMO, 'focus.json'));
+  // A demo made from a plan: its Focus lines are the points. The script adds no guesses, and its report and cue sheet
+  // are the plan's points, as the replica plays them.
+  {
+    const one = rep.points.find(p => p.line === '1.2');
+    writeFileSync(join(DEMO, 'focus.json'), JSON.stringify({ version: 1, points: [{ ...one, id: 'plan-1-2-kestrel', source: 'plan', landing: undefined }] }));
+    r = await run(['script', SCRIPT, '--no-pdf']);
+    const fj = read('focus.json'), rp = JSON.parse(readFileSync(join(OUT, 'script.json'), 'utf8'));
+    const cues = readFileSync(join(OUT, 'cues.md'), 'utf8');
+    check('script: a plan\'s points stay the points, in focus.json, the report and the cue sheet', r.code === 0 && fj.points.map(p => p.id).join() === 'plan-1-2-kestrel'
+      && rp.lines.find(l => l.id === '1.2').points.join() === 'plan-1-2-kestrel' && rp.lines.filter(l => l.id !== '1.2').every(l => !l.points.length) && (cues.match(/^- ⌥F /gm) || []).length === 1,
+      JSON.stringify([fj.points.map(p => p.id), rp.lines.map(l => [l.id, l.points])]).slice(0, 800));
+    writeFileSync(join(DEMO, 'focus.json'), afterScript);
+  }
 
   // ---- 2 · the editor, in Chrome and Edge ------------------------------------------------------------------------
   const channels = ['chrome', 'msedge'];
