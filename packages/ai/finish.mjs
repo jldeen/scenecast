@@ -284,8 +284,8 @@ export async function finish({ demo, packs, emit = () => {} }) {
   const screens = {};
   const starts = beatStarts(plan, flow, { nameOf: walker.nameOf, screens });
   for (const b of plan.beats) for (const l of b.lines || []) for (const f of l.focus || []) if (f.on && screens[f.on]) f.on = screens[f.on];
-  // Only a talk track the plan was made from (plan-script.md, or a source.md with its "From:" line from before it was
-  // kept): notes she gave with a goal aren't her script.
+  // Only a talk track the plan was made from (plan-script.md, or for a plan made before it was kept, a source.md with
+  // its "From:" line): notes she gave with a goal aren't her script.
   const adopted = join(demo.dir, 'plan-script.md'), src = existsSync(adopted) ? adopted : join(demo.dir, 'source.md');
   if (existsSync(src) && /^<!-- From: /.test(readFileSync(src, 'utf8'))) {
     const text = readFileSync(src, 'utf8'), name = (/^<!-- From: (.+?) -->/.exec(text) || [, 'source.md'])[1];

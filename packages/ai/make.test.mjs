@@ -1421,6 +1421,13 @@ test('making the plan again makes reset.md again: no start check or undo from th
   await planFromScript({ demo, file, packs: null });
   assert.equal(readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'), `<!-- From: talk.md -->\n\n${SCRIPT}`);
   assert.equal(scriptOf(demo), readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'));
+  // A plan made another way has none, though source.md still has the script before it.
+  writeFileSync(join(demo.dir, 'source.md'), readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'));
+  const { planFromWalkthrough } = await import('./make.mjs');
+  const rec = join(demo.dir, 'walk.json');
+  writeFileSync(rec, JSON.stringify({ path: [{ app: 'chat', checkpoint: 'chat-start' }] }));
+  await planFromWalkthrough({ demo, file: rec, packs: null }).catch(() => {});
+  assert.equal(scriptOf(demo), null);
   // A script she only drafted isn't the plan's.
   const other = demoDir();
   writeFileSync(join(other.dir, 'brief-script.md'), SCRIPT);

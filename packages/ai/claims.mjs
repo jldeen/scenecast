@@ -131,7 +131,7 @@ export function judge(claim, screens, { later = false } = {}) {
       return x.vals.filter(s => d(s) === best);
     };
     if (about.length ? about.some(x => nearest(x).some(s => same(v, s, claim.approx))) : near.some(x => x.vals.some(s => same(v, s, claim.approx)))) continue;
-    if (about.length) { shownAll.push({ claimed: v.raw, kind: v.kind, shown: [...new Set(about.flatMap(x => nearest(x).map(s => s.raw)))], on: about[0].t.slice(0, 120) }); continue; }
+    if (about.length) { shownAll.push({ claimed: v.raw, at: v.at, kind: v.kind, shown: [...new Set(about.flatMap(x => nearest(x).map(s => s.raw)))], on: about[0].t.slice(0, 120) }); continue; }
     missing.push(v.raw);
   }
   if (shownAll.length) return { verdict: 'differs', shown: shownAll, why: shownAll.map(s => `your tenant shows ${s.shown.join(' or ')} where your line says ${s.claimed}`).join('; ') };

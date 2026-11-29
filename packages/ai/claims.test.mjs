@@ -72,6 +72,9 @@ test('a claim holds, differs (with what the tenant shows) or can\u2019t be check
   const two = claimFrom('Penalties are $35,000 and freight is $1,200.');
   assert.equal(judge(two, [sc(['Penalties: $1,200', 'Freight: $35,000'])]).verdict, 'differs');
   assert.equal(judge(claimFrom('The delivery moved from November 12 to November 26.'), [sc(['Delivery moved from November 12 to November 26'])]).verdict, 'holds');
+  // The one that differs is the one rewritten: freight's $0, not the penalties' before it.
+  const repeat = judge(claimFrom('Penalties are $0 and freight is $0.'), [sc(['Penalties: $0', 'Freight: $100'])]);
+  assert.deepEqual(repeat.shown.map(s => [s.claimed, s.at, s.shown]), [['$0', 32, ['$100']]]);
   // Cents stay with their amount; "one dollar" is an amount, a bare "one" isn't.
   assert.deepEqual(valuesIn('$1,234.56').map(v => [v.kind, v.value, v.raw]), [['money', 1234.56, '$1,234.56']]);
   assert.deepEqual([valuesIn('one dollar').map(v => [v.kind, v.value]), valuesIn('one of them')], [[['money', 1]], []]);
@@ -88,7 +91,7 @@ test('claims in any script format the plan reads, with its beats', () => {
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BRIEF, draftFromBrief, lintScript, decide, storyEdits, claimsAfter, asShown } from './brief.mjs';
+import { BRIEF, draftFromBrief, lintScript, decide, storyEdits, claimsAfter, asShown, claimScreens } from './brief.mjs';
 import { makeModel } from './model.mjs';
 import { compileEdits, applyEdits, editSig } from '@stuntdouble/core/lib/edits.mjs';
 import { buildDiff } from '@stuntdouble/core/lib/buildkey.mjs';
@@ -176,6 +179,13 @@ test('her choice for a claim that doesn\u2019t hold: her line says the tenant\u2
   writeFileSync(join(demo.dir, 'flow.editor.json'), JSON.stringify({ version: 1, edits }));
   decide(demo, k2, 'rule', [{ ...claims[0], key: k2 }]);
   assert.deepEqual(JSON.parse(readFileSync(join(demo.dir, 'flow.editor.json'), 'utf8')).edits, []);
+  // Two beats starting on one screen: each has it.
+  const both = await claimScreens(demo, { ...flow, beats: [...flow.beats, { active: 'copilot', states: { copilot: 'b' } }] });
+  assert.deepEqual([both[2]?.length, both[3]?.length], [1, 1]);
+  // A rule for a line her script no longer has is gone.
+  writeFileSync(join(demo.dir, 'plan-script.md'), '<!-- From: talk.md -->\n\n## Beat 1 \u00b7 Open\n> Hi.\n');
+  assert.deepEqual(await storyEdits(demo, flow), []);
+  writeFileSync(join(demo.dir, 'plan-script.md'), `<!-- From: brief-script.md -->\n\n# D\n\n## Beat 1 · Open\n> Hi.\n\n## Beat 2 · Cost\n> ${line}\n`);
   // A value only in one of the page's frames (<snap>.<frame>.html) is read, and the rule covers it.
   writeFileSync(join(demo.dir, 'data', 'snaps', 'b.html'), '<iframe src="b.f1.html"></iframe>');
   writeFileSync(join(demo.dir, 'data', 'snaps', 'b.f1.html'), '<p>Penalties: $0</p>');

@@ -79,14 +79,11 @@ export async function draftFromBrief({ demo, model, emit = () => {} }) {
   return { file: join(demo.dir, SCRIPT_FILE), text, questions, lint: lintScript(text), claims: claimsOf(text).length };
 }
 
-// Her script, whose claims are checked: the one the plan was made from (plan-script.md; before it was kept, a
-// source.md with its "From" line). A plan made from a goal has none, whatever she drafted.
+// Her script, whose claims are checked: the one the plan was made from (plan-script.md; for a plan made before it was
+// kept, a source.md with its "From" line). A plan made from a goal has none, whatever she drafted.
 export function scriptOf(demo) {
-  for (const f of [PLAN_SCRIPT, 'source.md']) {
-    const p = join(demo.dir, f);
-    if (existsSync(p) && /^<!-- From: /.test(readFileSync(p, 'utf8'))) return readFileSync(p, 'utf8');
-  }
-  return null;
+  const kept = join(demo.dir, PLAN_SCRIPT), p = existsSync(kept) ? kept : join(demo.dir, 'source.md');
+  return existsSync(p) && /^<!-- From: /.test(readFileSync(p, 'utf8')) ? readFileSync(p, 'utf8') : null;
 }
 
 // Each claim in her script, against the screens a read-only walk read for its beat; with her choice when she made one.
@@ -135,7 +132,7 @@ export function decide(demo, key, choice, claims) {
   if (choice === 'line') {
     // Each value that differs, where it is in her line (not every place its digits are): from the end, so the places
     // before it stay where they were.
-    const at = (c.shown || []).filter(s => s.shown.length).map(s => [valuesIn(c.text).find(v => v.raw === s.claimed), s.shown[0]]).filter(([v]) => v).sort((a, b) => b[0].at - a[0].at);
+    const at = (c.shown || []).filter(s => s.shown.length).map(s => [valuesIn(c.text).find(v => v.raw === s.claimed && (s.at === undefined || v.at === s.at)), s.shown[0]]).filter(([v]) => v).sort((a, b) => b[0].at - a[0].at);
     if (!at.length) throw new Error('the check found nothing on the screens to say instead');
     const now = at.reduce((t, [v, to]) => t.slice(0, v.at) + to + t.slice(v.at + v.raw.length), c.text);
     // The line as she says it, in every file that has it: the script the plan was made from, the drafted one, the
@@ -176,12 +173,14 @@ export async function claimScreens(demo, flow, edits = []) {
   const seq = stateSequence(flow), at = beatPositions(flow, seq), out = {}, dir = join(demo.data, 'snaps');
   const files = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.html')) : [], compiled = compileEdits(edits);
   seq.forEach((x, i) => {
-    const b = beatAt(i, at), st = flow.states[x.state];
+    const st = flow.states[x.state];
     if (!st || !files.includes(`${st.snap}.html`)) return;
     // Its frames: <snap>.<frame>.html (snap ids have no dots).
     const docs = files.filter(f => f === `${st.snap}.html` || f.startsWith(`${st.snap}.`)).map(f => ({ key: f === `${st.snap}.html` ? 'main' : f.slice(st.snap.length + 1, -5), title: st.title || '', html: applyEdits(readFileSync(join(dir, f), 'utf8'), compiled, st.snap) }));
     const streams = Object.entries(flow.streams || {}).filter(([, s]) => s.to === x.state).map(([n]) => `stream:${n}`);
-    (out[b] = out[b] || []).push({ state: x.state, snap: st.snap, streams, screen: readScreen(docs) });
+    // Its beat, and every beat that starts on it (two beats can start on one screen).
+    const entry = { state: x.state, snap: st.snap, streams, screen: readScreen(docs) };
+    for (const b of new Set([beatAt(i, at), ...at.flatMap((p, k) => p === i ? [k] : [])])) (out[b] = out[b] || []).push(entry);
   });
   return out;
 }
@@ -193,7 +192,9 @@ const storyOf = demo => readEditorOverrides(demo.dir).edits.filter(e => e.story)
 // A rule already made for this take is kept as it is: once built in, its screens show her figure, so it can't be made
 // again from them. → every story rule's edits
 export async function storyEdits(demo, flow) {
-  const d = readDecisions(demo.dir), rules = Object.entries(d.claims).filter(([, x]) => x.choice === 'rule');
+  // Only her script's claims as it is now: a rule for a line she changed or took out is gone.
+  const now = new Set(claimsOf(scriptOf(demo) || '').map(claimKey));
+  const d = readDecisions(demo.dir), rules = Object.entries(d.claims).filter(([k, x]) => x.choice === 'rule' && now.has(k));
   if (!rules.length) return [];
   const ids = new Set([...Object.values(flow.states || {}).map(s => s.snap), ...Object.keys(flow.streams || {}).map(n => `stream:${n}`)]);
   const had = storyOf(demo), by = await claimScreens(demo, flow), out = [];
@@ -206,7 +207,7 @@ export async function storyEdits(demo, flow) {
     if (j.verdict !== 'differs') continue;
     const scope = [...new Set(screens.flatMap(s => [s.snap, ...s.streams]))];
     for (const s of j.shown.filter(x => x.kind !== 'count')) {
-      const mine = claim.values.find(v => v.raw === s.claimed);
+      const mine = claim.values.find(v => v.raw === s.claimed && (s.at === undefined || v.at === s.at));
       for (const theirs of s.shown) out.push({ replace: [theirs, asShown(mine)], in: scope, whole: true, story: key });
     }
   }

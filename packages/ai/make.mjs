@@ -7,7 +7,7 @@
 //   approve(demo) / approval(demo)        the approval, tied to plan.md's exact text (sha256): an edit needs a new one
 //   writeReset(demo)                      reset.md from the plan's writes
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parsePlan, formatPlan, formatStep, writesOf, stepCount } from './plan.mjs';
 import { walkerFromDemo } from './walker.mjs';
@@ -37,12 +37,13 @@ export async function resetFollows(demo, packs) {
 }
 
 // The script a plan was made from, as it was (its "From" line names the file): Check my script checks its numbers and
-// the finish makes the guide from it. A plan made another way has none.
-export const PLAN_SCRIPT = 'plan-script.md';
+// the finish makes the guide from it. A plan made another way says it has none (NO_SCRIPT), so an older source.md
+// isn't taken for its script.
+export const PLAN_SCRIPT = 'plan-script.md', NO_SCRIPT = '<!-- No script: this plan wasn\u2019t made from one -->\n';
 function save(demo, plan, review) {
   const text = formatPlan(plan);
   writeFileSync(join(demo.dir, PLAN), text);
-  rmSync(join(demo.dir, PLAN_SCRIPT), { force: true });
+  writeFileSync(join(demo.dir, PLAN_SCRIPT), NO_SCRIPT);
   mkdirSync(aiDir(demo), { recursive: true });
   writeFileSync(join(aiDir(demo), 'plan-review.json'), JSON.stringify(review, null, 1) + '\n');
   return text;

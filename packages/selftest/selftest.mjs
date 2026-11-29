@@ -337,17 +337,18 @@ export default flow => {
   }
 
   {
-    // A story rule (Start from a brief), in a copy of the demo: her words on every frame of the answer it names, the
-    // recorded words left on the screens it doesn't.
+    // Story rules (Start from a brief), in a copy of the demo: her words on every frame of the answer one names, the
+    // recorded words left on the screens it doesn't; another on a screen, checked on the published build.
     const story = join(tmp, 'story');
     cpSync(DEMO, story, { recursive: true });
-    const [name] = Object.keys(flow.streams);
-    writeFileSync(join(story, 'flow.editor.json'), JSON.stringify({ version: 1, edits: [{ replace: ['six days', 'five days'], in: [`stream:${name}`], whole: true, story: 'c1' }] }));
+    const [name] = Object.keys(flow.streams), answerSnap = S[flow.streams[name].to].snap;
+    writeFileSync(join(story, 'flow.editor.json'), JSON.stringify({ version: 1, edits: [{ replace: ['six days', 'five days'], in: [`stream:${name}`], whole: true, story: 'c1' }, { replace: ['Friday', 'Monday'], in: [answerSnap], whole: true, story: 'c2' }] }));
     const b = await run(['build', '--from-raw'], { cwd: story });
     const dir = join(story, 'data', 'streams', name);
     const frames = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.html')).map(f => readFileSync(join(dir, f), 'utf8')) : [];
-    const snap = readFileSync(join(story, 'data', 'snaps', S[flow.streams[name].to].snap + '.html'), 'utf8');
+    const snap = readFileSync(join(story, 'data', 'snaps', answerSnap + '.html'), 'utf8');
     check('build: a story rule shows her words on every frame of its answer, and nowhere else', b.code === 0 && frames.some(h => /five days/.test(h)) && !frames.some(h => /six days/.test(h)) && /six days/.test(snap), b.out.slice(-800));
+    check('build: a story rule on a screen, checked on the published build', b.code === 0 && /Monday/.test(snap) && !/Friday/.test(snap), b.out.slice(-800));
     rmSync(story, { recursive: true, force: true });
   }
   {
