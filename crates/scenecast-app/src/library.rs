@@ -669,13 +669,12 @@ pub fn copy_dir(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) -> std::io
 
 /// A demo's output folder is its own: one set outside its folder (another demo's, or the machine it was made on) goes,
 /// so the copy writes beside itself. Nov 27: an imported demo kept the exporter's, and a duplicate the original's.
+/// Read the same on every OS: a Mac's /Users/… shared to a Windows PC is outside the demo there too.
 pub(crate) fn own_out(cfg: &mut Value) {
     let elsewhere = cfg["out"].as_str().is_some_and(|o| {
-        o.starts_with('~')
-            || Path::new(o).is_absolute()
-            || Path::new(o)
-                .components()
-                .any(|c| c == std::path::Component::ParentDir)
+        o.starts_with(['~', '/', '\\'])
+            || o.as_bytes().get(1) == Some(&b':')
+            || o.split(['/', '\\']).any(|c| c == "..")
     });
     if elsewhere && let Some(o) = cfg.as_object_mut() {
         o.remove("out");
@@ -893,7 +892,13 @@ mod tests {
             serde_json::from_slice(&fs::read(b.dir.join("demo.json")).unwrap()).unwrap();
         assert!(bcfg.get("out").is_none(), "{bcfg}");
         // A relative one that leaves the demo goes too; one inside it stays.
-        for (out, kept) in [("../shared-output", false), ("build/out", true)] {
+        for (out, kept) in [
+            ("../shared-output", false),
+            ("build\\..\\..\\x", false),
+            ("/Users/someone/out", false),
+            ("C:\\Users\\someone\\out", false),
+            ("build/out", true),
+        ] {
             let mut c = serde_json::json!({ "out": out });
             own_out(&mut c);
             assert_eq!(c.get("out").is_some(), kept, "{out}");
