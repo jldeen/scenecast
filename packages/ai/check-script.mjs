@@ -49,6 +49,9 @@ export function predictStops(plan, walk, { writeKnown = () => ({ ok: true }), na
   const typed = plan.beats.flatMap(b => b.steps).filter(s => s.kind === 'type' && s.value).map(s => s.value);
   const hers = text => typed.some(v => v.includes(text));
   // The screen each step starts from: the last one the plan landed on before it.
+  // The names sends gave their chats, so far: no later step's proof either.
+  const made = [];
+  const madeUp = t => { const n = pn(t); return !!n && made.some(m => n === m || m.includes(n) || n.includes(m)); };
   const startsOn = new Map();
   let landed = null;
   for (const st of plan.beats.flatMap(b => b.steps)) { startsOn.set(st, landed); if (st.lands && st.lands.screen) landed = st.lands.screen; }
@@ -80,7 +83,8 @@ export function predictStops(plan, walk, { writeKnown = () => ({ ok: true }), na
         // The title can be a control's name too (the new chat's link in Recent).
         // A gone proof's words, gone and still, too.
         const saids = !l ? [] : (l.kind === 'words' ? [l.text] : l.kind === 'control' ? [l.control] : l.kind === 'gone' ? [l.gone, l.still] : []).filter(Boolean);
-        const said = saids.find(t => (l.kind !== 'control' && ((!hers(t) && answerLike(t)) || GREETING.test(t.trim()))) || (titled && (pn(t) === title || title.includes(pn(t)) || pn(t).includes(title))));
+        if (titled) made.push(title);
+        const said = saids.find(t => (l.kind !== 'control' && ((!hers(t) && answerLike(t)) || GREETING.test(t.trim()))) || madeUp(t));
         if (said) stops.push(row(bi, si, { text }, `its proof is words the app makes up ("${said.slice(0, 60)}"), and they change from run to run`, 'Prove it by a control on that screen, such as its message box'));
         doubt[app] = null;
         if (r.status === 'write') continue;
@@ -101,7 +105,7 @@ export function predictStops(plan, walk, { writeKnown = () => ({ ok: true }), na
       else if (ruled) {
         unchecked++;
         const l = s.lands;
-        const wrote = l && (l.kind === 'words' ? [l.text] : l.kind === 'gone' ? [l.gone, l.still] : []).filter(Boolean).find(t => answerLike(t) && !hers(t));
+        const wrote = l && (l.kind === 'words' ? [l.text] : l.kind === 'gone' ? [l.gone, l.still] : l.kind === 'control' ? [l.control] : []).filter(Boolean).find(t => (l.kind !== 'control' && answerLike(t) && !hers(t)) || madeUp(t));
         if (wrote) set(`its proof quotes words the app wrote ("${wrote.slice(0, 60)}"), and they change from run to run`, 'Prove it by a control on that screen, or a short phrase of the product\'s own');
         else if (l && l.kind) proven();
         else if (!carries(s)) set('nothing proves where it lands, and it can only be seen once the write before it runs', 'Give it a Lands on: a control on that screen')

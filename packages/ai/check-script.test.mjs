@@ -145,6 +145,11 @@ test('a start screen that isn\'t as the plan has it, a write after a miss, and a
   // A save that goes to a page with its own fixed title isn't flagged: only a send names a chat.
   const moved = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to notes\n  Lands on: notes-new · "New note"\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: notes-saved · "Saved notes"\n`);
   assert.deepEqual(predictStops(moved, sent, { writeKnown: known, titleOf: id => id === 'notes-saved' ? 'Saved notes' : 'New note' }).stops, []);
+  // A step after the send, proven by that name (a short one, not an answer's), can't prove the next write either.
+  const waited = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Press Enter — ask first\n  Writes: sends prompt 1 · chat:new-task\n  Lands on: chat-answer · control "Message Copilot"\n- Wait for the answer\n  Lands on: chat-answer · gone "Generating response", still "Supplier delay analysis"\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: chat-saved · control "Message Copilot"\n`);
+  const three = { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }, { status: 'after-write' }, { status: 'write' }] }] };
+  const w = predictStops(waited, three, { writeKnown: known, titleOf: id => id === 'chat-answer' ? 'Supplier delay analysis' : 'New chat' });
+  assert.deepEqual([w.marks.map(x => [x.beat, x.step]), w.stops.map(x => [x.beat, x.step])], [[[1, 3]], [[1, 4]]]);
   const hello = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Press Enter — ask first\n  Writes: sends prompt 1 · chat:new-task\n  Lands on: chat-answer · "Good morning"\n`);
   assert.match(predictStops(hello, sent, { writeKnown: known }).stops[0].why, /words the app makes up \("Good morning"\)/);
 });

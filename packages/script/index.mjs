@@ -99,10 +99,15 @@ export async function runScript({ demo, file, url = null, matcher: matcherSpec, 
     // and cued as the replica plays them, and no guesses (focusToWrite).
     const planPts = readFocusJson(demo.dir).points.filter(p => p.source === 'plan');
     const lines = [];
+    // A plan point's screen: where its beat has its state.
+    const posOf = p => { const on = seq.map((x, k) => k).filter(k => seq[k].state === p.states[0] && seq[k].app === p.app); return on.find(k => beatAt(k, beatsAt) === p.beat) ?? on[0] ?? -1; };
     for (const [i, line] of script.lines.entries()) {
-      const r = results[i], at = seq[r.pos], st = at.state, app = at.app;
+      // A line with plan points is on their screen, not the one the matcher guessed: the sheet and the cue sheet
+      // take her there, and the points show on it.
+      const r = results[i], own = planPts.filter(p => p.line === line.id), planAt = own.length ? posOf(own[0]) : -1;
+      const pos = planAt >= 0 ? planAt : r.pos, at = seq[pos], st = at.state, app = at.app;
       await goTo(page, app, st);
-      const found = await page.evaluate(async ({ app, picks, W, H }) => {
+      const found = planAt >= 0 ? [] : await page.evaluate(async ({ app, picks, W, H }) => {
         const m = await import('/app/focus-target.js');
         const root = window.d1.doc(app), { items, els } = m.items(root);
         const locate = t => window.d1.focus.locatePoint(t);
@@ -154,9 +159,10 @@ export async function runScript({ demo, file, url = null, matcher: matcherSpec, 
       const shot = `shots/line-${line.id.replace(/\./g, '-')}.png`;
       writeFileSync(join(out, shot), await page.screenshot());
       await page.evaluate(() => document.querySelectorAll('.sc-hl').forEach(e => e.remove()));
-      const status = !mine.length ? 'unbacked' : r.missing.length || found.some(d => d.error) ? 'partial' : 'backed';
-      lines.push({ ...line, state: st, app, pos: r.pos, beatKey: beatAt(r.pos, beatsAt), status, score: r.score, missing: r.missing, problems: found.filter(d => d.error).map(d => d.error), points: mine.map(p => p.id), backing: found.filter(d => !d.error).map(d => d.text), shot });
-      emit('matched', { line: line.id, state: st, status, points: mine.length, missing: r.missing });
+      const missing = planAt >= 0 ? [] : r.missing;
+      const status = !mine.length ? 'unbacked' : missing.length || found.some(d => d.error) ? 'partial' : 'backed';
+      lines.push({ ...line, state: st, app, pos, beatKey: beatAt(pos, beatsAt), status, score: r.score, missing, problems: found.filter(d => d.error).map(d => d.error), points: mine.map(p => p.id), backing: found.filter(d => !d.error).map(d => d.text), shot });
+      emit('matched', { line: line.id, state: st, status, points: mine.length, missing });
     }
 
     // Where each point lands, played the way ⌥F plays it.

@@ -92,16 +92,18 @@ export async function scriptAndEditor({ DEMO, BIN, check, times = {} }) {
   check('checklist: the script\'s focus points land the same twice', r.code === 0 && fc.status === 'pass' && new RegExp(`^${rep.points.length + 4} points`).test(fc.detail), JSON.stringify(fc));
   const afterScript = readFileSync(join(DEMO, 'focus.json'));
   // A demo made from a plan: its Focus lines are the points. The script adds no guesses, and its report and cue sheet
-  // are the plan's points, as the replica plays them.
+  // are the plan's points, as the replica plays them, each line on its points' screen (line 2.1's is Admin's, not the
+  // chat screen the script's words match).
   {
-    const one = rep.points.find(p => p.line === '1.2');
-    writeFileSync(join(DEMO, 'focus.json'), JSON.stringify({ version: 1, points: [{ ...one, id: 'plan-1-2-kestrel', source: 'plan', landing: undefined }] }));
+    const one = rep.points.find(p => p.line === '1.2'), admin = rep.points.find(p => p.line === '3.1');
+    writeFileSync(join(DEMO, 'focus.json'), JSON.stringify({ version: 1, points: [{ ...one, id: 'plan-1-2-kestrel', source: 'plan', landing: undefined }, { ...admin, id: 'plan-2-1-admin', line: '2.1', source: 'plan', landing: undefined }] }));
     r = await run(['script', SCRIPT, '--no-pdf']);
     const fj = read('focus.json'), rp = JSON.parse(readFileSync(join(OUT, 'script.json'), 'utf8'));
-    const cues = readFileSync(join(OUT, 'cues.md'), 'utf8');
-    check('script: a plan\'s points stay the points, in focus.json, the report and the cue sheet', r.code === 0 && fj.points.map(p => p.id).join() === 'plan-1-2-kestrel'
-      && rp.lines.find(l => l.id === '1.2').points.join() === 'plan-1-2-kestrel' && rp.lines.filter(l => l.id !== '1.2').every(l => !l.points.length) && (cues.match(/^- ⌥F /gm) || []).length === 1,
+    const cues = readFileSync(join(OUT, 'cues.md'), 'utf8'), l21 = rp.lines.find(l => l.id === '2.1');
+    check('script: a plan\'s points stay the points, in focus.json, the report and the cue sheet', r.code === 0 && fj.points.map(p => p.id).sort().join() === 'plan-1-2-kestrel,plan-2-1-admin'
+      && rp.lines.find(l => l.id === '1.2').points.join() === 'plan-1-2-kestrel' && l21.points.join() === 'plan-2-1-admin' && rp.lines.filter(l => !['1.2', '2.1'].includes(l.id)).every(l => !l.points.length) && (cues.match(/^- ⌥F /gm) || []).length === 2,
       JSON.stringify([fj.points.map(p => p.id), rp.lines.map(l => [l.id, l.points])]).slice(0, 800));
+    check('script: a line with a plan point is on its screen, in the report and the cue sheet', l21.state === 'admin-start' && l21.app === 'admin' && /\*\*2\.1\*\*[^*]*- Screen: admin · admin-start/.test(cues), JSON.stringify([l21.state, cues.slice(cues.indexOf('**2.1**'), cues.indexOf('**2.1**') + 300)]));
     writeFileSync(join(DEMO, 'focus.json'), afterScript);
   }
 
