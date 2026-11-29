@@ -1917,7 +1917,7 @@ async function saveAiFields(id = S.id) {
   if (!goal && !source) return;
   AIS[id] = await call('ai_save', { id, goal: goal ? goal.value : null, source: source ? source.value : null });
 }
-document.addEventListener('input', e => { if (e.target.dataset.save) e.target.dataset.dirty = '1'; if (e.target.id === 'ai-plan') scheduleRegions(); if ('appUrl' in e.target.dataset) createLabel(); });
+document.addEventListener('input', e => { if (e.target.dataset.save) e.target.dataset.dirty = '1'; if (e.target.id === 'ai-plan') { J(S.id).planEdits = (J(S.id).planEdits || 0) + 1; scheduleRegions(); } if ('appUrl' in e.target.dataset) createLabel(); });
 document.addEventListener('change', e => {
   if (e.target.id === 'ai-check-start') { J(S.id).startAfterCheck = e.target.checked; return; }
   const f = e.target.dataset.save;
@@ -1926,8 +1926,11 @@ document.addEventListener('change', e => {
 });
 // Approving is the plan as it is now, for the demo it was approved for (not whichever is open by the time a check
 // ends): its writes included. Any edit after this needs approving again.
-async function approveAndStart(id, plan) {
+// auto: the check's start, for one that starts by itself ({ profile }): it runs only in that separate browser, still
+// chosen after the plan is saved and approved.
+async function approveAndStart(id, plan, auto = null) {
   try { await call('ai_save', { id, plan }); await call('ai_approve', { id }); } catch { return; }
+  if (auto && !(J(id).capture?.separate && J(id).capture?.profile === auto.profile)) return toast('Not started: the browser changed after the check', true);
   J(id).aiChain = null;
   const away = !!J(id).capture?.separate;
   const o = await step('ai-record', away ? 'ai_record_unattended' : 'ai_record', { id });
@@ -2058,16 +2061,16 @@ const ACTIONS = {
     if (!plan.trim()) return toast('Draft the plan first', true);
     try { await saveAiFields(id); await call('ai_save', { id, plan }); } catch { return; }
     // The result is for the plan as it was sent: an edit while it runs makes it stale.
-    const profile = J(id).capture?.profile, sent = plan;
+    const profile = J(id).capture?.profile, sent = plan, edits = J(id).planEdits || 0;
     const o = await step('ai-check', 'ai_check_script', { id });
     if (!o) return;
     await loadAi(id); J(id)['ai-check'].checked = { plan: sent, profile }; renderRegions();
     // Asked to start when it passes: the plan it checked, unchanged since (in the editor, when it's this demo's).
     const now = S.id === id ? planText({ id }) : AIS[id]?.plan || '';
     // Still in the separate browser it checked in: never her own browser, with no click from her.
-    if (startsAfterCheck({ on: J(id).startAfterCheck, outcome: o, checked: sent, plan: now }) && J(id).capture?.separate && J(id).capture?.profile === profile) {
+    if (startsAfterCheck({ on: J(id).startAfterCheck, outcome: o, checked: sent, plan: now }) && (J(id).planEdits || 0) === edits && J(id).capture?.separate && J(id).capture?.profile === profile) {
       toast('Nothing in the way: the recording starts');
-      await approveAndStart(id, sent);
+      await approveAndStart(id, sent, { profile });
     }
   },
   'coach-start': async () => {
