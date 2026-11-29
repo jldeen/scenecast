@@ -119,6 +119,9 @@ test('a start screen that isn\'t as the plan has it, a write after a miss, and a
   assert.deepEqual(r.stops.map(x => [x.beat, x.step]), [[2, 4]]);
   const quoted = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: chat-saved · "Your skill is saved and ready to use"\n`);
   assert.match(predictStops(quoted, { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }] }] }, { writeKnown: known }).stops[0].why, /words the app makes up/);
+  // A gone proof whose words are the app's (the answer it wrote, gone or still there) is made up too.
+  const goneQuoted = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Click "Save" — ask first\n  Writes: saves it · chat:save-skill\n  Lands on: chat-saved · gone "Save skill", still "Your skill is saved and ready to use"\n`);
+  assert.match(predictStops(goneQuoted, { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }] }] }, { writeKnown: known }).stops[0].why, /words the app makes up/);
   // A send proven by the name the app gave the new chat (the recorded screen's title), or by a greeting.
   const titled = parsePlan(`# T\n\n## Beat 1 · A\n\n- Go to chat\n- Press Enter — ask first\n  Writes: sends prompt 1 · chat:new-task\n  Lands on: chat-answer · "Kestrel PO-450101 Ship-Date Risk Summary"\n`);
   const sent = { beats: [{ steps: [{ status: 'reached' }, { status: 'write' }] }] };

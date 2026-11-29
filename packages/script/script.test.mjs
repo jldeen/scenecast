@@ -208,3 +208,11 @@ test('focus.mjs points keep their order within a beat; focus.json points go in b
   const json = [{ id: 'jc', beat: 1, states: ['c'] }, { id: 'jb', beat: 1, states: ['b'] }, { id: 'j2', beat: 2, states: ['a'] }];
   assert.deepEqual(mergeFocus(json, hand, flow).map(p => p.id), ['a0', 'jb', 'b1', 'jc', 'c1', 'b2', 'j2']);
 });
+
+test('Find the focus points keeps the plan\'s own points, and adds no guesses beside them', async () => {
+  const { focusToWrite } = await import('./index.mjs');
+  const plan = { id: 'plan-1-1-supply-alerts', source: 'plan' }, mine = { id: 'mine', source: 'editor' }, guess = { id: 'l1-1-jessica', source: 'script' };
+  assert.deepEqual(focusToWrite([guess], [plan, mine]).map(p => p.id), ['plan-1-1-supply-alerts', 'mine']);
+  // With no plan (a demo she clicked through), the script's points are the replica's.
+  assert.deepEqual(focusToWrite([guess], [mine]).map(p => p.id), ['l1-1-jessica', 'mine']);
+});

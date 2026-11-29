@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { readScreen } from '@scenecast/script/html.mjs';
-import { chooseProof, holds, proofWords, pageWords, pnorm, changes, presence, leftOut } from './landing.mjs';
+import { chooseProof, holds, proofWords, pageWords, pnorm, changes, presence, leftOut, SENDS } from './landing.mjs';
 import { formatLands, formatPlan, formatStep, parsePlan } from './plan.mjs';
 import { walkerFromDemo, inPlace } from './walker.mjs';
 import { aiDir } from './run.mjs';
@@ -461,7 +461,11 @@ export function regroundPlan(plan0, { walker, walk, reads, apps = null, packs = 
   // isn't there may be that write's doing. The steps after such a miss, in its beat, need it too.
   let cur = null, prev = [], started = false;
   const missNeeds = {};
+  // The beat's write so far, and its send (proveLandings' rules): today's proof is never what the app wrote or named.
+  let wrote = -1, sent = -1;
   for (const [k, { s, bi, si }] of steps.entries()) {
+    if (s.writes) wrote = bi;
+    if (SENDS.test(s.writes || '')) sent = bi;
     const r0 = rowOf(bi, si), status = r0 ? r0.status : null;
     const needs = (r0 && r0.needs) || (status === 'after-miss' ? missNeeds[bi] : null) || null;
     if (status === 'missed' && needs) missNeeds[bi] = needs;
@@ -509,7 +513,7 @@ export function regroundPlan(plan0, { walker, walk, reads, apps = null, packs = 
     // the product's doing.
     if (active.length && status !== 'reached') { Object.assign(row, { now: row.was, changed: false }, suspect()); continue; }
     const next = (steps.slice(k + 1).find(({ s: x }) => !/^(wait|scroll)$/.test(x.kind)) || {}).s || null;
-    const opts = { typed: typedAll.filter(v => !(s.kind === 'type' && v === s.value)), next };
+    const opts = { typed: typedAll.filter(v => !(s.kind === 'type' && v === s.value)), next, answer: wrote === bi, sent: sent === bi };
     let r = chooseProof(s, from, to, walker, { ...opts, live: { afters: got, befores: before || [], unstable } }), alone = false;
     // Nothing holds on both: today's reads alone, when today's screen before the step was read, unless a write the walk
     // didn't make comes first (then the recording's proof stays).

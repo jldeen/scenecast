@@ -1208,6 +1208,19 @@ test('a send is never proven by the name the app gives the new chat: it changes 
   const named = chat('Supplier delay analysis', '<h1>Supplier delay analysis</h1>');
   const renamed = liveProof({ kind: 'press', key: 'Enter', writes: 'sends prompt 1', lands: { screen: 'answer', kind: 'words', text: t } }, { before: [chat('New chat', '')], afters: [named, named], walker });
   assert.notEqual(formatLands(renamed.lands), 'answer · "Supplier delay analysis"');
+  // A later step in the send's beat (Wait for the answer), checked as the run goes: the new name isn't its proof either.
+  const waited = liveProof({ kind: 'wait', lands: { screen: 'answer', kind: 'words', text: 'Supplier delay analysis' } }, { before: [chat('New chat', '')], afters: [named, named], walker, sent: true });
+  assert.notEqual(formatLands(waited.lands), 'answer · "Supplier delay analysis"');
+});
+
+test('a write is never proven by its answer\'s words gone or still there', () => {
+  const sc = items => ({ headings: [], controls: [], items: items.map((text, i) => ({ i, kind: 'text', role: 'generic', tag: 'span', text })) });
+  const said = 'Here is the skill I built for you';
+  const screens = { before: sc(['Save skill', said]), after: sc([said]) };
+  const walker = { flow: { states: { before: { app: 'chat' }, after: { app: 'chat' } } }, states: ['before', 'after'], screen: id => screens[id] || null, shown: () => null, control: () => null, typedTexts: () => [] };
+  const plan = { beats: [{ steps: [{ kind: 'app', app: 'chat', lands: { screen: 'before' } }, { kind: 'click', target: 'Save skill', writes: 'saves it', lands: { screen: 'after' } }] }] };
+  proveLandings(plan, walker);
+  assert.equal(plan.beats[0].steps[1].lands.kind, null, formatLands(plan.beats[0].steps[1].lands));
 });
 
 test('a landing proven on the live page: what the plan expects is strong, any other change weak; a write goes on only after strong ones', () => {

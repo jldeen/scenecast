@@ -162,6 +162,7 @@ pub fn import(library: &Library, file: &Path) -> Result<Demo, AppError> {
         cfg["name"] = Value::from(id.clone());
         cfg["port"] = Value::from(scenecast_build::project::default_port(&id));
         cfg["raw"] = Value::from(format!("~/.scenecast/{id}/raw"));
+        crate::library::own_out(&mut cfg);
         if let Some(chrome) = cfg["chrome"].as_object_mut() {
             chrome.remove("profile");
             chrome.remove("browser");
@@ -211,6 +212,11 @@ mod tests {
             })
             .unwrap();
         fs::create_dir_all(d.dir.join(".out/fidelity/side")).unwrap();
+        // The output folder the exporter set, on the exporter's machine: never the importer's.
+        let mut c: Value =
+            serde_json::from_slice(&fs::read(d.dir.join("demo.json")).unwrap()).unwrap();
+        c["out"] = Value::from("/Users/someone/builds/supplier-delay");
+        fs::write(d.dir.join("demo.json"), c.to_string()).unwrap();
         fs::write(
             d.dir.join(".out/fidelity/report.json"),
             r#"{"pass":true,"items":[]}"#,
@@ -278,6 +284,7 @@ mod tests {
         let cfg: Value =
             serde_json::from_slice(&fs::read(a.dir.join("demo.json")).unwrap()).unwrap();
         assert_eq!(cfg["raw"], "~/.scenecast/supplier-delay/raw");
+        assert!(cfg.get("out").is_none(), "{cfg}");
         assert!(a.dir.join("presenter/notes.json").is_file());
         // Compared with the real product and checked, as it was when it was shared.
         assert!(a.status.fidelity.as_ref().is_some_and(|f| f.pass));

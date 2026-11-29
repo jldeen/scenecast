@@ -25,6 +25,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/^-+|-+$/g, '') || 'point';
 const freePort = () => new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 
+// What focus.json keeps: the plan's own points when it has them (the Focus lines she approved), and then none of the
+// script's guesses (Nov 27: 40 of them landed on top of her 34, several on the wrong beat); else the script's points.
+// Points she added in the editor stay either way.
+export function focusToWrite(fresh, kept) {
+  return kept.some(p => p.source === 'plan') ? kept : [...fresh, ...kept];
+}
+
 export async function startServer(dir) {
   const port = await freePort();
   const p = spawn(process.execPath, [__at('player', 'serve.mjs'), '--demo', dir, '--port', String(port)], { stdio: 'ignore', env: { ...process.env, REPLICA_NO_OPEN: '1' } });
@@ -168,7 +175,7 @@ export async function runScript({ demo, file, url = null, matcher: matcherSpec, 
     // 5 · Files.
     const kept = readFocusJson(demo.dir).points.filter(p => p.source !== 'script');
     const fresh = ordered.map(({ score, ...p }) => p);
-    const all = orderFocus([...fresh, ...kept], flow);
+    const all = orderFocus(focusToWrite(fresh, kept), flow);
     if (write) writeJsonAtomic(join(demo.dir, FOCUS_JSON), { version: 1, script: scriptName, points: all });
     const report = {
       at: new Date().toISOString(), script: scriptName, title: script.title, matcher: matcher.name,

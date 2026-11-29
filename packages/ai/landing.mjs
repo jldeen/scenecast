@@ -238,7 +238,7 @@ export function chooseProof(s, from, to, walker, { typed = [], next = null, live
     for (const late of [false, true]) for (const digits of [false, true]) {
       // A number in what nearly all the site's screens show (its name: "Microsoft 365") doesn't change from screen to screen.
       const fine = t => stable(t) && (digits || !numbered(t) || frame.always.has(pnorm(t)));
-      const pick = l => msgOf(l) === late && textsOf(l).every(fine) && fromSound(l) && proves(l) && !(answer && l.kind === 'words' && answerLike(l.text));
+      const pick = l => msgOf(l) === late && textsOf(l).every(fine) && fromSound(l) && proves(l) && !(answer && (l.kind === 'words' || l.kind === 'gone') && textsOf(l).some(answerLike));
       const found = l => ({ lands: l, number: textsOf(l).some(t => numbered(t) && !frame.always.has(pnorm(t))), message: late });
       // The plan's own proof, while it still proves the step; where an app starts, words the rules only suggested
       // (no kind) come after its box.
@@ -386,7 +386,9 @@ const sameProof = (a, b) => !!a && !!b && a.kind === b.kind && (a.state || null)
 //           needs, there now
 //   weak    the page changed, in a way the plan doesn't name (new words, another control, words gone), or by a number
 //   none    nothing a run can count on changed
-export function liveProof(s, { before = [], afters = [], next = null, typed = [], walker = null } = {}) {
+// sent: a send earlier in the step's beat made this screen (a Wait for the answer after Press Enter): the new chat's
+// name isn't a proof for this step either.
+export function liveProof(s, { before = [], afters = [], next = null, typed = [], walker = null, sent = SENDS.test((s && s.writes) || '') } = {}) {
   const screen = (s.lands && s.lands.screen) || null, reads = afters.filter(Boolean);
   if (!reads.length) return { lands: { screen, kind: null, text: null }, strength: 'none', why: "the page after it wasn't read" };
   const states = s.target && s.kind !== 'type' ? Object.keys(STATE).map(state => ({ kind: 'control', control: s.target, state })) : [];
@@ -395,7 +397,7 @@ export function liveProof(s, { before = [], afters = [], next = null, typed = []
   const flip = s.kind === 'click' && /^show (more|less)\b/i.exec(s.target || '');
   const toggled = flip ? [{ kind: 'control', control: s.target.replace(/^(show )(more|less)/i, (m, a, b) => a + ({ more: 'less', less: 'more', More: 'Less', Less: 'More' }[b] || b)), state: /^more$/i.test(flip[1]) ? 'open' : null }] : [];
   const expected = [...states, ...toggled, ...(next && next.target ? [{ kind: 'control', control: next.target, state: null }] : [])];
-  const r = chooseProof(s, null, screen, walker || NONE, { typed, next, first: expected, live: { afters: reads, befores: before.filter(Boolean), only: true } });
+  const r = chooseProof(s, null, screen, walker || NONE, { typed, next, first: expected, sent, live: { afters: reads, befores: before.filter(Boolean), only: true } });
   const l = r.lands, lands = { screen, ...l, text: l.kind === 'words' ? l.text : null };
   if (!l.kind) return { lands, strength: 'none', why: r.why };
   const own = s.lands && s.lands.kind ? s.lands : s.lands && s.lands.text ? { kind: 'words', text: s.lands.text } : null;
