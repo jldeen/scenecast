@@ -1390,6 +1390,14 @@ Object.assign(REGIONS, {
 // it's Copilot's to write; the talk track goes on its screens when there is one; then it's ready to present. Every screen
 // compared with the real product, and the quick checks, follow in the background (checkInBackground). A step that fails
 // stops the chain and says so in Review.
+// Her script's numbers against what was recorded, and her story rules made for this take: built in when they changed
+// (an export or a release shows what's built). → the claims check, or nothing when it or the build failed.
+async function storyRules(id) {
+  const c = await step('ai-claims', 'ai_claims', { id });
+  if (!c || !c.changed) return c;
+  const b = await step('build', 'build', { force: false, id });
+  return b?.ok ? c : null;
+}
 async function makeReplica(id, { write = false, finish = false } = {}) {
   const set = stage => { J(id).aiChain = { ...(J(id).aiChain || {}), stage, write }; renderSidebar(); renderRegions(); if (id === S.id) renderHead(); };
   J(id).aiChain = { stage: 'start', write, recorded: J(id)['record-stop']?.outcome || J(id)['ai-record']?.outcome?.summary || null };
@@ -1413,7 +1421,7 @@ async function makeReplica(id, { write = false, finish = false } = {}) {
       if (!sc) throw new Error(J(id).script?.error || 'the talk track wasn\u2019t put on its screens: see Talk track');
     }
     // Her script's numbers, against what was recorded: a line that doesn't match shows before it's done.
-    if (aiMode(S.demos.find(x => x.id === id)?.mode)) { const c = await step('ai-claims', 'ai_claims', { id }); J(id).aiChain.claims = c?.claims || []; }
+    if (aiMode(S.demos.find(x => x.id === id)?.mode)) { const c = await storyRules(id); if (!c) throw new Error(J(id)['ai-claims']?.error || J(id).build?.error || 'your script\u2019s numbers weren\u2019t checked'); J(id).aiChain.claims = c.claims || []; }
     set('done');
     toast('Your replica is ready to present');
   } catch (e) { J(id).aiChain = { ...(J(id).aiChain || {}), stage: 'error', error: e.message }; }
@@ -2093,13 +2101,14 @@ const ACTIONS = {
   // Her choice for a line that doesn't match: change the data, change the line, or keep hers as a story rule.
   claim: async t => {
     const id = S.id, after = !!t.dataset.after, choice = t.dataset.as;
-    try { await call('ai_claim', { id, key: t.dataset.key, choice }); } catch { return; }
+    try { await call('ai_claim', { id, key: t.dataset.key, choice, after }); } catch { return; }
     const list = after ? J(id).aiChain?.claims : J(id)['ai-check']?.outcome?.claims;
     const c = (list || []).find(x => x.key === t.dataset.key);
     if (c) c.choice = choice;
     if (choice === 'line') { const p = $('#ai-plan'); if (p) delete p.dataset.dirty; await loadAi(id); }
-    // After recording, a story rule goes on the recorded screens now.
-    if (after && choice === 'rule') { const r = await step('ai-claims', 'ai_claims', { id }); if (r && J(id).aiChain) J(id).aiChain.claims = r.claims; }
+    // After recording: a new line goes on its screens in the guide, a story rule on the recorded screens (built in).
+    if (after && choice === 'line' && S.demos.find(x => x.id === id)?.status.hasScript) await step('script', 'script_run', { id });
+    if (after && choice !== 'data') { const r = await storyRules(id); if (r && J(id).aiChain) J(id).aiChain.claims = r.claims; }
     renderRegions();
   },
   'ai-plan': async () => {

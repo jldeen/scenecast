@@ -143,7 +143,7 @@
       review: /^copilot-(plan|separate)$/.test(SC) ? { from: 'Act 1 talk track.docx', beats: 4, steps: 14, checked: 22, writes: [], flags: [{ kind: 'differs', beat: 2, line: '2.1', text: 'The product shows "Save: Save skill" here, not "Approve"' }] } : null }),
     pick_script_file: () => ({ name: 'Act 1 talk track.docx', path: '/x/Act 1 talk track.docx' }),
     ai_approve: () => ({ approved: true }),
-    ai_save: a => a, ai_save_brief: a => a, ai_settings: ({ set }) => ({ model: 'auto', pageText: true, ...set }),
+    ai_save: a => a, ai_save_brief: a => a, ai_claims: () => ({ claims: [], changed: false }), ai_claim: () => ({}), ai_settings: ({ set }) => ({ model: 'auto', pageText: true, ...set }),
     key_reference: () => {
       const m = OS === 'macos' ? '⌥' : 'Ctrl+Alt+';
       return { title: demo.title, os: OS, modifier: OS === 'macos' ? '⌥' : 'Ctrl+Alt', exit: OS === 'macos' ? '⌃⌘F leaves full screen; close the window to stop.' : 'F11 leaves full screen; close the window to stop.',

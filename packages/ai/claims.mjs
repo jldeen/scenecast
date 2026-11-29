@@ -1,6 +1,8 @@
+import { parseTalkTrack } from '@scenecast/script/talk.mjs';
+
 // Claims in a presenter's script, checked against her tenant (a port of narrated-film's scripts/claims.py, its
 // accuracy gate, with the tenant's screens as the evidence).
-//   claimsOf(text)                 the lines that state a number, a date or a result, by beat; {{placeholders}}
+//   claimsOf(text, name)           the lines that state a number, a date or a result, by beat; {{placeholders}}
 //   valuesIn(text)                 the amounts, percents, counts and dates in words or digits
 //   judge(claim, screens, opts)    holds | differs (what the screens show instead) | unchecked (why)
 //   judgeAll(claims, screensOf)    every claim, against its beat's screens
@@ -58,26 +60,29 @@ export function valuesIn(text) {
 // Her words around a value, to find the same thing on a screen (the noun after a count: "three customer orders").
 const wordsOf = t => (String(t).toLowerCase().match(/[a-z][a-z'-]{3,}/g) || []).filter(w => !STOP.has(w) && !(w in ONES) && !(w in TENS) && !(w in SCALE) && !/^(dollars?|percent)$/.test(w));
 
-// A script in the format "Make it from my script" reads: "## Beat n · title", "> " lines to say, "**Check before
-// recording:** …". → [{ beat, line, text, values, words, approx, check, placeholders }] for each line with a value or a
-// claim word.
-export function claimsOf(text) {
-  const out = [];
-  let beat = 0, line = 0, last = null;
-  for (const raw of String(text || '').split('\n')) {
-    const l = raw.trim();
-    if (/^##\s/.test(l)) { beat++; line = 0; last = null; continue; }
-    const chk = /^\*\*Check before recording:\*\*\s*(.+)$/i.exec(l);
-    if (chk && last) { last.check = chk[1].trim(); continue; }
-    const say = /^>\s?(.*)$/.exec(l);
-    if (!say || !beat) continue;
-    line++;
-    const s = say[1].trim(), values = valuesIn(s.replace(/{{[^}]+}}/g, '')), placeholders = [...s.matchAll(/{{\s*([^}]+?)\s*}}/g)].map(m => m[1]);
-    if (!values.length && !CLAIM.test(s) && !placeholders.length) { last = null; continue; }
-    last = { beat, line, text: s, values, words: wordsOf(s), approx: APPROX.test(s), check: null, placeholders };
-    out.push(last);
+// A script in any format "Make it from my script" reads (Markdown with > lines or a Say column, Say: lines, Word,
+// RunLines, plain text), read as the plan is made from it (parseTalkTrack), so its beats are the plan's. A "From" line
+// (source.md) names the file it came from. "**Check before recording:** …" after a line is what it depends on.
+// → [{ beat, line, text, values, words, approx, check, placeholders }] for each line with a value or a claim word.
+export function claimsOf(text, name = 'script.md') {
+  const src = String(text || ''), from = /^<!-- From: (.+?) -->\s*/.exec(src), body = from ? src.slice(from[0].length) : src;
+  const said = [];
+  let at = 0;
+  for (const b of parseTalkTrack(body, from ? from[1] : name).beats) b.lines.forEach((l, k) => {
+    const s = String(l.say || '').trim(), i = s ? body.indexOf(s, at) : -1;
+    if (i >= 0) at = i + s.length;
+    said.push({ beat: b.n, line: k + 1, text: s, pos: i });
+  });
+  for (const m of body.matchAll(/\*\*Check before recording:\*\*\s*(.+)/gi)) {
+    const l = said.filter(x => x.pos >= 0 && x.pos < m.index).pop();
+    if (l) l.check = m[1].trim();
   }
-  return out;
+  return said.map(({ beat, line, text: t, check = null }) => ({ beat, line, ...claimFrom(t), check })).filter(c => c.values.length || CLAIM.test(c.text) || c.placeholders.length);
+}
+// One line's claim: its values, the words around them, and whether she said it's about.
+export function claimFrom(text) {
+  const s = String(text || '').trim();
+  return { text: s, values: valuesIn(s.replace(/{{[^}]+}}/g, '')), words: wordsOf(s), approx: APPROX.test(s), placeholders: [...s.matchAll(/{{\s*([^}]+?)\s*}}/g)].map(m => m[1]) };
 }
 
 export const claimKey = c => `${c.beat}:${c.text.toLowerCase().replace(/[^a-z0-9$%]+/g, ' ').trim().slice(0, 80)}`;
@@ -104,9 +109,9 @@ export function judge(claim, screens, { later = false } = {}) {
   const shownAll = [], missing = [];
   for (const v of claim.values) {
     const near = lines.map(t => ({ t, vals: valuesIn(t).filter(x => x.kind === v.kind), words: new Set(wordsOf(t)) })).filter(x => x.vals.length);
-    if (near.some(x => x.vals.some(s => same(v, s, claim.approx)))) continue;
     // The same thing on the screen: a line with a value of this kind and one of her words; in it, the value nearest
-    // her word ("Penalties: $0 · fee $0.50" is $0).
+    // her word ("Penalties: $0 · fee $0.50" is $0). Where there is one, only its value holds: "Freight: $35,000" isn't
+    // her penalties.
     const about = near.filter(x => claim.words.some(w => x.words.has(w)));
     const nearest = x => {
       const low = x.t.toLowerCase(), at = claim.words.flatMap(w => { const i = low.indexOf(w); return i >= 0 ? [i] : []; });
@@ -114,6 +119,7 @@ export function judge(claim, screens, { later = false } = {}) {
       const best = Math.min(...x.vals.map(d));
       return x.vals.filter(s => d(s) === best);
     };
+    if (about.length ? about.some(x => nearest(x).some(s => same(v, s, claim.approx))) : near.some(x => x.vals.some(s => same(v, s, claim.approx)))) continue;
     if (about.length) { shownAll.push({ claimed: v.raw, kind: v.kind, shown: [...new Set(about.flatMap(x => nearest(x).map(s => s.raw)))], on: about[0].t.slice(0, 120) }); continue; }
     missing.push(v.raw);
   }

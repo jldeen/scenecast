@@ -245,7 +245,8 @@ scenecast ai check-script --demo <dir>          # Check my script: walk --live, 
 scenecast ai brief  --demo <dir>      # Start from a brief: brief.md → brief-script.md (Do/Say), Copilot's questions
 scenecast ai claims --demo <dir> [--after] [--choose <key> --as data|line|rule]   # her script's claims: as the last
                                       # check found them, or against the recorded screens (--after: story rules
-                                      # written to flow.editor.json); --choose settles one (claims.json)
+                                      # written to flow.editor.json); --choose settles one (claims.json), from the
+                                      # last check, or with --after from the recorded screens'
 scenecast ai check  --demo <dir>      # reset.md's Check read live in the capture browser, read-only: each line
                                       # pass, wrong or can't, with a picture (.out/ai/check.json)
 scenecast ai walk   --demo <dir> [--live]       # a read-only walk of plan.md: the recording's screens, or the product

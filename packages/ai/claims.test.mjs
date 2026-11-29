@@ -26,7 +26,9 @@ const SCRIPT = `# Demo 1
 ## Beat 2 · The cost
 > Copilot says the delay costs about thirty-five thousand dollars in penalties.
 **Check before recording:** the Cost of Delay model shows the penalty.
+
 > Three customer orders ship late.
+
 > And it's {{cost.chargeback}} in chargebacks.
 `;
 
@@ -64,6 +66,15 @@ test('a claim holds, differs (with what the tenant shows) or can\u2019t be check
   assert.deepEqual(['$2 million', '35 thousand dollars', '1.5 million orders'].map(t => valuesIn(t).map(v => [v.kind, v.value, v.raw])),
     [[['money', 2e6, '$2 million']], [['money', 35000, '35 thousand dollars']], [['count', 1.5e6, '1.5 million']]]);
   assert.equal(judge(claimsOf('## B\n> We ship 1.5 million orders a year.')[0], [sc(['1.5M orders shipped'])]).verdict, 'holds');
+  // Her figure about something else on the screen isn't hers: the penalties are $0.
+  assert.equal(judge(cost, [sc(['Penalties: $0', 'Freight: $35,000'])]).verdict, 'differs');
+});
+
+test('claims in any script format the plan reads, with its beats', () => {
+  const table = '## Beat 1 \u00b7 Open\n\n| Do | Say |\n|---|---|\n| Open Teams | Hi everyone. |\n\n## Beat 2 \u00b7 Cost\n\n| Do | Say |\n|---|---|\n| Ask Copilot | The delay costs $35,000 in penalties. |\n';
+  assert.deepEqual(claimsOf(table).map(c => [c.beat, c.text]), [[2, 'The delay costs $35,000 in penalties.']]);
+  const said = 'Beat 1: Open\nSay: Hi everyone.\nBeat 2: Cost\nSay: Three customer orders ship late.\n';
+  assert.deepEqual(claimsOf(`<!-- From: talk.txt -->\n\n${said}`, 'source.md').map(c => [c.beat, c.values[0].value]), [[2, 3]]);
 });
 
 // ---- Start from a brief (brief.mjs) ---------------------------------------------------------------------------------
@@ -101,10 +112,11 @@ test('her choice for a claim that doesn\u2019t hold: her line says the tenant\u2
   const line = 'Copilot says the delay costs about thirty-five thousand dollars in penalties.';
   writeFileSync(join(demo.dir, 'brief-script.md'), `# D\n\n## Beat 1 · Open\n> Hi.\n\n## Beat 2 · Cost\n> ${line}\n`);
   writeFileSync(join(demo.dir, 'plan.md'), `# D\n## Beat 2 · Cost\n- Go to copilot\n> ${line}\n`);
+  writeFileSync(join(demo.dir, 'script.md'), `# D\n## Beat 2 · Cost\n**Do:** \u2325F\n> ${line}\n`);
   const claims = [{ key: 'k1', beat: 2, text: line, verdict: 'differs', shown: [{ claimed: 'thirty-five thousand dollars', shown: ['$0'] }] }];
   assert.throws(() => decide(demo, 'k1', 'maybe', claims), /data, line or rule/);
   decide(demo, 'k1', 'line', claims);
-  for (const f of ['brief-script.md', 'plan.md']) assert.match(readFileSync(join(demo.dir, f), 'utf8'), /costs about \$0 in penalties\./, f);
+  for (const f of ['brief-script.md', 'plan.md', 'script.md']) assert.match(readFileSync(join(demo.dir, f), 'utf8'), /costs about \$0 in penalties\./, f);
   assert.equal(JSON.parse(readFileSync(join(demo.dir, 'claims.json'), 'utf8')).claims.k1.choice, 'line');
   // Only the value that differs changes, not other numbers with its digits; a count is never a story rule.
   const days = 'In 3 days we saved $35,000 on late orders.';
@@ -129,12 +141,31 @@ test('her choice for a claim that doesn\u2019t hold: her line says the tenant\u2
   assert.equal(applyEdits('Penalties: $0', compileEdits(edits), 'stream:s1'), 'Penalties: $35,000');
   // Served before the next build, as the replica's server applies it: whole values still.
   assert.equal(applyEdits('Penalties: $0 · fee $0.50', compileEdits(buildDiff(null, { edits: edits.map(editSig) }).serveEdits), 'b'), 'Penalties: $35,000 · fee $0.50');
+  // Saved as claims --after saves them. The rule shows her figure on the recorded screens: a rule.
+  writeFileSync(join(demo.dir, 'flow.editor.json'), JSON.stringify({ version: 1, edits }));
+  // Once built in, its screens show her figure: the rule is kept as it was, not lost.
+  writeFileSync(join(demo.dir, 'data', 'snaps', 'b.html'), '<p>Penalties: $35,000 \u00b7 fee $0.50</p>');
+  assert.deepEqual(await storyEdits(demo, flow), edits);
+  writeFileSync(join(demo.dir, 'data', 'snaps', 'b.html'), '<p>Penalties: $0 \u00b7 fee $0.50</p>');
   // Through the editor's file, with its scope.
   assert.deepEqual(checkEditorOverrides({ edits }), []);
   assert.deepEqual(applyEditorOverrides({ beats: [] }, { edits, beats: {} }).edits, edits);
   assert.equal(checkEditorOverrides({ edits: [{ replace: ['a', 'b'], in: 'b' }] }).length, 1);
   // After recording, the rule is a rule; a claim that holds on the recorded screens holds.
   assert.deepEqual((await claimsAfter(demo, flow)).map(c => c.verdict), ['rule']);
+  // A rule that made no edit (none saved) shows the tenant's figure still: open again, for her to choose.
+  writeFileSync(join(demo.dir, 'flow.editor.json'), JSON.stringify({ version: 1, edits: [] }));
+  const open = (await claimsAfter(demo, flow))[0];
+  assert.deepEqual([open.verdict, open.choice, /story rule didn\u2019t change it/.test(open.why)], ['differs', undefined, true]);
+  // Choosing again drops the rule's edits, so claims --after makes them again.
+  writeFileSync(join(demo.dir, 'flow.editor.json'), JSON.stringify({ version: 1, edits }));
+  decide(demo, k2, 'rule', [{ ...claims[0], key: k2 }]);
+  assert.deepEqual(JSON.parse(readFileSync(join(demo.dir, 'flow.editor.json'), 'utf8')).edits, []);
+  // A value only in one of the page's frames (<snap>.<frame>.html) is read, and the rule covers it.
+  writeFileSync(join(demo.dir, 'data', 'snaps', 'b.html'), '<iframe src="b.f1.html"></iframe>');
+  writeFileSync(join(demo.dir, 'data', 'snaps', 'b.f1.html'), '<p>Penalties: $0</p>');
+  const framed = await storyEdits(demo, flow);
+  assert.equal(applyEdits('Penalties: $0', compileEdits(framed), 'b'), 'Penalties: $35,000');
   assert.equal(asShown({ kind: 'date', value: 1126, raw: 'November 26' }), 'Nov 26');
 });
 

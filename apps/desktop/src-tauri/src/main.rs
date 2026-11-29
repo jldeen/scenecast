@@ -1193,15 +1193,21 @@ async fn ai_claims(state: State<'_, Shared>, app: AppHandle, id: String) -> Res<
 /// Her choice for a claim that doesn't hold: change the data (`data`), change the line (`line`), or keep her figure as
 /// a story rule (`rule`).
 #[tauri::command]
-async fn ai_claim(state: State<'_, Shared>, id: String, key: String, choice: String) -> Res<Value> {
+async fn ai_claim(
+    state: State<'_, Shared>,
+    id: String,
+    key: String,
+    choice: String,
+    after: Option<bool>,
+) -> Res<Value> {
     let state = state.inner().clone();
     blocking(move || {
         let dir = state.library.dir(&id)?;
-        scenecast_app::ai::run(
-            Some(&dir),
-            &["claims", "--choose", &key, "--as", &choice],
-            |_| {},
-        )
+        let mut args = vec!["claims", "--choose", &key, "--as", &choice];
+        if after.unwrap_or(false) {
+            args.push("--after");
+        }
+        scenecast_app::ai::run(Some(&dir), &args, |_| {})
     })
     .await
 }

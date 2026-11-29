@@ -4,12 +4,14 @@
 //   BRIEF                                   the form she fills in (blank fields are fine)
 //   draftFromBrief({ demo, model, emit })   brief.md → brief-script.md; → { file, text, questions, lint }
 //   lintScript(text)                        what the script rules catch: hype, a call to action, "Jess", ! marks
-//   claimScreens(demo, flow)                the replica's screens per beat (for claims after recording)
+//   claimScreens(demo, flow, edits)         the replica's screens per beat, its frames too (for claims after recording)
 //   decide(demo, key, choice, claims)       her choice for a claim: data | line | rule (claims.json)
 //   storyEdits(demo, flow)                  each story rule as text edits on its beat's captured screens
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { claimsOf, claimKey, judge, valuesIn } from './claims.mjs';
+import { claimsOf, claimFrom, claimKey, judge, valuesIn } from './claims.mjs';
+import { compileEdits, applyEdits } from '@stuntdouble/core/lib/edits.mjs';
+import { readEditorOverrides, writeJsonAtomic, EDITOR_JSON } from '@stuntdouble/core/lib/overrides.mjs';
 
 export const BRIEF_FILE = 'brief.md', SCRIPT_FILE = 'brief-script.md', CLAIMS_FILE = 'claims.json';
 
@@ -128,17 +130,21 @@ export function decide(demo, key, choice, claims) {
   if (choice === 'rule' && (c.shown || []).some(s => s.kind === 'count')) throw new Error('a story rule can\u2019t change a count: change the line or the data');
   const d = readDecisions(demo.dir);
   d.claims[key] = { choice, beat: c.beat, text: c.text, shown: c.shown || [], at: new Date().toISOString() };
+  // A choice made again: the story rule it made goes (claims --after makes it again for a rule).
+  const ed = readEditorOverrides(demo.dir);
+  if (ed.edits.some(e => e.story === key)) writeJsonAtomic(join(demo.dir, EDITOR_JSON), { version: 1, ...ed, edits: ed.edits.filter(e => e.story !== key) });
   if (choice === 'line') {
     // Each value that differs, where it is in her line (not every place its digits are): from the end, so the places
     // before it stay where they were.
     const at = (c.shown || []).filter(s => s.shown.length).map(s => [valuesIn(c.text).find(v => v.raw === s.claimed), s.shown[0]]).filter(([v]) => v).sort((a, b) => b[0].at - a[0].at);
     if (!at.length) throw new Error('the check found nothing on the screens to say instead');
     const now = at.reduce((t, [v, to]) => t.slice(0, v.at) + to + t.slice(v.at + v.raw.length), c.text);
-    // The line as she says it, in every file that has it: the script, the plan made from it, the source kept with it.
-    for (const f of [SCRIPT_FILE, 'source.md', 'plan.md']) {
+    // The line as she says it, in every file that has it: the script, the plan made from it, the source kept with it,
+    // and the guide's script (script.md). Only that line: the rest of each file stays as she wrote it.
+    for (const f of [SCRIPT_FILE, 'source.md', 'plan.md', 'script.md']) {
       const p = join(demo.dir, f);
       if (!existsSync(p)) continue;
-      const t = readFileSync(p, 'utf8'), u = t.split('\n').map(l => /^\s*>/.test(l) && l.includes(c.text) ? l.replace(c.text, now) : l).join('\n');
+      const t = readFileSync(p, 'utf8'), u = t.split('\n').map(l => l.includes(c.text) ? l.replace(c.text, now) : l).join('\n');
       if (u !== t) writeFileSync(p, u);
     }
     d.claims[key].now = now;
@@ -148,49 +154,63 @@ export function decide(demo, key, choice, claims) {
 }
 
 // The replica's screens, beat by beat (beat n: the screens from its start to the next beat's), read as the walker
-// reads them, with the stream that ends on each.
-export async function claimScreens(demo, flow) {
+// reads them (a page's frames too), with the stream that ends on each. edits: story edits to show them with.
+export async function claimScreens(demo, flow, edits = []) {
   const [{ stateSequence, beatPositions, beatAt }, { readScreen }] = await Promise.all([import('@stuntdouble/player/app/focus-order.js'), import('@scenecast/script/html.mjs')]);
-  const seq = stateSequence(flow), at = beatPositions(flow, seq), out = {};
+  const seq = stateSequence(flow), at = beatPositions(flow, seq), out = {}, dir = join(demo.data, 'snaps');
+  const files = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.html')) : [], compiled = compileEdits(edits);
   seq.forEach((x, i) => {
-    const b = beatAt(i, at), st = flow.states[x.state], f = st && join(demo.data, 'snaps', `${st.snap}.html`);
-    if (!f || !existsSync(f)) return;
+    const b = beatAt(i, at), st = flow.states[x.state];
+    if (!st || !files.includes(`${st.snap}.html`)) return;
+    // Its frames: <snap>.<frame>.html (snap ids have no dots).
+    const docs = files.filter(f => f === `${st.snap}.html` || f.startsWith(`${st.snap}.`)).map(f => ({ key: f === `${st.snap}.html` ? 'main' : f.slice(st.snap.length + 1, -5), title: st.title || '', html: applyEdits(readFileSync(join(dir, f), 'utf8'), compiled, st.snap) }));
     const streams = Object.entries(flow.streams || {}).filter(([, s]) => s.to === x.state).map(([n]) => `stream:${n}`);
-    (out[b] = out[b] || []).push({ state: x.state, snap: st.snap, streams, screen: readScreen([{ key: 'main', title: st.title || '', html: readFileSync(f, 'utf8') }]) });
+    (out[b] = out[b] || []).push({ state: x.state, snap: st.snap, streams, screen: readScreen(docs) });
   });
   return out;
 }
 
+const storyOf = demo => readEditorOverrides(demo.dir).edits.filter(e => e.story);
+
 // Each story rule as text edits: on its beat's captured screens and the answers streamed into them, the tenant's
 // value becomes hers (whole values only: "$0" never touches "$0.50"). The build fails if the tenant's is left there.
+// A rule already made for this take is kept as it is: once built in, its screens show her figure, so it can't be made
+// again from them. → every story rule's edits
 export async function storyEdits(demo, flow) {
   const d = readDecisions(demo.dir), rules = Object.entries(d.claims).filter(([, x]) => x.choice === 'rule');
   if (!rules.length) return [];
-  const by = await claimScreens(demo, flow), out = [];
+  const ids = new Set([...Object.values(flow.states || {}).map(s => s.snap), ...Object.keys(flow.streams || {}).map(n => `stream:${n}`)]);
+  const had = storyOf(demo), by = await claimScreens(demo, flow), out = [];
   for (const [key, r] of rules) {
-    const claim = claimsOf(`## b\n> ${r.text}`)[0];
-    const screens = by[r.beat] || [];
-    if (!claim || !screens.length) continue;
+    const mine = had.filter(e => e.story === key);
+    if (mine.length && mine.every(e => (e.in || []).every(id => ids.has(id)))) { out.push(...mine); continue; }
+    const claim = claimFrom(r.text), screens = by[r.beat] || [];
+    if (!claim.values.length || !screens.length) continue;
     const j = judge({ ...claim, beat: r.beat }, screens.map(s => s.screen));
     if (j.verdict !== 'differs') continue;
-    const ids = [...new Set(screens.flatMap(s => [s.snap, ...s.streams]))];
+    const scope = [...new Set(screens.flatMap(s => [s.snap, ...s.streams]))];
     for (const s of j.shown.filter(x => x.kind !== 'count')) {
       const mine = claim.values.find(v => v.raw === s.claimed);
-      for (const theirs of s.shown) out.push({ replace: [theirs, asShown(mine)], in: ids, whole: true, story: key });
+      for (const theirs of s.shown) out.push({ replace: [theirs, asShown(mine)], in: scope, whole: true, story: key });
     }
   }
   return out;
 }
 
-// Claims after recording: her script's, each against its beat's captured screens (an answer included now).
+// Claims after recording: her script's, each against its beat's captured screens (an answer included now), as the
+// replica shows them (its story rules applied). A story rule is "rule" only when the replica shows her figure there;
+// one that changed nothing is open again, for her to choose.
 export async function claimsAfter(demo, flow) {
   const text = scriptOf(demo);
   if (!text) return [];
-  const by = await claimScreens(demo, flow), d = readDecisions(demo.dir);
+  const story = storyOf(demo), by = await claimScreens(demo, flow, story), d = readDecisions(demo.dir);
   return claimsOf(text).map(c => {
-    const key = claimKey(c), was = d.claims[key];
-    if (was && was.choice === 'rule') return { key, beat: c.beat, line: c.line, text: c.text, verdict: 'rule', why: 'a story rule: the replica shows your figure' };
-    return { key, beat: c.beat, line: c.line, text: c.text, ...judge(c, (by[c.beat] || []).map(s => s.screen)), ...(was ? { choice: was.choice } : {}) };
+    const key = claimKey(c), was = d.claims[key], j = judge(c, (by[c.beat] || []).map(s => s.screen)), at = { key, beat: c.beat, line: c.line, text: c.text };
+    if (was && was.choice === 'rule') {
+      if (j.verdict === 'holds') return story.some(e => e.story === key) ? { ...at, verdict: 'rule', why: 'a story rule: the replica shows your figure' } : { ...at, ...j };
+      return { ...at, ...j, why: `your story rule didn\u2019t change it: ${j.why}` };
+    }
+    return { ...at, ...j, ...(was ? { choice: was.choice } : {}) };
   });
 }
 

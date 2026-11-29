@@ -286,8 +286,10 @@ for (const [name, def] of Object.entries(flow.streams || {})) {
   }
 }
 // Edits limited to some captures: a tooltip that came along, or a text that differs only by when it was captured.
-// stream:<name>: every frame of an answer streaming in (a story rule's value is in Copilot's answer).
-const scopedFiles = id => id.startsWith('stream:') ? (existsSync(join(OUT, 'streams', id.slice(7))) ? readdirSync(join(OUT, 'streams', id.slice(7))).filter(f => f.endsWith('.html')).map(f => join(OUT, 'streams', id.slice(7), f)) : []) : [join(OUT, 'snaps', id + '.html')];
+// stream:<name>: every frame of an answer streaming in (a story rule's value is in Copilot's answer). A snap id: its
+// page and its frames (<id>.<frame>.html; snap ids have no dots).
+const scopedFiles = id => id.startsWith('stream:') ? (existsSync(join(OUT, 'streams', id.slice(7))) ? readdirSync(join(OUT, 'streams', id.slice(7))).filter(f => f.endsWith('.html')).map(f => join(OUT, 'streams', id.slice(7), f)) : [])
+  : readdirSync(join(OUT, 'snaps')).filter(f => f.endsWith('.html') && (f === `${id}.html` || f.startsWith(`${id}.`))).map(f => join(OUT, 'snaps', f));
 for (const e of (flow.edits || []).filter(e => e.in)) for (const id of e.in) for (const f of scopedFiles(id)) {
   if (!existsSync(f)) continue;
   let html = readFileSync(f, 'utf8');
