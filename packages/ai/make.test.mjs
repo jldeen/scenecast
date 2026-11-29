@@ -1211,6 +1211,9 @@ test('a send is never proven by the name the app gives the new chat: it changes 
   // A later step in the send's beat (Wait for the answer), checked as the run goes: the new name isn't its proof either.
   const waited = liveProof({ kind: 'wait', lands: { screen: 'answer', kind: 'words', text: 'Supplier delay analysis' } }, { before: [chat('New chat', '')], afters: [named, named], walker, sent: true });
   assert.notEqual(formatLands(waited.lands), 'answer · "Supplier delay analysis"');
+  // Read after the send, the screen before the wait already has the new name: the titles before the send rule it out.
+  const later = liveProof({ kind: 'wait', lands: { screen: 'answer', kind: 'words', text: 'Supplier delay analysis' } }, { before: [chat('Supplier delay analysis', '<p>Generating response</p>')], afters: [named, named], walker, sent: ['New chat'] });
+  assert.notEqual(formatLands(later.lands), 'answer · "Supplier delay analysis"');
 });
 
 test('a write is never proven by its answer\'s words gone or still there', () => {

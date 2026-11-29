@@ -1966,11 +1966,12 @@ document.addEventListener('change', e => {
 });
 // Approving is the plan as it is now, for the demo it was approved for (not whichever is open by the time a check
 // ends): its writes included. Any edit after this needs approving again.
-// auto: the check's start, for one that starts by itself ({ profile }): it runs only in that separate browser, still
-// chosen after the plan is saved and approved.
+// auto: the check's start, for one that starts by itself ({ profile, edits }): it runs only in that separate browser,
+// still chosen after the plan is saved and approved, with no edit to the plan since the check.
 async function approveAndStart(id, plan, auto = null) {
   try { await call('ai_save', { id, plan }); await call('ai_approve', { id }); } catch { return; }
   if (auto && !(J(id).capture?.separate && J(id).capture?.profile === auto.profile)) return toast('Not started: the browser changed after the check', true);
+  if (auto && (J(id).planEdits || 0) !== auto.edits) return toast('Not started: the plan changed after the check', true);
   J(id).aiChain = null;
   const away = !!J(id).capture?.separate;
   const o = await step('ai-record', away ? 'ai_record_unattended' : 'ai_record', { id });
@@ -2143,7 +2144,7 @@ const ACTIONS = {
     // Still in the separate browser it checked in: never her own browser, with no click from her.
     if (startsAfterCheck({ on: J(id).startAfterCheck, outcome: o, checked: sent, plan: now }) && (J(id).planEdits || 0) === edits && J(id).capture?.separate && J(id).capture?.profile === profile) {
       toast('Nothing in the way: the recording starts');
-      await approveAndStart(id, sent, { profile });
+      await approveAndStart(id, sent, { profile, edits });
     }
   },
   'coach-start': async () => {
