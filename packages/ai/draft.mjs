@@ -1,7 +1,7 @@
 // Drafting the plan (Record for me, and Coach me without one): the goal or source material, and each app's start
 // screen as the AI sees it, to the model; back a plan in plain words (plan.md) for the presenter to read, edit and
 // approve in the app.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { parsePlan, parseStep, formatPlan, stepCount } from './plan.mjs';
 import { compactOutline } from './model.mjs';
@@ -28,7 +28,9 @@ export async function draftPlan({ demo, model, settings = {}, emit = () => {} })
   if (!plan.beats.length) throw new Error('the plan came back empty: say a bit more about what the demo should show');
   const text = formatPlan(plan);
   writeFileSync(join(demo.dir, PLAN), text);
-  await (await import('./make.mjs')).resetFollows(demo);
+  const make = await import('./make.mjs');
+  rmSync(join(demo.dir, make.PLAN_SCRIPT), { force: true });
+  await make.resetFollows(demo);
   emit({ event: 'plan', beats: plan.beats.length, steps: stepCount(plan), askFirst: (text.match(/ — ask first/g) || []).length });
   return { text, plan };
 }

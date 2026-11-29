@@ -1,7 +1,7 @@
 // Claims in her script, checked against her tenant's screens (claims.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { valuesIn, wordsToNumber, claimsOf, judge, judgeAll, claimKey } from './claims.mjs';
+import { valuesIn, wordsToNumber, claimsOf, claimFrom, judge, judgeAll, claimKey } from './claims.mjs';
 
 test('values in words and digits: money, percents, counts and dates', () => {
   assert.equal(wordsToNumber('thirty-five thousand'), 35000);
@@ -68,6 +68,13 @@ test('a claim holds, differs (with what the tenant shows) or can\u2019t be check
   assert.equal(judge(claimsOf('## B\n> We ship 1.5 million orders a year.')[0], [sc(['1.5M orders shipped'])]).verdict, 'holds');
   // Her figure about something else on the screen isn't hers: the penalties are $0.
   assert.equal(judge(cost, [sc(['Penalties: $0', 'Freight: $35,000'])]).verdict, 'differs');
+  // Each value by its own words: swapped amounts don't hold; a range's two dates each find their own.
+  const two = claimFrom('Penalties are $35,000 and freight is $1,200.');
+  assert.equal(judge(two, [sc(['Penalties: $1,200', 'Freight: $35,000'])]).verdict, 'differs');
+  assert.equal(judge(claimFrom('The delivery moved from November 12 to November 26.'), [sc(['Delivery moved from November 12 to November 26'])]).verdict, 'holds');
+  // Cents stay with their amount; "one dollar" is an amount, a bare "one" isn't.
+  assert.deepEqual(valuesIn('$1,234.56').map(v => [v.kind, v.value, v.raw]), [['money', 1234.56, '$1,234.56']]);
+  assert.deepEqual([valuesIn('one dollar').map(v => [v.kind, v.value]), valuesIn('one of them')], [[['money', 1]], []]);
 });
 
 test('claims in any script format the plan reads, with its beats', () => {
@@ -115,20 +122,28 @@ test('her choice for a claim that doesn\u2019t hold: her line says the tenant\u2
   writeFileSync(join(demo.dir, 'script.md'), `# D\n## Beat 2 · Cost\n**Do:** \u2325F\n> ${line}\n`);
   const claims = [{ key: 'k1', beat: 2, text: line, verdict: 'differs', shown: [{ claimed: 'thirty-five thousand dollars', shown: ['$0'] }] }];
   assert.throws(() => decide(demo, 'k1', 'maybe', claims), /data, line or rule/);
+  // The script the plan was made from has it word for word, but not as it's checked: formatting inside it. Hers to
+  // change; nothing is written.
+  writeFileSync(join(demo.dir, 'plan-script.md'), `<!-- From: brief-script.md -->\n\n## Beat 2 \u00b7 Cost\n> Copilot says the delay costs about **thirty-five thousand dollars** in penalties.\n`);
+  assert.throws(() => decide(demo, 'k1', 'line', claims), /word for word/);
+  assert.match(readFileSync(join(demo.dir, 'plan.md'), 'utf8'), /thirty-five thousand dollars/);
+  // Run on over two > lines (one line to the plan), its value split between them: changed where it is.
+  writeFileSync(join(demo.dir, 'plan-script.md'), `<!-- From: brief-script.md -->\n\n## Beat 2 \u00b7 Cost\n> Copilot says the delay costs about thirty-five\n> thousand dollars in penalties.\n`);
   decide(demo, 'k1', 'line', claims);
+  assert.match(readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'), /> Copilot says the delay costs about \$0 in penalties\./);
   for (const f of ['brief-script.md', 'plan.md', 'script.md']) assert.match(readFileSync(join(demo.dir, f), 'utf8'), /costs about \$0 in penalties\./, f);
   assert.equal(JSON.parse(readFileSync(join(demo.dir, 'claims.json'), 'utf8')).claims.k1.choice, 'line');
   // Only the value that differs changes, not other numbers with its digits; a count is never a story rule.
   const days = 'In 3 days we saved $35,000 on late orders.';
-  writeFileSync(join(demo.dir, 'plan.md'), `# D\n## Beat 2 · Cost\n> ${days}\n`);
+  for (const f of ['plan.md', 'plan-script.md']) writeFileSync(join(demo.dir, f), `${f === 'plan.md' ? '' : '<!-- From: talk.md -->\n\n'}# D\n## Beat 2 · Cost\n> ${days}\n`);
   const dc = [{ key: 'k3', beat: 2, text: days, verdict: 'differs', shown: [{ claimed: '3', kind: 'count', shown: ['5'] }] }];
   decide(demo, 'k3', 'line', dc);
   assert.match(readFileSync(join(demo.dir, 'plan.md'), 'utf8'), /> In 5 days we saved \$35,000 on late orders\./);
   assert.throws(() => decide(demo, 'k3', 'rule', dc), /can\u2019t change a count/);
 
   // A story rule: on the beat's recorded screens and the answer streamed into them, $0 becomes hers; nowhere else.
-  writeFileSync(join(demo.dir, 'brief-script.md'), `# D\n\n## Beat 1 · Open\n> Hi.\n\n## Beat 2 · Cost\n> ${line}\n`);
-  const k2 = claimKey(claimsOf(readFileSync(join(demo.dir, 'brief-script.md'), 'utf8'))[0]);
+  writeFileSync(join(demo.dir, 'plan-script.md'), `<!-- From: brief-script.md -->\n\n# D\n\n## Beat 1 · Open\n> Hi.\n\n## Beat 2 · Cost\n> ${line}\n`);
+  const k2 = claimKey(claimsOf(readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'))[0]);
   decide(demo, k2, 'rule', [{ ...claims[0], key: k2 }]);
   writeFileSync(join(demo.dir, 'data', 'snaps', 'a.html'), '<p>Hi</p>');
   writeFileSync(join(demo.dir, 'data', 'snaps', 'b.html'), '<p>Penalties: $0 · fee $0.50</p>');

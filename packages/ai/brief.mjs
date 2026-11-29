@@ -13,7 +13,7 @@ import { claimsOf, claimFrom, claimKey, judge, valuesIn } from './claims.mjs';
 import { compileEdits, applyEdits } from '@stuntdouble/core/lib/edits.mjs';
 import { readEditorOverrides, writeJsonAtomic, EDITOR_JSON } from '@stuntdouble/core/lib/overrides.mjs';
 
-export const BRIEF_FILE = 'brief.md', SCRIPT_FILE = 'brief-script.md', CLAIMS_FILE = 'claims.json';
+export const BRIEF_FILE = 'brief.md', SCRIPT_FILE = 'brief-script.md', CLAIMS_FILE = 'claims.json', PLAN_SCRIPT = 'plan-script.md';
 
 // The form: every hint in <…>, so a field she left as it is counts as blank.
 export const BRIEF = `# Brief
@@ -79,12 +79,14 @@ export async function draftFromBrief({ demo, model, emit = () => {} }) {
   return { file: join(demo.dir, SCRIPT_FILE), text, questions, lint: lintScript(text), claims: claimsOf(text).length };
 }
 
-// Her script, whose claims are checked: the one the plan was made from (source.md, kept with its "From" line), else
-// the one drafted from her brief. Material she wrote herself (source.md without it) isn't a script.
+// Her script, whose claims are checked: the one the plan was made from (plan-script.md; before it was kept, a
+// source.md with its "From" line). A plan made from a goal has none, whatever she drafted.
 export function scriptOf(demo) {
-  const src = join(demo.dir, 'source.md'), drafted = join(demo.dir, SCRIPT_FILE);
-  if (existsSync(src) && /^<!-- From: /.test(readFileSync(src, 'utf8'))) return readFileSync(src, 'utf8');
-  return existsSync(drafted) ? readFileSync(drafted, 'utf8') : null;
+  for (const f of [PLAN_SCRIPT, 'source.md']) {
+    const p = join(demo.dir, f);
+    if (existsSync(p) && /^<!-- From: /.test(readFileSync(p, 'utf8'))) return readFileSync(p, 'utf8');
+  }
+  return null;
 }
 
 // Each claim in her script, against the screens a read-only walk read for its beat; with her choice when she made one.
@@ -130,25 +132,39 @@ export function decide(demo, key, choice, claims) {
   if (choice === 'rule' && (c.shown || []).some(s => s.kind === 'count')) throw new Error('a story rule can\u2019t change a count: change the line or the data');
   const d = readDecisions(demo.dir);
   d.claims[key] = { choice, beat: c.beat, text: c.text, shown: c.shown || [], at: new Date().toISOString() };
-  // A choice made again: the story rule it made goes (claims --after makes it again for a rule).
-  const ed = readEditorOverrides(demo.dir);
-  if (ed.edits.some(e => e.story === key)) writeJsonAtomic(join(demo.dir, EDITOR_JSON), { version: 1, ...ed, edits: ed.edits.filter(e => e.story !== key) });
   if (choice === 'line') {
     // Each value that differs, where it is in her line (not every place its digits are): from the end, so the places
     // before it stay where they were.
     const at = (c.shown || []).filter(s => s.shown.length).map(s => [valuesIn(c.text).find(v => v.raw === s.claimed), s.shown[0]]).filter(([v]) => v).sort((a, b) => b[0].at - a[0].at);
     if (!at.length) throw new Error('the check found nothing on the screens to say instead');
     const now = at.reduce((t, [v, to]) => t.slice(0, v.at) + to + t.slice(v.at + v.raw.length), c.text);
-    // The line as she says it, in every file that has it: the script, the plan made from it, the source kept with it,
-    // and the guide's script (script.md). Only that line: the rest of each file stays as she wrote it.
-    for (const f of [SCRIPT_FILE, 'source.md', 'plan.md', 'script.md']) {
-      const p = join(demo.dir, f);
-      if (!existsSync(p)) continue;
-      const t = readFileSync(p, 'utf8'), u = t.split('\n').map(l => l.includes(c.text) ? l.replace(c.text, now) : l).join('\n');
-      if (u !== t) writeFileSync(p, u);
-    }
+    // The line as she says it, in every file that has it: the script the plan was made from, the drafted one, the
+    // source kept with it, the plan, and the guide's script (script.md, .txt or .sk). Only that line, found by its words
+    // in order across line breaks and quote marks (> lines that run on are one line to the plan); the rest of each file
+    // stays as she wrote it. One the checked script doesn't have word for word (formatting inside it, say) is hers to
+    // change: nothing is written.
+    const flex = t => t.trim().split(/\s+/).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+(?:>\\s*)?');
+    const span = new RegExp(flex(c.text));
+    const fix = t => {
+      const m = span.exec(t);
+      if (!m) return t;
+      let seg = m[0];
+      for (const [v, to] of at) {
+        const h = [...seg.matchAll(new RegExp(flex(v.raw), 'g'))][c.text.slice(0, v.at).split(v.raw).length - 1];
+        if (!h) return t;
+        seg = seg.slice(0, h.index) + to + seg.slice(h.index + h[0].length);
+      }
+      return t.slice(0, m.index) + seg + t.slice(m.index + m[0].length);
+    };
+    const checked = [PLAN_SCRIPT, 'source.md'].find(f => existsSync(join(demo.dir, f)) && /^<!-- From: /.test(readFileSync(join(demo.dir, f), 'utf8')));
+    const files = [PLAN_SCRIPT, SCRIPT_FILE, 'source.md', 'plan.md', 'script.md', 'script.txt', 'script.sk'].map(f => join(demo.dir, f)).filter(f => existsSync(f)).map(f => { const t = readFileSync(f, 'utf8'); return { f, t, u: fix(t) }; });
+    if (checked && !files.some(x => x.f === join(demo.dir, checked) && x.u !== x.t)) throw new Error('your script doesn\u2019t have that line word for word: change it there yourself, then check again');
+    for (const x of files) if (x.u !== x.t) writeFileSync(x.f, x.u);
     d.claims[key].now = now;
   }
+  // A choice made again: the story rule it made goes (claims --after makes it again for a rule).
+  const ed = readEditorOverrides(demo.dir);
+  if (ed.edits.some(e => e.story === key)) writeJsonAtomic(join(demo.dir, EDITOR_JSON), { version: 1, ...ed, edits: ed.edits.filter(e => e.story !== key) });
   writeFileSync(join(demo.dir, CLAIMS_FILE), JSON.stringify(d, null, 1) + '\n');
   return d.claims[key];
 }

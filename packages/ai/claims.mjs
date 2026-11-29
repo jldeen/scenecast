@@ -40,7 +40,7 @@ export function valuesIn(text) {
   const t = String(text || ''), out = [];
   const add = (kind, value, raw, at) => { if (value !== null && Number.isFinite(value) && !out.some(o => at >= o.at && at < o.at + o.raw.length)) out.push({ kind, value, raw, at }); };
   for (const m of t.matchAll(MONTH)) add('date', (MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1) * 100 + +m[2], m[0], m.index);
-  for (const m of t.matchAll(/(\$|USD\s?)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?([kKmM](?![a-z])|(?:thousand|million|billion)\b)?\+?(\s?%|\s?percent\b|\s?(?:dollars|USD)\b)?/g)) {
+  for (const m of t.matchAll(/(\$|USD\s?)?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?([kKmM](?![a-z])|(?:thousand|million|billion)\b)?\+?(\s?%|\s?percent\b|\s?(?:dollars|USD)\b)?/g)) {
     const n = parseFloat(m[2].replace(/,/g, '')) * (m[3] ? (/^(k|thousand)/i.test(m[3]) ? 1e3 : /^billion/i.test(m[3]) ? 1e9 : 1e6) : 1);
     if (/^\d{4}$/.test(m[2]) && !m[1] && !m[3] && !m[4] && +m[2] >= 1900 && +m[2] <= 2100) continue;
     if (!m[1] && !m[4] && /^[A-Z]{2}-?$/.test(t.slice(Math.max(0, m.index - 3), m.index).trim().slice(-3))) continue;
@@ -49,14 +49,24 @@ export function valuesIn(text) {
   }
   for (const m of t.matchAll(NUMWORDS)) {
     const words = m[0].trim(), n = wordsToNumber(words);
-    if (n === null || /^(one)$/i.test(words)) continue;
-    // Its unit is part of it ("thirty-five thousand dollars"), so her line changes as a whole.
+    // Its unit is part of it ("thirty-five thousand dollars"), so her line changes as a whole. A bare "one" is a word,
+    // not a count; "one dollar" is an amount.
     const end = m.index + words.length, unit = /^\s*(dollars?|percent)\b/i.exec(t.slice(end));
+    if (n === null || (/^(one)$/i.test(words) && !unit)) continue;
     add(unit ? (/^d/i.test(unit[1]) ? 'money' : 'percent') : 'count', n, t.slice(m.index, end + (unit ? unit[0].length : 0)), m.index);
   }
   return out.sort((a, b) => a.at - b.at);
 }
 
+// Her words for one value: those in its own part of the line ("Penalties are $35,000 and freight is $1,200": penalties
+// for $35,000), or the whole line's when that part has none.
+const PART = /[,;]\s|\.\s|\s(?:and|but|while|whereas|versus|vs\.?)\s/gi;
+function wordsNear(text, at) {
+  let start = 0, end = text.length;
+  for (const m of text.matchAll(PART)) { if (m.index + m[0].length <= at) start = m.index + m[0].length; else if (m.index >= at) { end = m.index; break; } }
+  const w = wordsOf(text.slice(start, end));
+  return w.length ? w : wordsOf(text);
+}
 // Her words around a value, to find the same thing on a screen (the noun after a count: "three customer orders").
 const wordsOf = t => (String(t).toLowerCase().match(/[a-z][a-z'-]{3,}/g) || []).filter(w => !STOP.has(w) && !(w in ONES) && !(w in TENS) && !(w in SCALE) && !/^(dollars?|percent)$/.test(w));
 
@@ -112,9 +122,10 @@ export function judge(claim, screens, { later = false } = {}) {
     // The same thing on the screen: a line with a value of this kind and one of her words; in it, the value nearest
     // her word ("Penalties: $0 · fee $0.50" is $0). Where there is one, only its value holds: "Freight: $35,000" isn't
     // her penalties.
-    const about = near.filter(x => claim.words.some(w => x.words.has(w)));
+    const mine = wordsNear(claim.text, v.at), about = near.filter(x => mine.some(w => x.words.has(w)));
     const nearest = x => {
-      const low = x.t.toLowerCase(), at = claim.words.flatMap(w => { const i = low.indexOf(w); return i >= 0 ? [i] : []; });
+      // Every place each word is ("from November 12 to November 26": each date has its own).
+      const low = x.t.toLowerCase(), at = mine.flatMap(w => { const out = []; for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + 1)) out.push(i); return out; });
       const d = s => Math.min(...at.map(i => Math.abs(s.at - i)));
       const best = Math.min(...x.vals.map(d));
       return x.vals.filter(s => d(s) === best);

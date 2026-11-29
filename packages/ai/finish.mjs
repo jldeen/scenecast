@@ -279,13 +279,14 @@ export async function finish({ demo, packs, emit = () => {} }) {
   const planReview = readJson(join(aiDir(demo), 'plan-review.json'));
   const result = { script: null, beats: 0, points: 0 };
   let slots = [];
-  // Her script for the guide: from her talk track (source.md, kept when the plan was made), unless she wrote her own.
+  // Her script for the guide: from the talk track the plan was made from.
   // Where each beat starts in the take; a Focus on a plan screen the take has under another name goes on the take's.
   const screens = {};
   const starts = beatStarts(plan, flow, { nameOf: walker.nameOf, screens });
   for (const b of plan.beats) for (const l of b.lines || []) for (const f of l.focus || []) if (f.on && screens[f.on]) f.on = screens[f.on];
-  // Only a talk track the plan was made from (its "From:" line): notes she gave with a goal aren't her script.
-  const src = join(demo.dir, 'source.md');
+  // Only a talk track the plan was made from (plan-script.md, or a source.md with its "From:" line from before it was
+  // kept): notes she gave with a goal aren't her script.
+  const adopted = join(demo.dir, 'plan-script.md'), src = existsSync(adopted) ? adopted : join(demo.dir, 'source.md');
   if (existsSync(src) && /^<!-- From: /.test(readFileSync(src, 'utf8'))) {
     const text = readFileSync(src, 'utf8'), name = (/^<!-- From: (.+?) -->/.exec(text) || [, 'source.md'])[1];
     const track = parseTalkTrack(text.replace(/^<!-- From: .+? -->\s*/, ''), name.replace(/\.docx$/i, '.md'));

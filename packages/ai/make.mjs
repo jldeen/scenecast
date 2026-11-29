@@ -1,12 +1,13 @@
 // Make it from my script: the presenter's talk track (Word, Markdown, RunLines or plain Do and Say lines) or one
 // walkthrough, made into the plan Record for me and the capture pass run; her one approval; the reset from the plan's
 // writes; and the finish (her script for the guide, the beat keys, focus points, the one-page review).
-//   planFromScript({ demo, file })        plan.md, .out/ai/plan-review.json (what differs, what was added), source.md
+//   planFromScript({ demo, file })        plan.md, .out/ai/plan-review.json (what differs, what was added), source.md,
+//                                         plan-script.md (the script as it was)
 //   planFromWalkthrough({ demo, file })   the same from a recording.json
 //   approve(demo) / approval(demo)        the approval, tied to plan.md's exact text (sha256): an edit needs a new one
 //   writeReset(demo)                      reset.md from the plan's writes
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parsePlan, formatPlan, formatStep, writesOf, stepCount } from './plan.mjs';
 import { walkerFromDemo } from './walker.mjs';
@@ -35,9 +36,13 @@ export async function resetFollows(demo, packs) {
   if (existsSync(join(demo.dir, RESET))) await writeReset(demo, { packs });
 }
 
+// The script a plan was made from, as it was (its "From" line names the file): Check my script checks its numbers and
+// the finish makes the guide from it. A plan made another way has none.
+export const PLAN_SCRIPT = 'plan-script.md';
 function save(demo, plan, review) {
   const text = formatPlan(plan);
   writeFileSync(join(demo.dir, PLAN), text);
+  rmSync(join(demo.dir, PLAN_SCRIPT), { force: true });
   mkdirSync(aiDir(demo), { recursive: true });
   writeFileSync(join(aiDir(demo), 'plan-review.json'), JSON.stringify(review, null, 1) + '\n');
   return text;
@@ -57,6 +62,7 @@ export async function planFromScript({ demo, file, packs, model = null, settings
   const { plan, flags, model: asked } = model && walker ? await planWithModel(track, { walker, model, packs, apps: demo.cfg.apps || [], settings, emit }) : planFromTrack(track, { walker, apps: demo.cfg.apps || [], packs });
   const review = { at: new Date().toISOString(), from: basename(file), checked: walker ? walker.states.length : 0, beats: plan.beats.length, steps: stepCount(plan), writes: writesOf(plan), flags, prompts: track.prompts, ...(asked ? { model: asked } : {}) };
   const text = save(demo, plan, review);
+  writeFileSync(join(demo.dir, PLAN_SCRIPT), `<!-- From: ${basename(file)} -->\n\n${talkTrackText(file)}`);
   await resetFollows(demo, packs);
   // Her words stay with the demo: the source the plan came from (the app shows it as the material). Material she wrote
   // herself isn't replaced.
@@ -76,6 +82,7 @@ export async function planFromWalkthrough({ demo, file, script = null, packs, em
   const plan = planFromRecording(rec, { walker, title: demo.cfg.title, track, packs, flags });
   const review = { at: new Date().toISOString(), from: basename(file), walkthrough: true, checked: walker ? walker.states.length : 0, beats: plan.beats.length, steps: stepCount(plan), writes: writesOf(plan), flags };
   const text = save(demo, plan, review);
+  if (script) writeFileSync(join(demo.dir, PLAN_SCRIPT), `<!-- From: ${basename(script)} -->\n\n${talkTrackText(script)}`);
   await resetFollows(demo, packs);
   emit({ event: 'plan', beats: plan.beats.length, steps: review.steps, writes: review.writes.length, flags: flags.length, askFirst: (text.match(/ — ask first/g) || []).length });
   return { text, plan, review };
