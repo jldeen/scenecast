@@ -1950,7 +1950,7 @@ function editedPlan() {
   return plan;
 }
 async function saveAiField(field, value, id = S.id) {
-  AIS[id] = await call('ai_save', { id, [field]: value });
+  AIS[id] = await call(field === 'brief' || field === 'briefScript' ? 'ai_save_brief' : 'ai_save', { id, [field]: value });
 }
 async function saveAiFields(id = S.id) {
   const goal = $('#ai-goal'), source = $('#ai-source');
@@ -2071,7 +2071,7 @@ const ACTIONS = {
   'brief-open': () => { J(S.id).briefOpen = true; renderRegions(); setTimeout(() => $('#ai-brief')?.focus(), 0); },
   'brief-draft': async () => {
     const id = S.id, el = $('#ai-brief');
-    try { await call('ai_save', { id, brief: el ? el.value : '' }); } catch { return; }
+    try { await call('ai_save_brief', { id, brief: el ? el.value : '' }); } catch { return; }
     if (el) delete el.dataset.dirty;
     const o = await step('ai-brief', 'ai_brief', { id });
     if (!o) return;
@@ -2082,7 +2082,7 @@ const ACTIONS = {
   // The plan from the drafted script, as Make it from my script makes it.
   'brief-plan': async () => {
     const id = S.id, s = $('#ai-brief-script');
-    if (s) { try { await call('ai_save', { id, briefScript: s.value }); } catch { return; } delete s.dataset.dirty; }
+    if (s) { try { await call('ai_save_brief', { id, briefScript: s.value }); } catch { return; } delete s.dataset.dirty; }
     await saveAiFields(id);
     J(id).planFrom = 'your brief';
     const o = await step('ai-plan', 'ai_plan', { script: within(demo().dir, 'brief-script.md') });

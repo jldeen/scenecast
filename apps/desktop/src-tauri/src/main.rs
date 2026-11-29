@@ -1031,17 +1031,31 @@ async fn ai_save(
     goal: Option<String>,
     source: Option<String>,
     plan: Option<String>,
+) -> Res<Value> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let dir = state.library.dir(&id)?;
+        scenecast_app::ai::save(&dir, mode.as_deref(), goal.as_deref(), source.as_deref())?;
+        if let Some(p) = plan {
+            scenecast_app::ai::save_plan(&dir, &p)?;
+        }
+        Ok(scenecast_app::ai::get(&dir))
+    })
+    .await
+}
+
+/// Keeps her brief and the script drafted from it (whichever are given).
+#[tauri::command]
+async fn ai_save_brief(
+    state: State<'_, Shared>,
+    id: String,
     brief: Option<String>,
     brief_script: Option<String>,
 ) -> Res<Value> {
     let state = state.inner().clone();
     blocking(move || {
         let dir = state.library.dir(&id)?;
-        scenecast_app::ai::save(&dir, mode.as_deref(), goal.as_deref(), source.as_deref())?;
         scenecast_app::ai::save_brief(&dir, brief.as_deref(), brief_script.as_deref())?;
-        if let Some(p) = plan {
-            scenecast_app::ai::save_plan(&dir, &p)?;
-        }
         Ok(scenecast_app::ai::get(&dir))
     })
     .await
@@ -2163,6 +2177,7 @@ fn main() {
             ai_settings,
             ai_get,
             ai_save,
+            ai_save_brief,
             ai_plan,
             ai_approve,
             ai_record,
