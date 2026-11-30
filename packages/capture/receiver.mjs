@@ -53,9 +53,10 @@ const cmds = []; const waiters = []; const drop = w => { const i = waiters.index
 // extension, another browser or profile with it too, a test's browser): the first one is this receiver's, and only it
 // gets commands, so a check and the recording that follows always run in the same browser. The others wait (standby)
 // and are listed by /ping, so the app can say there are two. One that's gone (no poll for 30 s, nothing in hand) gives
-// its place to the next. While the app runs a separate-browser job on this demo (POST /job: a check, a recording), the
-// separate browser is the recorder: it takes the place at once, from the recorder in her own browser and from its own
-// older start (a check, then the run it starts). Outside a job (one left running by a readiness check), it waits.
+// its place to the next. While the app runs a separate-browser job on this demo (POST /job: a check, a recording), only
+// the separate browser gets commands: it takes the place at once from its own older start (a check, then the run it
+// starts), and from the recorder in her own browser once that has nothing in hand (or hasn't asked for 30 s: closed
+// mid-command). Outside a job (one left running by a readiness check), it waits.
 const agents = new Map(); let bound = null; const inHand = new Set(); let job = false;
 const ALIVE_MS = 30000;
 const alive = id => { const a = agents.get(id); return !!a && (Date.now() - a.at < ALIVE_MS || (id === bound && inHand.size > 0)); };
@@ -64,12 +65,15 @@ function agentOf(u) {
   const a = agents.get(id) || { id, first: Date.now() };
   Object.assign(a, { at: Date.now(), browser: u.searchParams.get('browser') || a.browser || '', tabs: +(u.searchParams.get('tabs') || a.tabs || 0), version: u.searchParams.get('v') || a.version || '' });
   agents.set(id, a);
-  const b = agents.get(bound), takes = job && !!b && a.browser === 'capture' && (b.browser !== 'capture' || a.first > b.first);
-  if (!bound || (bound !== id && (!alive(bound) || takes))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} ${takes ? 'makes way for the separate browser' : 'is gone'})` : ''}`); bound = id; inHand.clear(); retire(id); }
+  const b = agents.get(bound), takes = job && !!b && a.browser === 'capture' && (b.browser === 'capture' ? a.first > b.first : !inHand.size || Date.now() - b.at >= ALIVE_MS);
+  if (!bound || (bound !== id && (!alive(bound) || takes))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} ${takes ? 'makes way for the separate browser' : 'is gone'})` : ''}`); bound = id; failAll([...inHand]); inHand.clear(); retire(x => x === id); }
   return a;
 }
-// The polls still open for any other recorder: answered now, so a command only ever goes to this receiver's.
-const retire = (keep = null) => { for (const w of waiters.filter(x => x.agent !== keep)) w({ op: 'idle', standby: true }); };
+// The polls still open for the recorders that aren't to get commands now (keep: the ones that are): answered at once.
+const retire = (keep = () => false) => { for (const w of waiters.filter(x => !keep(x.agent))) w({ op: 'idle', standby: true }); };
+const isCapture = id => (agents.get(id) || {}).browser === 'capture';
+// Commands the recorder they went to, or were waiting for, will never answer: failed, so no one waits them out.
+const failAll = (ids, error = 'the separate browser closed') => { for (const id of ids) results[id] = { id, ok: false, error }; };
 const others = () => [...agents.values()].filter(a => a.id !== bound && Date.now() - a.at < ALIVE_MS).map(a => ({ id: a.id, browser: a.browser, tabs: a.tabs, secsAgo: Math.round((Date.now() - a.at) / 1000) }));
 const SINCE = Date.now(), OWNER = process.env.SCENECAST_RX_OWNER || 'cli', DEMO = demo ? demo.dir : null;
 // Started by the desktop app: go when the app does (it stops this receiver when it quits; this covers a crash).
@@ -149,8 +153,11 @@ createServer(async (req, res) => {
     // Remote control: the driver long-polls for its next command.
     if (req.method === 'GET' && u.pathname === '/cmd') {
       const a = agentOf(u);
+      // A recorder asks for its next command only once it has answered the last one: what the bound one still has in
+      // hand was lost on the way (her browser quit mid-command, its answer didn't arrive).
+      if (a.id === bound && inHand.size) { failAll([...inHand], 'the recorder never answered it'); inHand.clear(); }
       // Another recorder: no commands, and back in a few seconds (it's listed by /ping).
-      if (a.id !== bound) { const t = setTimeout(() => json(res, 200, { op: 'idle', standby: true }), 5000); res.on('close', () => clearTimeout(t)); return; }
+      if (a.id !== bound || (job && a.browser !== 'capture')) { const t = setTimeout(() => json(res, 200, { op: 'idle', standby: true }), 5000); res.on('close', () => clearTimeout(t)); return; }
       agentAt = Date.now();
       if (cmds.length) { const c = cmds.shift(); inHand.add(c.id); return json(res, 200, c); }
       // Each waiting recorder in turn; a command goes to the one that asked last (two copies of the extension
@@ -167,14 +174,16 @@ createServer(async (req, res) => {
     switch (u.pathname) {
       // Another receiver wants this port (the desktop app, for the demo that's open): this one makes way.
       case '/quit': json(res, 200, { ok: true, pid: process.pid }); log('quit (asked to make way)'); setTimeout(() => process.exit(0), 100); return;
-      // The app's separate-browser job on this demo starts ({ on: true }) or ends. At its end the separate browser has
-      // closed: its place goes to the next recorder to ask (even with a command still out to it), and what was waiting
-      // for it is dropped, as failed: never run in her own browser.
+      // The app's separate-browser job on this demo starts ({ on: true }: her browser's open poll is answered, so it gets
+      // nothing meant for the separate browser) or ends. At its end the separate browser has closed: what was waiting for
+      // it, or out to it, fails (never run in her own browser), and its place goes to the next recorder to ask.
       case '/job': {
         job = !!data.on;
-        if (!job && (agents.get(bound) || {}).browser === 'capture') {
-          bound = null; inHand.clear(); retire();
-          for (const c of cmds.splice(0)) results[c.id] = { id: c.id, ok: false, error: 'the separate browser closed' };
+        if (job) retire(isCapture);
+        else {
+          failAll(cmds.splice(0).map(c => c.id));
+          if (isCapture(bound)) { failAll([...inHand]); bound = null; inHand.clear(); }
+          retire();
         }
         log(`separate-browser job ${job ? 'started' : 'ended'}`);
         return json(res, 200, { ok: true });

@@ -21,6 +21,11 @@ const poll = async (agent, browser) => {
   clearTimeout(t);
   return (await ping()).agent.id;
 };
+// A poll left open until it's answered, and a command queued (its id).
+const open = (agent, browser) => fetch(`http://127.0.0.1:${RX}/cmd?agent=${agent}&browser=${browser}&tabs=1`).then(r => r.json());
+const cmd = op => fetch(`http://127.0.0.1:${RX}/cmd`, { method: 'POST', body: JSON.stringify({ op }) }).then(r => r.json());
+const result = id => fetch(`http://127.0.0.1:${RX}/result?id=${id}`).then(r => r.json());
+const STANDBY = { op: 'idle', standby: true };
 
 test('in a separate-browser job, the separate browser takes the receiver at once, from her own browser\'s recorder and from its own older start; outside one, it waits', async () => {
   for (let i = 0; i < 50 && !(await ping()); i++) await sleep(100);
@@ -35,12 +40,11 @@ test('in a separate-browser job, the separate browser takes the receiver at once
   assert.equal(await poll('capture-c', 'capture'), 'capture-c');
 });
 
-test('a job that ends with a command still out to the separate browser gives the receiver back to her own browser; one still waiting for it never reaches her browser', async () => {
+test('at a job\'s end, what was out to the separate browser or waiting for it fails, never reaching her browser, which gets the receiver back', async () => {
   await jobs(true);
   assert.equal(await poll('capture-d', 'capture'), 'capture-d');
-  const cmd = op => fetch(`http://127.0.0.1:${RX}/cmd`, { method: 'POST', body: JSON.stringify({ op }) }).then(r => r.json());
-  await cmd('snap');
-  await poll('capture-d', 'capture');
+  const out = await cmd('snap');
+  assert.equal((await open('capture-d', 'capture')).op, 'snap');
   const waiting = await cmd('goto');
   await jobs(false);
   const c = new AbortController(), t = setTimeout(() => c.abort(), 300);
@@ -48,22 +52,41 @@ test('a job that ends with a command still out to the separate browser gives the
   clearTimeout(t);
   assert.equal(got, null);
   assert.equal((await ping()).agent.id, 'ext-1');
-  assert.equal((await fetch(`http://127.0.0.1:${RX}/result?id=${waiting.id}`).then(r => r.json())).ok, false);
+  assert.equal((await result(out.id)).ok, false);
+  assert.equal((await result(waiting.id)).ok, false);
   assert.equal(await poll('capture-e', 'capture'), 'ext-1');
 });
 
-test('her browser\'s poll still open when the separate browser takes over is answered at once, and gets none of its commands', async () => {
-  const open = (agent, browser) => fetch(`http://127.0.0.1:${RX}/cmd?agent=${agent}&browser=${browser}&tabs=1`).then(r => r.json());
-  const cmd = op => fetch(`http://127.0.0.1:${RX}/cmd`, { method: 'POST', body: JSON.stringify({ op }) }).then(r => r.json());
+test('as a job starts, her browser\'s open poll is answered, and nothing sent before the separate browser connects reaches her browser', async () => {
   const ext = open('ext-1', 'chrome');
   await sleep(150);
   await jobs(true);
-  const cap = open('capture-f', 'capture');
-  assert.deepEqual(await ext, { op: 'idle', standby: true });
-  await sleep(150);
-  await cmd('snap');
-  const later = await cmd('goto');
-  assert.equal((await cap).op, 'snap');
+  assert.deepEqual(await ext, STANDBY);
+  const early = await cmd('goto');
+  assert.deepEqual(await open('ext-1', 'chrome'), STANDBY);
+  assert.equal((await open('capture-f', 'capture')).id, early.id);
   await jobs(false);
-  assert.equal((await fetch(`http://127.0.0.1:${RX}/result?id=${later.id}`).then(r => r.json())).ok, false);
+});
+
+test('the separate browser takes over from her browser only once her browser has nothing in hand', async () => {
+  assert.equal(await poll('ext-1', 'chrome'), 'ext-1');
+  const busy = await cmd('front');
+  assert.equal((await open('ext-1', 'chrome')).id, busy.id);
+  await jobs(true);
+  assert.equal(await poll('capture-g', 'capture'), 'ext-1');
+  await fetch(`http://127.0.0.1:${RX}/cmd/result`, { method: 'POST', body: JSON.stringify({ id: busy.id, ok: true }) });
+  assert.equal(await poll('capture-g', 'capture'), 'capture-g');
+  await jobs(false);
+});
+
+test('a command her browser lost (it asks again without answering) fails, and doesn\'t keep the separate browser out', async () => {
+  assert.equal(await poll('ext-1', 'chrome'), 'ext-1');
+  const lost = await cmd('look');
+  assert.equal((await open('ext-1', 'chrome')).id, lost.id);
+  await jobs(true);
+  assert.equal(await poll('capture-h', 'capture'), 'ext-1');
+  assert.equal(await poll('ext-1', 'chrome'), 'ext-1');
+  assert.equal((await result(lost.id)).ok, false);
+  assert.equal(await poll('capture-h', 'capture'), 'capture-h');
+  await jobs(false);
 });
