@@ -9,6 +9,10 @@ import { CATALOG, explain } from '../ui/errors.js';
 const KNOWN = [
   ['not open: teams (a tab whose address has teams.cloud.microsoft), copilot (a tab whose address has copilot.cloud.microsoft). Open them in the browser the recorder is in, then start again', 'tabs-not-open'],
   ['no tab for admin (admin.cloud.microsoft)', 'tabs-not-open'],
+  ["the separate browser didn't start: refusing to capture: couldn't tell which tenant copilot is signed in to. Sign in again with the demo tenant's account (stunt capture sign-in)", 'capture-sign-in'],
+  ["refusing to capture: signed in to another tenant (11111111-2222-3333-4444-555555555555), not the demo's", 'capture-other-tenant'],
+  ["the capture browser isn't running: Fix starts it (stunt capture start)", 'capture-idle'],
+  ["the capture browser isn't signed in to copilot, admin: Sign in again (stunt capture sign-in) opens its window on your screen", 'capture-sign-in'],
   ['The build stopped: 47 story rules matched nothing in this recording.', 'story-unmatched'],
   ['the brief is empty: say what the demo should show, then draft again', 'brief-empty'],
   ['Copilot drafted no beats from the brief: add a few to its Beats, then draft again', 'brief-empty'],
@@ -94,7 +98,7 @@ test('titles and sentences are short and never in the engine\u2019s words', () =
 });
 
 test('at most one action, and only ones the window knows', () => {
-  const known = new Set(['preflight', 'preflight-fix', 'install', 'receiver-fix', 'record-start', 'record-stop', 'ai-sign-in', 'present-start', 'show-logs', 'ai-plan-script']);
+  const known = new Set(['preflight', 'preflight-fix', 'install', 'receiver-fix', 'record-start', 'record-stop', 'ai-sign-in', 'present-start', 'show-logs', 'ai-plan-script', 'capture-sign-in']);
   for (const [message] of KNOWN) {
     const a = explain(message, { ...ctx, retry: 'ai-sign-in' }).action;
     if (a) assert.ok(a.label && (known.has(a.action) || a.goto || a.copy), `${message}: ${JSON.stringify(a)}`);

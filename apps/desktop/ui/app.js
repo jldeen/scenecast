@@ -812,8 +812,9 @@ setInterval(async () => {
   if (now !== was) {
     if (now) { toast('The recorder is connected'); announce('The recorder is connected'); }
     const pf = J(S.id).preflight;
-    // It connected after a check that said it wasn't: check again (nothing is fixed without asking).
-    if (now && pf?.items?.some(i => i.id === 'recorder' && i.status === 'fail') && !running('preflight')) step('preflight', 'preflight', { fix: false });
+    // It connected after a check that said it wasn't: check again (nothing is fixed without asking). Not while a job runs
+    // on the demo: the separate browser connecting for Check my script is that job's, and a check now can't run.
+    if (now && pf?.items?.some(i => i.id === 'recorder' && i.status === 'fail') && !busy(S.id)) step('preflight', 'preflight', { fix: false });
   }
   scheduleRegions();
 }, 1500);
@@ -1046,6 +1047,10 @@ function preItem(d, i) {
   const x = i.status === 'fail' ? why(i.detail, 'preflight') : null;
   const fixBtn = (test = `fix-${i.id.replace(' ', '-')}`) => x?.action ? actionButton(x.action, false, test) : '';
   if (i.id === 'receiver') return ok ? null : { state: 'no', title: x?.title || 'Scenecast can\u2019t reach your browser', small: x?.body || '', right: `<button class="btn small" data-action="receiver-fix" data-test="fix-receiver">Try again</button>` };
+  // The separate browser before a check or a recording opens it: one plain row, not two failures.
+  const capIdle = (J(d.id).preflight?.items || []).some(it => it.id === 'browser' && it.status === 'fail' && why(it.detail, 'preflight')?.id === 'capture-idle');
+  if (capIdle && i.id === 'recorder') return null;
+  if (capIdle && i.id === 'browser') return { state: 'todo', title: x.title, small: x.body, right: '<span class="state idle">Opens when needed</span>' };
   if (i.id === 'browser') {
     const who = profileName(J(d.id).profiles, i.profile || d.profile);
     return ok ? { state: 'ok', title: `${BNAME[d.browser] || 'Your browser'}${who ? ` as ${esc(who)}` : ''}`, small: i.status === 'fixed' ? 'Scenecast opened a window for you.' : 'The profile you use for work.', right: '<span class="state ok">Ready</span>' }

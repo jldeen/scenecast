@@ -53,8 +53,11 @@ const cmds = []; const waiters = []; const drop = w => { const i = waiters.index
 // extension, another browser or profile with it too, a test's browser): the first one is this receiver's, and only it
 // gets commands, so a check and the recording that follows always run in the same browser. The others wait (standby)
 // and are listed by /ping, so the app can say there are two. One that's gone (no poll for 30 s, nothing in hand) gives
-// its place to the next.
-const agents = new Map(); let bound = null; const inHand = new Set();
+// its place to the next. While the app runs a separate-browser job on this demo (POST /job: a check, a recording), only
+// the separate browser gets commands: it takes the place at once from its own older start (a check, then the run it
+// starts), and from the recorder in her own browser once that has nothing in hand (or hasn't asked for 30 s: closed
+// mid-command). Outside a job (one left running by a readiness check), it waits.
+const agents = new Map(); let bound = null; const inHand = new Set(); let job = false;
 const ALIVE_MS = 30000;
 const alive = id => { const a = agents.get(id); return !!a && (Date.now() - a.at < ALIVE_MS || (id === bound && inHand.size > 0)); };
 function agentOf(u) {
@@ -62,9 +65,15 @@ function agentOf(u) {
   const a = agents.get(id) || { id, first: Date.now() };
   Object.assign(a, { at: Date.now(), browser: u.searchParams.get('browser') || a.browser || '', tabs: +(u.searchParams.get('tabs') || a.tabs || 0), version: u.searchParams.get('v') || a.version || '' });
   agents.set(id, a);
-  if (!bound || (bound !== id && !alive(bound))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} is gone)` : ''}`); bound = id; inHand.clear(); }
+  const b = agents.get(bound), takes = job && !!b && a.browser === 'capture' && (b.browser === 'capture' ? a.first > b.first : !inHand.size || Date.now() - b.at >= ALIVE_MS);
+  if (!bound || (bound !== id && (!alive(bound) || takes))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} ${takes ? 'makes way for the separate browser' : 'is gone'})` : ''}`); bound = id; failAll([...inHand]); inHand.clear(); retire(x => x === id); }
   return a;
 }
+// The polls still open for the recorders that aren't to get commands now (keep: the ones that are): answered at once.
+const retire = (keep = () => false) => { for (const w of waiters.filter(x => !keep(x.agent))) w({ op: 'idle', standby: true }); };
+const isCapture = id => (agents.get(id) || {}).browser === 'capture';
+// Commands the recorder they went to, or were waiting for, will never answer: failed, so no one waits them out.
+const failAll = (ids, error = 'the separate browser closed') => { for (const id of ids) results[id] = { id, ok: false, error }; };
 const others = () => [...agents.values()].filter(a => a.id !== bound && Date.now() - a.at < ALIVE_MS).map(a => ({ id: a.id, browser: a.browser, tabs: a.tabs, secsAgo: Math.round((Date.now() - a.at) / 1000) }));
 const SINCE = Date.now(), OWNER = process.env.SCENECAST_RX_OWNER || 'cli', DEMO = demo ? demo.dir : null;
 // Started by the desktop app: go when the app does (it stops this receiver when it quits; this covers a crash).
@@ -138,19 +147,23 @@ createServer(async (req, res) => {
     if (req.method === 'GET' && u.pathname === '/coach.json') return json(res, 200, coachNow || {});
     if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-private-network': 'true' }); return res.end(); }
     // agent: whether the recorder (extension or agent) is polling now, and when it last asked for a command or answered.
-    if (req.method === 'GET' && u.pathname === '/ping') { const b = agents.get(bound) || {}; return json(res, 200, { ok: true, scenecast: 'receiver', pid: process.pid, owner: OWNER, since: SINCE, port: PORT, demo: DEMO, raw: RAW, urls: Object.keys(urlIndex).length, agent: { polling: waiters.length > 0, busy: inHand.size > 0, secsAgo: agentAt ? Math.round((Date.now() - agentAt) / 1000) : null, id: bound, browser: b.browser, tabs: b.tabs, others: others() } }); }
+    if (req.method === 'GET' && u.pathname === '/ping') { const b = agents.get(bound) || {}; return json(res, 200, { ok: true, scenecast: 'receiver', pid: process.pid, owner: OWNER, since: SINCE, port: PORT, demo: DEMO, raw: RAW, job, urls: Object.keys(urlIndex).length, agent: { polling: waiters.length > 0, busy: inHand.size > 0, secsAgo: agentAt ? Math.round((Date.now() - agentAt) / 1000) : null, id: bound, browser: b.browser, tabs: b.tabs, others: others() } }); }
     // The recorder's checkpoint, for record start --resume.
     if (req.method === 'GET' && u.pathname === '/recording-partial') { const f = join(RAW, 'recording-partial.json'); return existsSync(f) ? json(res, 200, JSON.parse(readFileSync(f, 'utf8'))) : json(res, 404, { error: 'no checkpoint' }); }
     // Remote control: the driver long-polls for its next command.
     if (req.method === 'GET' && u.pathname === '/cmd') {
       const a = agentOf(u);
+      // A recorder asks for its next command only once it has answered the last one: what the bound one still has in
+      // hand was lost on the way (her browser quit mid-command, its answer didn't arrive).
+      if (a.id === bound && inHand.size) { failAll([...inHand], 'the recorder never answered it'); inHand.clear(); }
       // Another recorder: no commands, and back in a few seconds (it's listed by /ping).
-      if (a.id !== bound) { const t = setTimeout(() => json(res, 200, { op: 'idle', standby: true }), 5000); res.on('close', () => clearTimeout(t)); return; }
+      if (a.id !== bound || (job && a.browser !== 'capture')) { const t = setTimeout(() => json(res, 200, { op: 'idle', standby: true }), 5000); res.on('close', () => clearTimeout(t)); return; }
       agentAt = Date.now();
       if (cmds.length) { const c = cmds.shift(); inHand.add(c.id); return json(res, 200, c); }
       // Each waiting recorder in turn; a command goes to the one that asked last (two copies of the extension
       // loaded can't strand a command on a poll that's gone).
       const w = c => { clearTimeout(t); drop(w); if (c.id) inHand.add(c.id); json(res, 200, c); };
+      w.agent = a.id;
       const t = setTimeout(() => w({ op: 'idle' }), 20000);
       waiters.push(w);
       res.on('close', () => { if (!res.writableEnded) { clearTimeout(t); drop(w); } });
@@ -161,6 +174,22 @@ createServer(async (req, res) => {
     switch (u.pathname) {
       // Another receiver wants this port (the desktop app, for the demo that's open): this one makes way.
       case '/quit': json(res, 200, { ok: true, pid: process.pid }); log('quit (asked to make way)'); setTimeout(() => process.exit(0), 100); return;
+      // The app's separate-browser job on this demo starts ({ on: true }: her browser's open poll is answered, so it gets
+      // nothing meant for the separate browser) or ends. At its end the separate browser has closed: what was waiting for
+      // it, or out to it, fails (never run in her own browser), and its place goes to the next recorder to ask.
+      case '/job': {
+        const was = job;
+        job = !!data.on;
+        if (job === was) return json(res, 200, { ok: true });
+        if (job) retire(isCapture);
+        else {
+          failAll(cmds.splice(0).map(c => c.id));
+          if (isCapture(bound)) { failAll([...inHand]); bound = null; inHand.clear(); }
+          retire();
+        }
+        log(`separate-browser job ${job ? 'started' : 'ended'}`);
+        return json(res, 200, { ok: true });
+      }
       case '/cmd': { // queue a command (from bash) → returns its id; read the result with GET /result?id=
         const c = { id: data.id || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)), ...data };
         if (waiters.length) waiters[waiters.length - 1](c); else cmds.push(c);
