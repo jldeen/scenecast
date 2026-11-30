@@ -1154,6 +1154,16 @@ async fn capture_sign_in(state: State<'_, Shared>, app: AppHandle, id: String) -
     .await
 }
 
+/// A separate-browser job never starts while a recording runs in her own browser: they'd share the demo's recorder.
+fn not_recording(state: &Shared, id: &str) -> Res<()> {
+    if state.recording.lock().expect("recording lock").contains(id) {
+        return Err(AppError::Invalid(
+            "already recording in your browser: stop that recording first".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The separate browser up for a job, with its guard on and nothing of Record's readiness fixes, and down after it,
 /// whatever happened. Meanwhile it's the demo's recorder, ahead of the one in her own browser.
 fn with_capture<T>(dir: &Path, f: impl FnOnce() -> Res<T>) -> Res<T> {
@@ -1218,6 +1228,7 @@ async fn ai_claim(
 /// Check my script: a read-only walk of the plan in the separate browser, and where a run would likely stop.
 #[tauri::command]
 async fn ai_check_script(state: State<'_, Shared>, app: AppHandle, id: String) -> Res<Value> {
+    not_recording(state.inner(), &id)?;
     let _ = scenecast_app::receiver::host().ensure(&state.library.dir(&id)?);
     job(state, app, id, "ai-check", move |dir, busy| {
         // The receiver stays on this demo until the walk is done: another demo opened meanwhile waits for it.
@@ -1233,6 +1244,7 @@ async fn ai_check_script(state: State<'_, Shared>, app: AppHandle, id: String) -
 /// and after, the guard, and a stop before any write it can't prove.
 #[tauri::command]
 async fn ai_record_unattended(state: State<'_, Shared>, app: AppHandle, id: String) -> Res<Value> {
+    not_recording(state.inner(), &id)?;
     let _ = scenecast_app::receiver::host().ensure(&state.library.dir(&id)?);
     job(state, app, id, "ai-record", move |dir, busy| {
         // The receiver stays on this demo through the run and its reset after: switched, it would lose their commands.

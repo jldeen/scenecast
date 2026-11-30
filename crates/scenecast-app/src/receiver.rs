@@ -353,12 +353,10 @@ impl ReceiverHost {
         }
     }
 
-    /// Up (or adopted) on a port for `g.dir`, told of a job that's running.
+    /// Up (or adopted) on a port for `g.dir`, told whether a job is running (one adopted may think one still is).
     fn start_locked(&self, g: &mut Inner) -> Result<(), AppError> {
         self.start_port(g)?;
-        if g.job {
-            tell_job(g);
-        }
+        tell_job(g);
         Ok(())
     }
 

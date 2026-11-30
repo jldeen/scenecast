@@ -178,7 +178,9 @@ createServer(async (req, res) => {
       // nothing meant for the separate browser) or ends. At its end the separate browser has closed: what was waiting for
       // it, or out to it, fails (never run in her own browser), and its place goes to the next recorder to ask.
       case '/job': {
+        const was = job;
         job = !!data.on;
+        if (job === was) return json(res, 200, { ok: true });
         if (job) retire(isCapture);
         else {
           failAll(cmds.splice(0).map(c => c.id));

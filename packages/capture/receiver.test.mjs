@@ -90,3 +90,10 @@ test('a command her browser lost (it asks again without answering) fails, and do
   assert.equal(await poll('capture-h', 'capture'), 'capture-h');
   await jobs(false);
 });
+
+test('told a job has ended when none is running, the receiver changes nothing', async () => {
+  assert.equal(await poll('ext-1', 'chrome'), 'ext-1');
+  const queued = await cmd('front');
+  await jobs(false);
+  assert.equal((await open('ext-1', 'chrome')).id, queued.id);
+});
