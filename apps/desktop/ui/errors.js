@@ -25,9 +25,9 @@ export const CATALOG = [
 
   // The separate browser couldn't see which tenant an app is signed in to (its sign-in ran out), or saw another one:
   // she signs in to it again.
-  { id: 'capture-sign-in', test: /couldn.t tell which tenant [a-z0-9-, ]+ (?:is|are) signed in to/i,
+  { id: 'capture-sign-in', test: /couldn.t tell which tenant [a-z0-9-, ]+ (?:is|are) signed in to|capture browser isn.t signed in to/i,
     title: c => `The separate browser isn\u2019t signed in to ${c.app || 'an app'}`,
-    body: () => 'Its sign-in ran out. Sign in to it with your demo tenant\u2019s account, then check again.',
+    body: () => 'Sign in to it with your demo tenant\u2019s account, then check again.',
     action: () => A('Sign in to it', { action: 'capture-sign-in' }) },
   { id: 'capture-other-tenant', test: /signed in to another tenant/i,
     title: () => 'The separate browser is signed in to another tenant',
@@ -198,7 +198,7 @@ export function explain(message, ctx = {}) {
   const core = detail.replace(/^not ready to record:\s*(?:(?:receiver|browser|recorder):\s*)?/i, '').replace(/\s*\(and \d+ more\)$/, '');
   const entry = CATALOG.find(e => e.test.test(core)) || CATALOG.find(e => e.test.test(detail));
   if (entry?.quiet) return null;
-  const appId = firstApp(core) || (core.match(/^([a-z0-9-]+) (?:isn.t on its start screen|opened a sign-in page)/i) || core.match(/which tenant ([a-z0-9-]+)/i) || [])[1];
+  const appId = firstApp(core) || (core.match(/^([a-z0-9-]+) (?:isn.t on its start screen|opened a sign-in page)/i) || core.match(/(?:which tenant|isn.t signed in to) ([a-z0-9-]+)/i) || [])[1];
   const c = {
     browser: ctx.browser || 'your browser', step: STEP[ctx.job], retry: ctx.retry,
     app: appId ? (ctx.appName ? ctx.appName(appId) : appId) : null,

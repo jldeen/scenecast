@@ -48,6 +48,8 @@ struct Inner {
     error: Option<String>,
     /// Jobs talking to it right now (a separate-browser recording or check): it stays on its demo until they're done.
     held: u32,
+    /// A separate-browser job is running: the receiver is told again when it's started or adopted meanwhile.
+    job: bool,
 }
 
 /// While it lives, the receiver stays on its demo (`ReceiverHost::hold`).
@@ -344,18 +346,24 @@ impl ReceiverHost {
     /// A separate-browser job on this demo starts (`on`) or ends: while one runs, the separate browser is the recorder,
     /// ahead of the one in her own browser.
     pub fn job(&self, dir: &Path, on: bool) {
-        if let Some(port) = self.port_for(dir) {
-            let body = if on {
-                r#"{"on":true}"#
-            } else {
-                r#"{"on":false}"#
-            };
-            let _ = request_body(port, "POST", "/job", body, Duration::from_millis(1500));
+        let mut g = self.inner.lock().expect("receiver lock");
+        if g.dir.as_deref().is_some_and(|d| same_dir(d, dir)) {
+            g.job = on;
+            tell_job(&g);
         }
     }
 
-    /// Up (or adopted) on a port for `g.dir`; nothing to do when it already answers.
+    /// Up (or adopted) on a port for `g.dir`, told of a job that's running.
     fn start_locked(&self, g: &mut Inner) -> Result<(), AppError> {
+        self.start_port(g)?;
+        if g.job {
+            tell_job(g);
+        }
+        Ok(())
+    }
+
+    /// Up (or adopted) on a port for `g.dir`; nothing to do when it already answers.
+    fn start_port(&self, g: &mut Inner) -> Result<(), AppError> {
         let dir = g
             .dir
             .clone()
@@ -372,8 +380,8 @@ impl ReceiverHost {
         for port in first..first.saturating_add(PORT_RANGE) {
             if listening(port) {
                 match ping(port) {
-                    // This demo's receiver already (one preflight or the CLI started): use it.
-                    Some(p) if is_for(&p, &dir) => {
+                    // This demo's receiver already (one preflight or the CLI started): use it, when it takes jobs.
+                    Some(p) if is_for(&p, &dir) && p.get("job").is_some() => {
                         g.port = Some(port);
                         return Ok(());
                     }
@@ -529,6 +537,17 @@ impl ReceiverHost {
         stop_child(&mut g);
         g.dir = None;
         g.port = None;
+    }
+}
+
+fn tell_job(g: &Inner) {
+    if let Some(port) = g.port {
+        let body = if g.job {
+            r#"{"on":true}"#
+        } else {
+            r#"{"on":false}"#
+        };
+        let _ = request_body(port, "POST", "/job", body, Duration::from_millis(1500));
     }
 }
 

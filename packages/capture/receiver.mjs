@@ -65,9 +65,11 @@ function agentOf(u) {
   Object.assign(a, { at: Date.now(), browser: u.searchParams.get('browser') || a.browser || '', tabs: +(u.searchParams.get('tabs') || a.tabs || 0), version: u.searchParams.get('v') || a.version || '' });
   agents.set(id, a);
   const b = agents.get(bound), takes = job && !!b && a.browser === 'capture' && (b.browser !== 'capture' || a.first > b.first);
-  if (!bound || (bound !== id && (!alive(bound) || takes))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} ${takes ? 'makes way for the separate browser' : 'is gone'})` : ''}`); bound = id; inHand.clear(); }
+  if (!bound || (bound !== id && (!alive(bound) || takes))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} ${takes ? 'makes way for the separate browser' : 'is gone'})` : ''}`); bound = id; inHand.clear(); retire(id); }
   return a;
 }
+// The polls still open for any other recorder: answered now, so a command only ever goes to this receiver's.
+const retire = (keep = null) => { for (const w of waiters.filter(x => x.agent !== keep)) w({ op: 'idle', standby: true }); };
 const others = () => [...agents.values()].filter(a => a.id !== bound && Date.now() - a.at < ALIVE_MS).map(a => ({ id: a.id, browser: a.browser, tabs: a.tabs, secsAgo: Math.round((Date.now() - a.at) / 1000) }));
 const SINCE = Date.now(), OWNER = process.env.SCENECAST_RX_OWNER || 'cli', DEMO = demo ? demo.dir : null;
 // Started by the desktop app: go when the app does (it stops this receiver when it quits; this covers a crash).
@@ -141,7 +143,7 @@ createServer(async (req, res) => {
     if (req.method === 'GET' && u.pathname === '/coach.json') return json(res, 200, coachNow || {});
     if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-private-network': 'true' }); return res.end(); }
     // agent: whether the recorder (extension or agent) is polling now, and when it last asked for a command or answered.
-    if (req.method === 'GET' && u.pathname === '/ping') { const b = agents.get(bound) || {}; return json(res, 200, { ok: true, scenecast: 'receiver', pid: process.pid, owner: OWNER, since: SINCE, port: PORT, demo: DEMO, raw: RAW, urls: Object.keys(urlIndex).length, agent: { polling: waiters.length > 0, busy: inHand.size > 0, secsAgo: agentAt ? Math.round((Date.now() - agentAt) / 1000) : null, id: bound, browser: b.browser, tabs: b.tabs, others: others() } }); }
+    if (req.method === 'GET' && u.pathname === '/ping') { const b = agents.get(bound) || {}; return json(res, 200, { ok: true, scenecast: 'receiver', pid: process.pid, owner: OWNER, since: SINCE, port: PORT, demo: DEMO, raw: RAW, job, urls: Object.keys(urlIndex).length, agent: { polling: waiters.length > 0, busy: inHand.size > 0, secsAgo: agentAt ? Math.round((Date.now() - agentAt) / 1000) : null, id: bound, browser: b.browser, tabs: b.tabs, others: others() } }); }
     // The recorder's checkpoint, for record start --resume.
     if (req.method === 'GET' && u.pathname === '/recording-partial') { const f = join(RAW, 'recording-partial.json'); return existsSync(f) ? json(res, 200, JSON.parse(readFileSync(f, 'utf8'))) : json(res, 404, { error: 'no checkpoint' }); }
     // Remote control: the driver long-polls for its next command.
@@ -154,6 +156,7 @@ createServer(async (req, res) => {
       // Each waiting recorder in turn; a command goes to the one that asked last (two copies of the extension
       // loaded can't strand a command on a poll that's gone).
       const w = c => { clearTimeout(t); drop(w); if (c.id) inHand.add(c.id); json(res, 200, c); };
+      w.agent = a.id;
       const t = setTimeout(() => w({ op: 'idle' }), 20000);
       waiters.push(w);
       res.on('close', () => { if (!res.writableEnded) { clearTimeout(t); drop(w); } });
@@ -170,7 +173,7 @@ createServer(async (req, res) => {
       case '/job': {
         job = !!data.on;
         if (!job && (agents.get(bound) || {}).browser === 'capture') {
-          bound = null; inHand.clear();
+          bound = null; inHand.clear(); retire();
           for (const c of cmds.splice(0)) results[c.id] = { id: c.id, ok: false, error: 'the separate browser closed' };
         }
         log(`separate-browser job ${job ? 'started' : 'ended'}`);

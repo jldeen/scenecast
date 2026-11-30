@@ -12,6 +12,7 @@ const KNOWN = [
   ["the separate browser didn't start: refusing to capture: couldn't tell which tenant copilot is signed in to. Sign in again with the demo tenant's account (stunt capture sign-in)", 'capture-sign-in'],
   ["refusing to capture: signed in to another tenant (11111111-2222-3333-4444-555555555555), not the demo's", 'capture-other-tenant'],
   ["the capture browser isn't running: Fix starts it (stunt capture start)", 'capture-idle'],
+  ["the capture browser isn't signed in to copilot, admin: Sign in again (stunt capture sign-in) opens its window on your screen", 'capture-sign-in'],
   ['The build stopped: 47 story rules matched nothing in this recording.', 'story-unmatched'],
   ['the brief is empty: say what the demo should show, then draft again', 'brief-empty'],
   ['Copilot drafted no beats from the brief: add a few to its Beats, then draft again', 'brief-empty'],

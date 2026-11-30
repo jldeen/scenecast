@@ -51,3 +51,19 @@ test('a job that ends with a command still out to the separate browser gives the
   assert.equal((await fetch(`http://127.0.0.1:${RX}/result?id=${waiting.id}`).then(r => r.json())).ok, false);
   assert.equal(await poll('capture-e', 'capture'), 'ext-1');
 });
+
+test('her browser\'s poll still open when the separate browser takes over is answered at once, and gets none of its commands', async () => {
+  const open = (agent, browser) => fetch(`http://127.0.0.1:${RX}/cmd?agent=${agent}&browser=${browser}&tabs=1`).then(r => r.json());
+  const cmd = op => fetch(`http://127.0.0.1:${RX}/cmd`, { method: 'POST', body: JSON.stringify({ op }) }).then(r => r.json());
+  const ext = open('ext-1', 'chrome');
+  await sleep(150);
+  await jobs(true);
+  const cap = open('capture-f', 'capture');
+  assert.deepEqual(await ext, { op: 'idle', standby: true });
+  await sleep(150);
+  await cmd('snap');
+  const later = await cmd('goto');
+  assert.equal((await cap).op, 'snap');
+  await jobs(false);
+  assert.equal((await fetch(`http://127.0.0.1:${RX}/result?id=${later.id}`).then(r => r.json())).ok, false);
+});
