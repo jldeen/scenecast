@@ -35,3 +35,11 @@ test('a change left out of the plan stays listed until that very step is back, n
   // An older flag, with only the control's name.
   assert.equal(asksLeft([{ kind: 'needs-ok', target: 'Enable Sync' }], [{ text: 'Click "Enable Sync"' }]).length, 0);
 });
+
+test('a passing check waits for her choice on a line that doesn\u2019t match her tenant; a changed line isn\u2019t a changed plan', () => {
+  const plan = '## Beat 1\n- Click "Plugins"\n> It costs about $35,000.', said = plan.replace('$35,000', '$0');
+  const pass = { stops: [], marks: [], claims: [{ key: 'k', verdict: 'differs' }] };
+  assert.equal(startsAfterCheck({ on: true, outcome: pass, checked: plan, plan }), false);
+  assert.equal(startsAfterCheck({ on: true, outcome: { ...pass, claims: [{ key: 'k', verdict: 'differs', choice: 'line' }] }, checked: plan, plan: said }), true);
+  assert.equal(startsAfterCheck({ on: true, outcome: { ...pass, claims: [{ key: 'k', verdict: 'unchecked' }] }, checked: plan, plan }), true);
+});

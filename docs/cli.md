@@ -240,7 +240,13 @@ scenecast ai record --demo <dir>      # Record for me: the approved plan, in the
 scenecast ai record --demo <dir> --unattended   # the same in the capture browser with nobody there: the approved
                                       # writes only, the read-only guard, the reset before and after (.out/ai/run.json)
 scenecast ai check-script --demo <dir>          # Check my script: walk --live, then where a run would stop and the
-                                      # steps it couldn't prove, by the run's own rules (.out/ai/check-script.json)
+                                      # steps it couldn't prove, by the run's own rules, and her script's claims
+                                      # against the screens it read (.out/ai/check-script.json)
+scenecast ai brief  --demo <dir>      # Start from a brief: brief.md → brief-script.md (Do/Say), Copilot's questions
+scenecast ai claims --demo <dir> [--after] [--choose <key> --as data|line|rule]   # her script's claims: as the last
+                                      # check found them, or against the recorded screens (--after: story rules
+                                      # written to flow.editor.json); --choose settles one (claims.json), from the
+                                      # last check, or with --after from the recorded screens'
 scenecast ai check  --demo <dir>      # reset.md's Check read live in the capture browser, read-only: each line
                                       # pass, wrong or can't, with a picture (.out/ai/check.json)
 scenecast ai walk   --demo <dir> [--live]       # a read-only walk of plan.md: the recording's screens, or the product

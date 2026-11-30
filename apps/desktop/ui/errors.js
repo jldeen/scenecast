@@ -153,6 +153,16 @@ export const CATALOG = [
     title: () => 'Your disk is full', body: () => 'Free up some space, then try again.', action: () => null },
   { id: 'no-permission', test: /EACCES|EPERM|permission denied|operation not permitted/i,
     title: () => 'Scenecast can\u2019t write to its folder', body: () => 'Another app may be using it, or it\u2019s read-only. Try again in a moment.', action: () => null },
+  // Start from a brief: nothing Copilot can draft from yet.
+  { id: 'brief-empty', test: /the brief is empty|drafted no beats from the brief/i,
+    title: () => 'Copilot needs a little more in the brief',
+    body: () => 'Say what the demo should show, with a few beats in order, then draft it again.',
+    action: () => null },
+  // A choice for a line of her script that has changed since the check found it.
+  { id: 'claim-stale', test: /claim isn.t in the last check|found nothing on the screens to say instead/i,
+    title: () => 'That line has changed since the check',
+    body: () => 'Check your script again, then choose.',
+    action: () => null },
   // A new take whose answers aren't the ones the demo's story rules were written for (Nov 27: 47 rules, a new take).
   { id: 'story-unmatched', test: /story rules? matched nothing/i,
     title: c => c.rules === 1 ? 'A line of your story doesn\u2019t match this recording' : `${c.rules || 'Some'} lines of your story don\u2019t match this recording`,
@@ -163,7 +173,7 @@ export const CATALOG = [
     action: () => A('Show the logs', { action: 'show-logs' }) },
 ];
 
-const STEP = { preflight: 'Check', record: 'Recording', 'record-stop': 'Recording', build: 'Building the replica', checks: 'Checks', fidelity: 'Comparing with the real product', script: 'Talk track', export: 'Sharing', install: 'Recorder', 'ai-plan': 'Copilot\u2019s plan', 'ai-record': 'Copilot recording', 'ai-script': 'Copilot\u2019s talk track' };
+const STEP = { preflight: 'Check', record: 'Recording', 'record-stop': 'Recording', build: 'Building the replica', checks: 'Checks', fidelity: 'Comparing with the real product', script: 'Talk track', export: 'Sharing', install: 'Recorder', 'ai-plan': 'Copilot\u2019s plan', 'ai-record': 'Copilot recording', 'ai-script': 'Copilot\u2019s talk track', 'ai-brief': 'Copilot\u2019s script', 'ai-claims': 'Your script\u2019s numbers' };
 
 // What a message means: { id, title, body, action, detail } (detail: the engine's words), or null when it's nothing
 // to show. ctx: { browser: 'Chrome' | 'Edge', job, retry, appName(id) }.

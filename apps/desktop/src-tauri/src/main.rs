@@ -1044,6 +1044,23 @@ async fn ai_save(
     .await
 }
 
+/// Keeps her brief and the script drafted from it (whichever are given).
+#[tauri::command]
+async fn ai_save_brief(
+    state: State<'_, Shared>,
+    id: String,
+    brief: Option<String>,
+    brief_script: Option<String>,
+) -> Res<Value> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let dir = state.library.dir(&id)?;
+        scenecast_app::ai::save_brief(&dir, brief.as_deref(), brief_script.as_deref())?;
+        Ok(scenecast_app::ai::get(&dir))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn ai_plan(
     state: State<'_, Shared>,
@@ -1151,6 +1168,46 @@ fn with_capture<T>(dir: &Path, f: impl FnOnce() -> Res<T>) -> Res<T> {
 async fn ai_finish(state: State<'_, Shared>, app: AppHandle, id: String) -> Res<Value> {
     job(state, app, id, "ai-finish", move |dir, busy| {
         scenecast_app::ai::run(Some(dir), &["finish"], |u| busy.emit(u))
+    })
+    .await
+}
+
+/// Start from a brief: Copilot drafts the story and the Do/Say script from her brief (`ai brief`).
+#[tauri::command]
+async fn ai_brief(state: State<'_, Shared>, app: AppHandle, id: String) -> Res<Value> {
+    job(state, app, id, "ai-brief", move |dir, busy| {
+        scenecast_app::ai::run(Some(dir), &["brief"], |u| busy.emit(u))
+    })
+    .await
+}
+
+/// Her script's claims against the recorded screens, after a take is built; her story rules written as edits on them.
+#[tauri::command]
+async fn ai_claims(state: State<'_, Shared>, app: AppHandle, id: String) -> Res<Value> {
+    job(state, app, id, "ai-claims", move |dir, busy| {
+        scenecast_app::ai::run(Some(dir), &["claims", "--after"], |u| busy.emit(u))
+    })
+    .await
+}
+
+/// Her choice for a claim that doesn't hold: change the data (`data`), change the line (`line`), or keep her figure as
+/// a story rule (`rule`).
+#[tauri::command]
+async fn ai_claim(
+    state: State<'_, Shared>,
+    id: String,
+    key: String,
+    choice: String,
+    after: Option<bool>,
+) -> Res<Value> {
+    let state = state.inner().clone();
+    blocking(move || {
+        let dir = state.library.dir(&id)?;
+        let mut args = vec!["claims", "--choose", &key, "--as", &choice];
+        if after.unwrap_or(false) {
+            args.push("--after");
+        }
+        scenecast_app::ai::run(Some(&dir), &args, |_| {})
     })
     .await
 }
@@ -2126,11 +2183,15 @@ fn main() {
             ai_settings,
             ai_get,
             ai_save,
+            ai_save_brief,
             ai_plan,
             ai_approve,
             ai_record,
             ai_record_unattended,
             ai_check_script,
+            ai_brief,
+            ai_claims,
+            ai_claim,
             ai_finish,
             capture_profiles,
             set_separate,

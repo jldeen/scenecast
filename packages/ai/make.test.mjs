@@ -23,6 +23,7 @@ import { makeModel } from './model.mjs';
 import { pointsFromPlan, guideScript, beatStarts, beatTimings, needsYou, addedFromRecording, setOffCamera, leftOutLines, reviewHtml, finish, forgetLastTake } from './finish.mjs';
 import { regroundPlan, walkReads, formatReground, reground, missingCounts } from './reground.mjs';
 import { parseTalkTrack } from '@scenecast/script/talk.mjs';
+import { scriptOf } from './brief.mjs';
 import { readScreen } from '@scenecast/script/html.mjs';
 import { parseScript as guideParse, buildNotes } from '@stuntdouble/core/lib/notes.mjs';
 import { checkFocusJson, readEditorOverrides, applyEditorOverrides } from '@stuntdouble/core/lib/overrides.mjs';
@@ -1415,6 +1416,22 @@ test('making the plan again makes reset.md again: no start check or undo from th
   const text = readFileSync(join(demo.dir, 'reset.md'), 'utf8');
   assert.doesNotMatch(text, /from the last plan|old-home/);
   assert.match(text, /^# Reset/);
+  // The script it was made from is kept as it was, whatever notes she has: Check my script and the finish read it.
+  writeFileSync(join(demo.dir, 'source.md'), 'Her own notes.\n');
+  await planFromScript({ demo, file, packs: null });
+  assert.equal(readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'), `<!-- From: talk.md -->\n\n${SCRIPT}`);
+  assert.equal(scriptOf(demo), readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'));
+  // A plan made another way has none, though source.md still has the script before it.
+  writeFileSync(join(demo.dir, 'source.md'), readFileSync(join(demo.dir, 'plan-script.md'), 'utf8'));
+  const { planFromWalkthrough } = await import('./make.mjs');
+  const rec = join(demo.dir, 'walk.json');
+  writeFileSync(rec, JSON.stringify({ path: [{ app: 'chat', checkpoint: 'chat-start' }] }));
+  await planFromWalkthrough({ demo, file: rec, packs: null }).catch(() => {});
+  assert.equal(scriptOf(demo), null);
+  // A script she only drafted isn't the plan's.
+  const other = demoDir();
+  writeFileSync(join(other.dir, 'brief-script.md'), SCRIPT);
+  assert.equal(scriptOf(other), null);
 });
 
 test('her Leave out: reset.md keeps it word for word; what it names never proves a step; the review lists it', async () => {

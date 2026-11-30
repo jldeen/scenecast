@@ -65,7 +65,7 @@ export const buildKey = inputs => sha(JSON.stringify(inputs));
 // What the last build (data/build.json) lacks compared with these inputs: the text edits the server applies as it
 // serves (serveEdits), and the reasons a build is needed (anything else). A built-in edit whose replacement changed
 // ("six" → "nine", now "six" → "ten") is served as the change on top ("nine" → "ten").
-const unsig = s => { const [remove, replace, , inn] = JSON.parse(s); return { remove: remove || undefined, replace: replace || undefined, in: inn || undefined }; };
+const unsig = s => { const [remove, replace, , inn, whole] = JSON.parse(s); return { remove: remove || undefined, replace: replace || undefined, in: inn || undefined, whole: whole || undefined }; };
 const whatOf = e => e.remove || e.replace[0];
 export function buildDiff(last, inputs) {
   const liveEdits = inputs.edits.map(unsig);

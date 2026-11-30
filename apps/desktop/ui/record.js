@@ -35,5 +35,27 @@ export function asksLeft(flags, steps) {
 // "Start the recording when the check finds nothing in the way": the check passed (no stops; marks don't stop a run)
 // for the plan as it is now, so approving it needs no click (Nov 27: a click waited for an idle Mac).
 export function startsAfterCheck({ on, outcome, checked, plan }) {
-  return !!on && !!outcome && Array.isArray(outcome.stops) && !outcome.stops.length && !!checked && checked === plan;
+  // A line of her script that doesn't match her tenant waits for her choice (Start from a brief).
+  const open = ((outcome && outcome.claims) || []).some(c => c.verdict === 'differs' && !c.choice);
+  return !!on && !!outcome && Array.isArray(outcome.stops) && !outcome.stops.length && !open && !!checked && planSteps(checked) === planSteps(plan);
 }
+
+// Start from a brief: the form (packages/ai/brief.mjs has the same; every hint in <…> counts as blank).
+export const BRIEF_FORM = `# Brief
+
+- **Demo:** <name>, about <N> minutes, for <where: keynote, breakout, booth, a recording>.
+- **Audience:** <who's watching, and what they already know>.
+- **Story:** <whose story it is, and the one thing people should remember>.
+- **Beats:** <3 to 6, in order: what happens and what's on screen>
+  1.
+  2.
+  3.
+- **Must say:** <approved phrases, product names>.
+- **Never say:** <names not cleared, claims to avoid>.
+- **Numbers:** <each number with where it comes from (a dashboard, a report), or "none yet">.
+- **Close:** <how it ends>.
+`;
+
+// The same plan for a check: its steps and their details, not the lines she says (a claim's line she changed after a
+// check doesn't make the check's result stale).
+export const planSteps = text => String(text || '').split('\n').map(l => l.trimEnd()).filter(l => !/^\s*>/.test(l)).join('\n').trim();

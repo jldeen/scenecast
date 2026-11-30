@@ -44,7 +44,7 @@
     { id: 'iq', url: 'https://preview.iq.example.com/', key: 'i' },
     { id: 'admin', url: 'https://admin.cloud.microsoft/', key: 'a' },
   ];
-  const stage = { empty: 'new', library: 'checked', record: 'new', 'record-pick': 'new', copilot: 'new', 'copilot-plan': 'new', 'copilot-separate': 'new', recording: 'new', paused: 'new', recorded: 'recorded', review: 'built', 'review-ok': 'built', making: 'new', present: 'checked', presenting: 'checked', share: 'checked' }[SC] || 'new';
+  const stage = { empty: 'new', library: 'checked', record: 'new', 'record-pick': 'new', copilot: 'new', 'copilot-plan': 'new', 'copilot-separate': 'new', 'copilot-brief': 'new', recording: 'new', paused: 'new', recorded: 'recorded', review: 'built', 'review-ok': 'built', making: 'new', present: 'checked', presenting: 'checked', share: 'checked' }[SC] || 'new';
   const after = s => ['recorded', 'built', 'checked'].indexOf(stage) >= ['recorded', 'built', 'checked'].indexOf(s);
   const status = {
     recorded: after('recorded'), raw: after('recorded'), recordedAt: after('recorded') ? now - 3600e3 : null, screens: after('recorded') ? 22 : 0,
@@ -131,12 +131,19 @@
       { dir: 'Profile 10', name: 'Jessica', email: 'jessica@contoso.com', open: true, color: '#6b4fbb', ...(SC === 'empty' ? {} : { extension: { id: 'kfmgcj', enabled: true, devMode: true } }) },
       { dir: 'Default', name: 'Personal', color: '#0f6cbd' } ] }),
     // Copilot records in a separate browser, already signed in (copilot-separate).
-    capture_profiles: () => ({ profiles: ['default', 'demo-tenant'], separate: SC === 'copilot-separate', profile: SC === 'copilot-separate' ? 'demo-tenant' : 'default' }),
-    ai_get: () => ({ plan: /^copilot-(plan|separate)$/.test(SC) ? PLAN : '', goal: 'A buyer finds out PO-450101 is late, asks Copilot what it holds up, finds who can approve the expedite in Microsoft IQ, and IT rolls the agent out.', source: '', sent: [], run: null,
+    capture_profiles: () => ({ profiles: ['default', 'demo-tenant'], separate: /^copilot-(separate|brief)$/.test(SC), profile: /^copilot-(separate|brief)$/.test(SC) ? 'demo-tenant' : 'default' }),
+    // Start from a brief (copilot-brief): her brief, the script drafted from it, and a check that found one line that
+    // doesn't match her tenant and one it can only check once the prompt is sent.
+    ai_check_script: async () => { await wait(300); return { ok: true, stops: [], marks: [], unchecked: 3, secs: 410, claims: [
+      { key: 'k1', beat: 2, line: 1, text: 'Copilot says the delay costs about thirty-five thousand dollars in penalties.', verdict: 'differs', why: 'your tenant shows $0 where your line says thirty-five thousand dollars', shown: [{ claimed: 'thirty-five thousand dollars', shown: ['$0'] }] },
+      { key: 'k2', beat: 3, line: 1, text: 'Three customer orders ship late.', verdict: 'unchecked', why: 'its screens only show once the prompt is sent, so it\u2019s checked again after recording' },
+      { key: 'k3', beat: 1, line: 2, text: 'Kestrel moved PO-450101 from Nov 12 to Nov 26.', verdict: 'holds' }] }; },
+    ai_get: () => ({ plan: /^copilot-(plan|separate|brief)$/.test(SC) ? PLAN : '',
+      ...(SC === 'copilot-brief' ? { brief: '# Brief\n\n- **Demo:** Supplier delay, about 4 minutes, for the keynote.\n- **Beats:**\n  1. Kestrel moves PO-450101 in Teams.\n  2. Copilot prices the delay.\n  3. IT rolls the agent out.\n', briefScript: '# Supplier delay\n\n## Beat 1 \u00b7 The late shipment\n\n> Kestrel moved PO-450101 from Nov 12 to Nov 26.\n\n**Do:** Go to Teams, open Supply alerts.\n\n## Beat 2 \u00b7 What it costs\n\n> Copilot says the delay costs about thirty-five thousand dollars in penalties.\n\n**Do:** Ask Copilot what the delay costs.\n**Check before recording:** the Cost of Delay model shows the penalty.\n' } : {}), goal: 'A buyer finds out PO-450101 is late, asks Copilot what it holds up, finds who can approve the expedite in Microsoft IQ, and IT rolls the agent out.', source: '', sent: [], run: null,
       review: /^copilot-(plan|separate)$/.test(SC) ? { from: 'Act 1 talk track.docx', beats: 4, steps: 14, checked: 22, writes: [], flags: [{ kind: 'differs', beat: 2, line: '2.1', text: 'The product shows "Save: Save skill" here, not "Approve"' }] } : null }),
     pick_script_file: () => ({ name: 'Act 1 talk track.docx', path: '/x/Act 1 talk track.docx' }),
     ai_approve: () => ({ approved: true }),
-    ai_save: a => a, ai_settings: ({ set }) => ({ model: 'auto', pageText: true, ...set }),
+    ai_save: a => a, ai_save_brief: a => a, ai_claims: () => ({ claims: [], changed: false }), ai_claim: () => ({}), ai_settings: ({ set }) => ({ model: 'auto', pageText: true, ...set }),
     key_reference: () => {
       const m = OS === 'macos' ? '⌥' : 'Ctrl+Alt+';
       return { title: demo.title, os: OS, modifier: OS === 'macos' ? '⌥' : 'Ctrl+Alt', exit: OS === 'macos' ? '⌃⌘F leaves full screen; close the window to stop.' : 'F11 leaves full screen; close the window to stop.',
@@ -221,6 +228,7 @@
     if (SC === 'presenting') { await wait(300); document.querySelector('[data-action="present-start"]')?.click(); await wait(300); }
     await wait(500);
     // Making: recorded, Stop pressed, the replica being made (the build is under way).
+    if (SC === 'copilot-brief') { await wait(400); document.querySelector('[data-action="ai-check"]')?.click(); await wait(900); }
     if (SC === 'making') { await wait(400); document.querySelector('[data-action="record-start"]')?.click(); await wait(900); document.querySelector('[data-action="record-stop"]')?.click(); await wait(1600); }
     if (SC === 'recording' || SC === 'paused' || SC === 'record-error') { await wait(500); document.querySelector('[data-action="record-start"]')?.click(); }
     document.documentElement.dataset.previewReady = '1';

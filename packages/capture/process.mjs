@@ -286,8 +286,13 @@ for (const [name, def] of Object.entries(flow.streams || {})) {
   }
 }
 // Edits limited to some captures: a tooltip that came along, or a text that differs only by when it was captured.
-for (const e of (flow.edits || []).filter(e => e.in)) for (const id of e.in) {
-  const f = join(OUT, 'snaps', id + '.html'); if (!existsSync(f)) continue;
+// stream:<name>: every frame of an answer streaming in (a story rule's value is in Copilot's answer). A snap id: its
+// page and its frames (<id>.<frame>.html; snap ids have no dots).
+// root: the build's staging folder while it edits, the published data/ for the checks after.
+const scopedFiles = (id, root = OUT) => id.startsWith('stream:') ? (existsSync(join(root, 'streams', id.slice(7))) ? readdirSync(join(root, 'streams', id.slice(7))).filter(f => f.endsWith('.html')).map(f => join(root, 'streams', id.slice(7), f)) : [])
+  : readdirSync(join(root, 'snaps')).filter(f => f.endsWith('.html') && (f === `${id}.html` || f.startsWith(`${id}.`))).map(f => join(root, 'snaps', f));
+for (const e of (flow.edits || []).filter(e => e.in)) for (const id of e.in) for (const f of scopedFiles(id)) {
+  if (!existsSync(f)) continue;
   let html = readFileSync(f, 'utf8');
   if (e.replace || e.remove) html = applyEdits(html, compileEdits([e]), id);
   if (e.dropTooltip) {
@@ -890,6 +895,12 @@ for (const file of files) {
   JWT.lastIndex = 0;
 }
 for (const f of readdirSync(ASSETS)) if (/<script/i.test(readFileSync(join(ASSETS, f)).toString('latin1'))) leaks.push('assets/' + f + ' script');
+// A story rule's own check: the tenant's value is gone from every capture it covers.
+for (const e of compileEdits((flow.edits || []).filter(e => e.story && e.in))) for (const id of e.in) for (const f of scopedFiles(id, DATA)) {
+  if (!existsSync(f)) continue;
+  e.re.lastIndex = 0;
+  if (e.re.test(readFileSync(f, 'utf8'))) leaks.push(`${f.replace(/\\/g, '/').split('/').slice(-2).join('/')} still has: ${e.what.slice(0, 40)} (a story rule)`);
+}
 const story = HOOK ? HOOK.unused() : [];
 if (HOOK) { for (const u of story) leaks.push('build hook: matched nothing: ' + u); report.hook = HOOK.report(); }
 for (const u of PACK_RULES.unused()) leaks.push('app pack rule matched nothing: ' + u);

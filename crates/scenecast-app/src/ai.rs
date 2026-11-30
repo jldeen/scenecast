@@ -109,6 +109,16 @@ pub fn save(
     Ok(())
 }
 
+/// Start from a brief: her brief (`brief.md`) and the script drafted from it (`brief-script.md`), as she edits them.
+pub fn save_brief(dir: &Path, brief: Option<&str>, script: Option<&str>) -> Result<(), AppError> {
+    for (file, text) in [("brief.md", brief), ("brief-script.md", script)] {
+        if let Some(t) = text {
+            std::fs::write(dir.join(file), t)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn save_plan(dir: &Path, text: &str) -> Result<(), AppError> {
     if !text.lines().any(|l| l.trim_start().starts_with("- ")) {
         return Err(AppError::Invalid(
@@ -134,6 +144,8 @@ pub fn get(dir: &Path) -> Value {
         "mode": ai.mode,
         "goal": ai.goal,
         "source": read_text("source.md"),
+        "brief": read_text("brief.md"),
+        "briefScript": read_text("brief-script.md"),
         "plan": read_text("plan.md"),
         "run": run,
         "review": review,
