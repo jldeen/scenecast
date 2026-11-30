@@ -341,6 +341,19 @@ impl ReceiverHost {
         g.dir.as_deref().filter(|d| same_dir(d, dir)).and(g.port)
     }
 
+    /// A separate-browser job on this demo starts (`on`) or ends: while one runs, the separate browser is the recorder,
+    /// ahead of the one in her own browser.
+    pub fn job(&self, dir: &Path, on: bool) {
+        if let Some(port) = self.port_for(dir) {
+            let body = if on {
+                r#"{"on":true}"#
+            } else {
+                r#"{"on":false}"#
+            };
+            let _ = request_body(port, "POST", "/job", body, Duration::from_millis(1500));
+        }
+    }
+
     /// Up (or adopted) on a port for `g.dir`; nothing to do when it already answers.
     fn start_locked(&self, g: &mut Inner) -> Result<(), AppError> {
         let dir = g

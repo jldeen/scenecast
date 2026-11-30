@@ -1155,10 +1155,13 @@ async fn capture_sign_in(state: State<'_, Shared>, app: AppHandle, id: String) -
 }
 
 /// The separate browser up for a job, with its guard on and nothing of Record's readiness fixes, and down after it,
-/// whatever happened.
+/// whatever happened. Meanwhile it's the demo's recorder, ahead of the one in her own browser.
 fn with_capture<T>(dir: &Path, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    let rx = scenecast_app::receiver::host();
+    rx.job(dir, true);
     let out = scenecast_app::record::capture_start(dir).and_then(|()| f());
     let _ = scenecast_app::record::capture_stop(dir);
+    rx.job(dir, false);
     out
 }
 

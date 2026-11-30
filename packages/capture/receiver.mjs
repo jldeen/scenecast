@@ -53,8 +53,10 @@ const cmds = []; const waiters = []; const drop = w => { const i = waiters.index
 // extension, another browser or profile with it too, a test's browser): the first one is this receiver's, and only it
 // gets commands, so a check and the recording that follows always run in the same browser. The others wait (standby)
 // and are listed by /ping, so the app can say there are two. One that's gone (no poll for 30 s, nothing in hand) gives
-// its place to the next.
-const agents = new Map(); let bound = null; const inHand = new Set();
+// its place to the next. While the app runs a separate-browser job on this demo (POST /job: a check, a recording), the
+// separate browser is the recorder: it takes the place at once, from the recorder in her own browser and from its own
+// older start (a check, then the run it starts). Outside a job (one left running by a readiness check), it waits.
+const agents = new Map(); let bound = null; const inHand = new Set(); let job = false;
 const ALIVE_MS = 30000;
 const alive = id => { const a = agents.get(id); return !!a && (Date.now() - a.at < ALIVE_MS || (id === bound && inHand.size > 0)); };
 function agentOf(u) {
@@ -62,7 +64,8 @@ function agentOf(u) {
   const a = agents.get(id) || { id, first: Date.now() };
   Object.assign(a, { at: Date.now(), browser: u.searchParams.get('browser') || a.browser || '', tabs: +(u.searchParams.get('tabs') || a.tabs || 0), version: u.searchParams.get('v') || a.version || '' });
   agents.set(id, a);
-  if (!bound || (bound !== id && !alive(bound))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} is gone)` : ''}`); bound = id; inHand.clear(); }
+  const b = agents.get(bound), takes = job && !!b && a.browser === 'capture' && (b.browser !== 'capture' || a.first > b.first);
+  if (!bound || (bound !== id && (!alive(bound) || takes))) { if (bound !== id) log(`recorder ${id} (${a.browser}, ${a.tabs} tabs) is this receiver's${bound ? ` (${bound} ${takes ? 'makes way for the separate browser' : 'is gone'})` : ''}`); bound = id; inHand.clear(); }
   return a;
 }
 const others = () => [...agents.values()].filter(a => a.id !== bound && Date.now() - a.at < ALIVE_MS).map(a => ({ id: a.id, browser: a.browser, tabs: a.tabs, secsAgo: Math.round((Date.now() - a.at) / 1000) }));
@@ -161,6 +164,18 @@ createServer(async (req, res) => {
     switch (u.pathname) {
       // Another receiver wants this port (the desktop app, for the demo that's open): this one makes way.
       case '/quit': json(res, 200, { ok: true, pid: process.pid }); log('quit (asked to make way)'); setTimeout(() => process.exit(0), 100); return;
+      // The app's separate-browser job on this demo starts ({ on: true }) or ends. At its end the separate browser has
+      // closed: its place goes to the next recorder to ask (even with a command still out to it), and what was waiting
+      // for it is dropped, as failed: never run in her own browser.
+      case '/job': {
+        job = !!data.on;
+        if (!job && (agents.get(bound) || {}).browser === 'capture') {
+          bound = null; inHand.clear();
+          for (const c of cmds.splice(0)) results[c.id] = { id: c.id, ok: false, error: 'the separate browser closed' };
+        }
+        log(`separate-browser job ${job ? 'started' : 'ended'}`);
+        return json(res, 200, { ok: true });
+      }
       case '/cmd': { // queue a command (from bash) → returns its id; read the result with GET /result?id=
         const c = { id: data.id || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)), ...data };
         if (waiters.length) waiters[waiters.length - 1](c); else cmds.push(c);
