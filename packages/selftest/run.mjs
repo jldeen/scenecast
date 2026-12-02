@@ -34,6 +34,7 @@ step('selftest', process.execPath, ['packages/selftest/selftest.mjs']);
 step('fidelity loop', process.execPath, ['packages/selftest/fidelity-loop.mjs']);
 step('real Chrome checker', process.execPath, ['packages/selftest/real-chrome-checker.mjs']);
 step('capture browser', process.execPath, ['packages/selftest/capture-browser.mjs']);
+step('quick record', process.execPath, ['packages/selftest/quick-record.mjs']);
 // The capture run and the AI modes run on Scenecast's Copilot modes (@scenecast/ai): the engine on its own skips them.
 if (has('ai') && has('script')) {
   step('capture run', process.execPath, ['packages/selftest/capture-run.mjs']);

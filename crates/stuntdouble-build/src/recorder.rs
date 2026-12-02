@@ -78,6 +78,10 @@ pub struct RecordTiming {
     pub sweep_secs: f64,
     pub capture_secs: f64,
     pub confirm_secs: f64,
+    /// Quick record: the side states swept in background windows, beside the presenter (not in her time).
+    pub quick_secs: f64,
+    /// Quick record: what `record stop` waited for the background sweep and the screens it left.
+    pub quick_stop_secs: f64,
 }
 
 /// `record status`: what the recorder is doing now.
@@ -105,6 +109,9 @@ pub struct RecordStatus {
     pub blocked: u32,
     /// Seconds since the recording started.
     pub chrome_secs: Option<u64>,
+    /// Quick record: the background sweep's progress (screens queued, running and done, parts found, fallbacks).
+    /// Boxed: the status travels in the app's `Update`, which stays small.
+    pub quick: Option<Box<serde_json::Value>>,
 }
 
 /// Why a recording is paused, and for how long.
@@ -130,6 +137,8 @@ pub struct RecordSummary {
     pub notes: Vec<String>,
     /// One line per screen: its side states and how long they took.
     pub autos: Vec<String>,
+    /// Quick record: what the background sweep did, and the screens it left (swept in the tab at stop, or skipped).
+    pub quick: Option<serde_json::Value>,
 }
 
 /// The engine's JSON answer: the text from its first `{` on (it may print a line before it).

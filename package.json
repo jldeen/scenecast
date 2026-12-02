@@ -17,6 +17,7 @@
     "test:capture": "node packages/selftest/capture-fixture.mjs",
     "test:capture-browser": "node packages/selftest/capture-browser.mjs",
     "test:capture-run": "node packages/selftest/capture-run.mjs",
+    "test:quick": "node packages/selftest/quick-record.mjs",
     "test:e2e": "node packages/selftest/selftest.mjs",
     "test:fidelity": "node packages/selftest/fidelity-loop.mjs",
     "test:ai": "node packages/selftest/ai-modes.mjs",
