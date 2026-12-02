@@ -4,7 +4,7 @@
 // agent watches), side paths are captured (hovers, clicks with a menu whose styles load on open, a resize handle,
 // step groups, a "+N" chip list, zoom, a virtualized grid), the replica is built, served, and the fidelity checklist
 // runs on it, including two identical runs of the recorded path; then script to focus points and the editor
-// (script-focus.mjs), and the presenter guide (presenter-walk.mjs).
+// (script-focus.mjs), the presenter guide (presenter-walk.mjs) and who's presenting (presenter-swap.mjs).
 //   node test/selftest.mjs [--keep]        (--keep leaves the temp demo folder and prints where it is)
 import './reap.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -23,6 +23,7 @@ import { loadDemo } from '@stuntdouble/core/lib/demo.mjs';
 import { flowParts } from '@stuntdouble/core/lib/buildkey.mjs';
 import { scriptAndEditor } from './script-focus.mjs';
 import { presenterWalk } from './presenter-walk.mjs';
+import { presenterSwapTest } from './presenter-swap.mjs';
 import { selftestGuard, edgeHere } from './guard.mjs';
 import { has } from '@stuntdouble/core/lib/at.mjs';
 
@@ -629,6 +630,8 @@ export default flow => {
   else console.log('SKIP script to focus points and the editor: @scenecast/script and @scenecast/editor aren\'t installed');
   // 10 · The presenter guide (presenter-walk.mjs): notes, pictures, and the walk as a Mac and as Edge on Windows.
   Object.assign(times, Object.fromEntries(Object.entries(await presenterWalk({ DEMO, BIN, check })).map(([k, v]) => [k === 'secs' ? 'presenter' : 'presenter' + k[0].toUpperCase() + k.slice(1), v])));
+  // 11 · Who's presenting (presenter-swap.mjs): found at build, swapped by ?presenter= and `presenter`, no rebuild.
+  times.presenterSwap = (await presenterSwapTest({ DEMO, BIN, check })).secs;
   console.log('TIMES ' + JSON.stringify(times));
   writeFileSync(join(tmp, 'times.json'), JSON.stringify(times));
 } catch (e) {
