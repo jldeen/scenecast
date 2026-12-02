@@ -820,7 +820,10 @@ if (HOOK) for (const [app, h] of Object.entries(hoverOut)) {
   const walk = (o, key) => { if (typeof o === 'string') return key === 'html' ? o : HOOK.plain(o, 'hover:' + app); if (Array.isArray(o)) return o.map(x => walk(x, key)); if (o && typeof o === 'object') { for (const k of Object.keys(o)) o[k] = walk(o[k], k); } return o; };
   for (const k of ['defs', 'clicks']) if (h[k]) h[k] = walk(h[k], k);
 }
-for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(h));
+// A control's recorded words (its text, name, label) get the demo's edits too; ids and file names stay as recorded.
+const WORDS = new Set(['text', 'name', 'label']);
+const editWords = v => Array.isArray(v) ? v.map(editWords) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, WORDS.has(k) && typeof x === 'string' ? applyEdits(x, EDITS) : editWords(x)])) : v;
+for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(editWords(h)));
 
 // Into data/: only the files that changed are written, and the ones no longer made go.
 const changed = [], files0 = {};
@@ -881,6 +884,7 @@ if (process.env.SCENECAST_RUST_PUBLISH !== '1') {
 }
 // Nothing secret may be left: no JWTs, no signed-URL parameters with values, no bearer tokens.
 const leaks = [];
+const STATE_IDS = readdirSync(join(DATA, 'snaps')).filter(f => f.endsWith('.html')).map(f => f.replace(/(\.f\d+)?\.html$/, '')).sort((a, b) => b.length - a.length);
 const files = [...readdirSync(join(DATA, 'snaps')).map(f => join(DATA, 'snaps', f)), ...readdirSync(join(DATA, 'streams'), { recursive: true }).map(f => join(DATA, 'streams', f)).filter(f => /\.(html|json)$/.test(f))];
 for (const file of files) {
   const f = file.replace(/\\/g, '/').split('/').slice(-2).join('/');
@@ -888,7 +892,10 @@ for (const file of files) {
   if (JWT.test(t)) leaks.push(f + ' jwt');
   if (/Bearer\s+[A-Za-z0-9._-]{20,}/.test(t)) leaks.push(f + ' bearer');
   if (/<script/i.test(t)) leaks.push(f + ' script');
-  for (const e of EDITS) { if (e.to && new RegExp(e.re.source).test(e.to)) continue; e.re.lastIndex = 0; if (e.re.test(t)) leaks.push(f + ' still has: ' + e.what.slice(0, 40)); e.re.lastIndex = 0; }
+  // State ids are made from what was clicked and never shown: an edit's old words in one aren't a leftover.
+  // Nor is a capture's own address (its meta url: fidelity reopens it in the real product).
+  const shown = STATE_IDS.reduce((s, id) => s.split(id).join(''), /\.json$/.test(f) ? t.replace(/"url": ?"[^"]*"/g, '') : t);
+  for (const e of EDITS) { if (e.to && new RegExp(e.re.source).test(e.to)) continue; e.re.lastIndex = 0; if (e.re.test(shown)) leaks.push(f + ' still has: ' + e.what.slice(0, 40)); e.re.lastIndex = 0; }
   if (HOOK) {
     const ctx = f.startsWith('streams/') || /^[^/]+\/\d{3}\.html$/.test(f) ? 'stream:' + f.split('/').slice(-2)[0] : /hovers-/.test(f) ? 'hover:' + f.replace(/.*hovers-|\.json$/g, '') : f.split('/').pop().replace(/(\.f\d+)?\.(html|json)$/, '');
     if (!/\.json$/.test(f) || /hovers-/.test(f)) for (const left of HOOK.leftovers(t, ctx)) leaks.push(f + ' still has: ' + left);

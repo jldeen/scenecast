@@ -184,10 +184,23 @@ export async function finishFlow(demo, flow, rec) {
   // A wording or date change (flow.edits: the editor's, scenecast text) changes the words a focus point looks for
   // too: a point made from the script still finds its sentence after "Friday" becomes "Monday".
   if ((flow.focus || []).length && (flow.edits || []).length) flow.focus = focusAfterEdits(flow.focus, flow.edits, flow.states || {});
+  // And the words a step clicks or hovers by: a control renamed on screen is found by its new name.
+  if ((flow.edits || []).length) targetsAfterEdits(flow);
   if ((flow.focus || []).length) flow.modules = withEngineModule(flow.modules, 'focus-module.js');
   const problems = validate(flow);
   writeFileSync(demo.flowPath, JSON.stringify(flow, null, 1) + '\n');
   return { flow, problems };
+}
+
+// Every click, hover or type target's words (text, name) in the path and in each state's transitions, through the
+// edits that apply to its screen (all of them for the path's steps, which name no screen of their own).
+export function targetsAfterEdits(flow) {
+  const compiled = compileEdits(flow.edits);
+  const apply = (t, snap) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, e.to); } return t; };
+  const fix = (step, snap) => { for (const k of ['click', 'hover', 'type', 'dblclick']) { const c = step && step[k]; if (!c || typeof c !== 'object') continue; for (const f of ['text', 'name']) if (typeof c[f] === 'string') c[f] = apply(c[f], snap); } };
+  for (const s of Object.values(flow.states || {})) for (const on of s.on || []) fix(on, s.snap);
+  let snap = null;
+  for (const step of flow.path || []) { if (step.checkpoint && flow.states && flow.states[step.checkpoint]) snap = flow.states[step.checkpoint].snap; fix(step, snap); }
 }
 
 export function focusAfterEdits(points, edits, states) {

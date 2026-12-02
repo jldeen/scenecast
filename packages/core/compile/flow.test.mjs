@@ -112,3 +112,16 @@ test('a take recorded in a narrower window: compared at its size, zoom bands bel
   // The same numbers as the Rust compiler's test (flow.rs): no band at or above the 1374 window.
   assert.deepEqual(flow.apps[0].layout.responsive[0].bands.map(b => b.below), [1008, 802]);
 });
+
+test('a renamed control is clicked by its new name, in the path and in each state', async () => {
+  const { targetsAfterEdits } = await import('./flow.mjs');
+  const flow = {
+    edits: [{ replace: ['Contract Policy Analyst', 'Contract Policy Expert'] }, { replace: ['Run 5', 'Run five'], in: ['other'] }],
+    states: { start: { app: 'a', snap: 'start', on: [{ click: { sel: 'a', text: 'Contract Policy Analyst - 1 Baseline' } }, { hover: { role: 'link', name: 'Run 5' } }] } },
+    path: [{ app: 'a', checkpoint: 'start' }, { click: { sel: 'a', text: 'Contract Policy Analyst - 1 Baseline' } }],
+  };
+  targetsAfterEdits(flow);
+  assert.equal(flow.states.start.on[0].click.text, 'Contract Policy Expert - 1 Baseline');
+  assert.equal(flow.path[1].click.text, 'Contract Policy Expert - 1 Baseline');
+  assert.equal(flow.states.start.on[1].hover.name, 'Run 5', 'an edit for another screen leaves it');
+});
