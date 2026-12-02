@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import './reap.mjs';
 import { spawn } from 'node:child_process';
+import { has } from '@stuntdouble/core/lib/at.mjs';
 
 test('what a child leaves in its group ends when the child does', { skip: process.platform === 'win32' }, async () => {
   // A child (its own group, as reap starts it) that starts a long-lived one in its group and ends without stopping it.
@@ -18,7 +19,8 @@ test('what a child leaves in its group ends when the child does', { skip: proces
   assert.equal(process.env.REPLICA_EXIT_WITH_PARENT, '1', 'a test\'s processes pass the flag on');
 });
 
-test("name parity's replica server ends when Chromium won't start", async () => {
+// Name parity reads with Scenecast's reader (@scenecast/script): the engine on its own doesn't have it.
+test("name parity's replica server ends when Chromium won't start", { skip: !has('script') && '@scenecast/script isn\'t installed' }, async () => {
   const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');

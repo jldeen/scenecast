@@ -69,6 +69,10 @@ the installers and, with the updater key, the update feed installed apps read.
 
 ## Gotchas
 
+- **The engine has a copy.** jldeen/stuntdouble (private) is StuntDouble on its own, synced from here with its
+  `scripts/sync-from-scenecast.mjs`. Engine fixes land here first. Keep engine packages free of hard `@scenecast/*`
+  imports: the selftest checks `has('script')` and friends before using them.
+
 - **CI on a branch:** pushes only run CI on `main` and tags. Run `gh workflow run ci.yml --ref <branch>`, then
   `gh run watch`. Job logs only download once the whole run has finished; the UI test's screens are artifacts.
 - **Package installs on a managed laptop:** the public npm and Python registries may be blocked, and on Jessica's Mac

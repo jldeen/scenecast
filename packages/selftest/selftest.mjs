@@ -24,6 +24,7 @@ import { flowParts } from '@stuntdouble/core/lib/buildkey.mjs';
 import { scriptAndEditor } from './script-focus.mjs';
 import { presenterWalk } from './presenter-walk.mjs';
 import { selftestGuard, edgeHere } from './guard.mjs';
+import { has } from '@stuntdouble/core/lib/at.mjs';
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = process.env.SCENECAST_BIN ? resolvePath(process.env.SCENECAST_BIN) : join(KIT, '..', 'target', 'debug', process.platform === 'win32' ? 'scenecast.exe' : 'scenecast');
@@ -622,8 +623,10 @@ export default flow => {
   }
   r = await run(['status'], at);
   check('status: nothing pending', /build +up to date/.test(r.out) && /all committed/.test(r.out), r.out);
-  // 9 · Script to focus points, and the editor in Chrome and Edge (script-focus.mjs).
-  await scriptAndEditor({ DEMO, BIN, check, times });
+  // 9 · Script to focus points, and the editor in Chrome and Edge (script-focus.mjs). Scenecast's own packages: the
+  // engine on its own (jldeen/stuntdouble) doesn't have them.
+  if (has('script') && has('editor')) await scriptAndEditor({ DEMO, BIN, check, times });
+  else console.log('SKIP script to focus points and the editor: @scenecast/script and @scenecast/editor aren\'t installed');
   // 10 · The presenter guide (presenter-walk.mjs): notes, pictures, and the walk as a Mac and as Edge on Windows.
   Object.assign(times, Object.fromEntries(Object.entries(await presenterWalk({ DEMO, BIN, check })).map(([k, v]) => [k === 'secs' ? 'presenter' : 'presenter' + k[0].toUpperCase() + k.slice(1), v])));
   console.log('TIMES ' + JSON.stringify(times));
