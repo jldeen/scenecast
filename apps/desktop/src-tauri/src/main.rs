@@ -1461,6 +1461,27 @@ async fn key_reference(
     .await
 }
 
+/// Who's presenting (presenter.json): the recorded presenter and who presents now.
+#[tauri::command]
+async fn presenter_get(state: State<'_, Shared>, id: String) -> Res<Value> {
+    let state = state.inner().clone();
+    blocking(move || Ok(scenecast_app::presenter::read(&state.library.dir(&id)?))).await
+}
+
+/// Sets who presents now (an empty name: the recorded presenter). The replica shows it on its next load.
+#[tauri::command]
+async fn presenter_set(state: State<'_, Shared>, id: String, name: String) -> Res<Value> {
+    let state = state.inner().clone();
+    blocking(move || {
+        Ok(scenecast_app::presenter::set_now(
+            &state.library.dir(&id)?,
+            &name,
+            None,
+        )?)
+    })
+    .await
+}
+
 /// Where the presenter guide goes: the screen this window is on (the laptop's), in the screen points browsers use.
 fn laptop_screen(app: &AppHandle) -> Option<scenecast_app::guide::Place> {
     let w = app.get_webview_window("main")?;
@@ -2222,6 +2243,8 @@ fn main() {
             edit_start,
             edit_stop,
             key_reference,
+            presenter_get,
+            presenter_set,
             present_start,
             present_stop,
             present_guide,

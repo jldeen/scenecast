@@ -1823,6 +1823,13 @@ function readyRows(d, p) {
     <div class="t"><b>${title}</b>${small ? `<small>${small}</small>` : ''}</div><span></span><span></span>${right}</div>`;
   const ready = '<span class="state ok">Ready</span>';
   const rows = [];
+  // Who's presenting: the name the replica shows in place of the recorded presenter's (presenter.json), next time it
+  // loads. Only when the recording named someone.
+  const rec = p.who?.recorded?.name, now = p.who?.now?.name || '';
+  if (rec) rows.push(`<div class="rd-row" data-test="ready-presenter" data-status="${now ? 'ok' : 'todo'}">${mk(now ? 'ok' : 'todo', now ? 'Set' : 'Not yet')}
+    <div class="t"><b><label for="presenter-now">Who\u2019s presenting?</label></b><small>The demo shows this name in place of ${esc(rec)}\u2019s.</small></div>
+    <input type="text" id="presenter-now" data-test="presenter-now" style="grid-column: span 2" placeholder="${esc(rec)}" value="${esc(now)}" autocomplete="off" spellcheck="false">
+    <span class="state ${now ? 'ok' : 'idle'}">${now ? 'Swapped' : 'As recorded'}</span></div>`);
   rows.push(f?.pass ? row('ok', 'Every screen matches the real product', `${f.total} of ${f.total}`, ready, 'ready-matches')
     : f && f.within === f.total ? row('hold', `Every screen matches; ${viewsWords(f.viewsDiffer || 0)}`, `${f.within} of ${f.total} match`, '<button class="alink" data-goto="review">See them on Review</button>', 'ready-views')
     : f ? row('hold', `${plural(f.total - f.within, 'screen')} ${f.total - f.within === 1 ? 'doesn\u2019t' : 'don\u2019t'} match yet`, `${f.within} of ${f.total} match${f.viewsDiffer ? ` \u00b7 ${viewsWords(f.viewsDiffer)}` : ''}`, '<button class="alink" data-goto="review">Fix on Review</button>', 'ready-matches')
@@ -1862,9 +1869,9 @@ PANELS.present = async (panel, d) => {
       <div class="next"><button class="btn primary big" data-gate="${d.status.recorded ? 'review' : 'record'}">${d.status.recorded ? 'Review it' : 'Record it'} ${I.arrow}</button></div></div></section>`;
     return;
   }
-  const [rd, guide, keys, disp] = await Promise.all([invoke('rundown', { id: d.id }).catch(() => null), invoke('guide_status', { id: d.id }).catch(() => null),
-    url ? null : invoke('key_reference', { id: d.id }).catch(() => null), invoke('displays').catch(() => null)]);
-  const p = J(d.id).pres = { rd, guide, keys, disp };
+  const [rd, guide, keys, disp, who] = await Promise.all([invoke('rundown', { id: d.id }).catch(() => null), invoke('guide_status', { id: d.id }).catch(() => null),
+    url ? null : invoke('key_reference', { id: d.id }).catch(() => null), invoke('displays').catch(() => null), invoke('presenter_get', { id: d.id }).catch(() => null)]);
+  const p = J(d.id).pres = { rd, guide, keys, disp, who };
   renderHead();
   const guideUrl = J(d.id).guideUrl, rehearsing = !!J(d.id).rehearsing;
   const gk = isMac() ? '⌥G' : 'Ctrl+Alt+G';
@@ -2365,6 +2372,15 @@ document.addEventListener('click', async e => {
 // The first run's browser and profile, and a demo's slot (Details).
 document.addEventListener('change', e => {
   const t = e.target;
+  // Who's presenting (Present): saved to presenter.json; the replica shows it next time it loads, no rebuild.
+  if (t.id === 'presenter-now' && S.view === 'demo') {
+    const id = S.id, name = t.value.trim().replace(/\s+/g, ' ');
+    return call('presenter_set', { id, name }).then(who => {
+      if (J(id).pres) J(id).pres.who = who;
+      toast(name ? `The demo shows ${name}${S.servers.present[id] ? ' once the stage reloads' : ''}` : 'Back to the recorded presenter');
+      renderPanel();
+    }).catch(() => {});
+  }
   if (t.name === 'fr-browser') { localStorage.setItem('scenecast.browser', t.value); localStorage.removeItem('scenecast.profile'); return loadBrowser(t.value); }
   if (t.name === 'profile' && t.closest('#fr-profiles')) { localStorage.setItem('scenecast.profile', t.value); return renderRegions(); }
   if (t.id === 'browser' && S.view === 'demo') {

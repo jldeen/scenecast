@@ -153,6 +153,9 @@
           { title: 'Focus points', rows: [{ keys: `${m}F`, what: 'Zoom to the next focus point' }, { keys: `${m}⇧F`, what: 'Back one' }, { keys: `${m}P`, what: 'Type the scripted prompt' }, { keys: `${m}G`, what: 'Open the presenter guide' }] },
         ] };
     },
+    // Who's presenting: recorded as Jessica Deen; ?presenter= in the preview's address sets who presents now.
+    presenter_get: () => ({ recorded: { name: 'Jessica Deen' }, now: q.get('presenter') ? { name: q.get('presenter') } : null }),
+    presenter_set: ({ name }) => ({ recorded: { name: 'Jessica Deen' }, now: name ? { name } : null }),
     guide_status: () => after('built') ? { title: demo.title, beats: 4, pictures: 4, missingPictures: 0, script: 'script.md' } : null,
     fidelity_last: () => null, script_get: () => ({ text: '', name: 'script.md' }), last_scrub: () => null,
     default_export_dir: () => (OS === 'macos' ? '/Users/jessica/Desktop' : 'C:\\Users\\jessica\\Desktop'),
