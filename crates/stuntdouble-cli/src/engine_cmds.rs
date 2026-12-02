@@ -636,13 +636,23 @@ pub fn install_skill(args: &InstallSkillArgs) -> Result<()> {
             PathBuf::from(home)
                 .join(".copilot")
                 .join("skills")
-                .join("scenecast-replicate-demo")
+                .join(skill_name())
         }
     };
     write_skill(&dest)?;
-    println!("installed the scenecast skill to {}", dest.display());
-    println!("ask Copilot to \"replicate a demo with scenecast\" (it runs the scenecast CLI)");
+    println!("installed the {} skill to {}", skill_name(), dest.display());
+    println!("ask Copilot to \"replicate a demo\"");
     Ok(())
+}
+
+/// The skill's folder is its `name:` (scenecast-replicate-demo here, replicate-demo in jldeen/stuntdouble).
+fn skill_name() -> &'static str {
+    SKILL_FILES[0]
+        .1
+        .lines()
+        .find_map(|l| l.strip_prefix("name:"))
+        .map(str::trim)
+        .unwrap_or("replicate-demo")
 }
 
 fn write_skill(dest: &Path) -> Result<()> {
@@ -666,7 +676,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_skill(tmp.path()).unwrap();
         let skill = std::fs::read_to_string(tmp.path().join("SKILL.md")).unwrap();
-        assert!(skill.starts_with("---\nname: scenecast-replicate-demo"));
+        assert!(skill.starts_with(&format!("---\nname: {}\n", skill_name())));
         assert!(tmp.path().join("references/presenter.md").is_file());
         for (name, _) in SKILL_FILES.iter().skip(1) {
             let link = format!("({name})");

@@ -5,6 +5,11 @@ to. It records a live web demo once and replays it offline, the same way every t
 Copilot modes, script to focus points and the editor) is built on top of it, and the demos that ran on replica-kit
 (Ignite's Demo 1 in jldeen/inv641, the Lightning talks' replicas) run on it too. One engine, so a fix lands once.
 
+**On its own:** [jldeen/stuntdouble](https://github.com/jldeen/stuntdouble) (private) is this engine without Scenecast's
+own packages, with the "replicate a demo" skill for GitHub Copilot and a release with the binary for each computer.
+It's a copy: fix the engine here, then bring it over with its `scripts/sync-from-scenecast.mjs`. The selftest skips
+Scenecast's parts (script, editor, AI) when their packages aren't there.
+
 **Not on npm yet.** The `@stuntdouble` scope waits on the name and a legal check. Until then, a demo outside this
 repository gets the packages as tarballs (below).
 
