@@ -6,6 +6,7 @@
 // Incremental: it skips the build when nothing it reads has changed (data/build.json), builds into data/.next, then
 // writes only the files that changed and deletes the ones no longer made. data/build.json lists what changed (the
 // quick check uses it) and which text edits are built in (the server applies the rest as it serves).
+import { updateRecordedPresenter } from '@stuntdouble/core/lib/presenter.mjs';
 import { readFileSync, readSync, writeFileSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
@@ -905,6 +906,8 @@ const story = HOOK ? HOOK.unused() : [];
 if (HOOK) { for (const u of story) leaks.push('build hook: matched nothing: ' + u); report.hook = HOOK.report(); }
 for (const u of PACK_RULES.unused()) leaks.push('app pack rule matched nothing: ' + u);
 report.packs = { used: flow.packs || [], rules: PACK_RULES.report() };
+// Who presented it (presenter.json): their name, email and photo, so the replica can show whoever presents now.
+if (!args.some(a => a.startsWith('--only'))) { const who = updateRecordedPresenter(demo); if (who) report.presenter = { name: who.name, email: who.email || null, photos: who.photos.length, found: who.found }; }
 const ms = Date.now() - T0;
 console.log(JSON.stringify({ ...report, edits: EDITS.map(e => `${e.n}× ${e.what.slice(0, 50)}`), assets: used.size, missing: [...missing].slice(0, 40), missingCount: missing.size, leaks, ms }, null, 1));
 // The build's reason, in one line the app shows: a take whose answers aren't the ones the demo's story was written for.

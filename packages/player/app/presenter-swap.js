@@ -19,33 +19,47 @@ export function initialsAvatar(name) {
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='hsl(${h},45%,42%)'/><text x='32' y='41' font-family='Segoe UI,Helvetica,Arial,sans-serif' font-size='26' font-weight='600' fill='white' text-anchor='middle'>${initialsOf(name)}</text></svg>`;
   return 'data:image/svg+xml,' + encodeURIComponent(svg);
 }
-// [pattern, replacement] pairs, longest form first so "Jessica Deen" goes before "Jessica".
-export function presenterRules(recorded, now) {
+// The forms of the recorded presenter and what each becomes, longest first ("Jessica Deen" before "Jessica"), matched
+// in one pass so a new name that holds the old one ("Deen" → "Deen-Smith") is never swapped twice.
+export function presenterForms(recorded, now) {
   if (!recorded || !recorded.name || !now || !now.name || parts(now.name).full === parts(recorded.name).full) return [];
-  const a = parts(recorded.name), b = parts(now.name), rules = [];
-  const word = (from, to) => from && rules.push([new RegExp(`(?<![\\p{L}\\p{N}_])${ws(from)}(?![\\p{L}\\p{N}_])`, 'gu'), to]);
-  if (recorded.email) { const dom = recorded.email.split('@')[1]; rules.push([new RegExp(escRe(recorded.email), 'gi'), now.email || emailFor(now.name, dom)]); }
-  for (const extra of recorded.aliases || []) word(extra, b.full);
-  word(a.full, b.full);
-  if (a.last) word(`${a.last}, ${a.first}`, b.last ? `${b.last}, ${b.first}` : b.first);
-  word(a.first, b.first);
-  if (a.last) word(a.last, b.last || b.first);
-  const ai = initialsOf(recorded.name), bi = initialsOf(now.name);
-  if (ai.length > 1) rules.push([new RegExp(`(>\\s*|=["'])${escRe(ai)}(\\s*<|["'])`, 'g'), `$1${bi}$2`]);
-  return rules;
+  const a = parts(recorded.name), b = parts(now.name), forms = [];
+  const add = (from, to, kind = 'word') => { if (from && !forms.some(f => f.from === from)) forms.push({ from, to, kind }); };
+  for (const e of [recorded.email, ...(recorded.emails || [])].filter(Boolean)) add(e, now.email || emailFor(now.name, e.split('@')[1]), 'email');
+  for (const extra of recorded.aliases || []) add(extra, b.full);
+  add(a.full, b.full);
+  if (a.last) add(`${a.last}, ${a.first}`, b.last ? `${b.last}, ${b.first}` : b.first);
+  add(a.first, b.first);
+  if (a.last) add(a.last, b.last || b.first);
+  const ai = initialsOf(recorded.name);
+  if (ai.length > 1) add(ai, initialsOf(now.name), 'initials');
+  return forms.sort((x, y) => y.from.length - x.from.length);
 }
 // One function for every capture the replica loads: text in, text out.
 export function presenterSwap(cfg) {
   const recorded = cfg && cfg.recorded, now = cfg && cfg.now;
-  const rules = presenterRules(recorded, now);
+  const forms = presenterForms(recorded, now);
   const photos = (recorded && recorded.photos || []).filter(Boolean);
-  if (!rules.length && !(photos.length && now && (now.photo || now.name))) return null;
+  if (!forms.length && !(photos.length && now && (now.photo || now.name))) return null;
+  // A word form stands alone (no letter or digit against it); initials only as a whole text or attribute value, as
+  // an avatar shows them; an email anywhere, any case.
+  const src = forms.map(f => f.kind === 'email' ? `(${escRe(f.from)})` : f.kind === 'initials' ? `(?<=>\\s*|=["'])(${escRe(f.from)})(?=\\s*<|["'])` : `(?<![\\p{L}\\p{N}_@.])(${ws(f.from)})(?![\\p{L}\\p{N}_]|@)`);
+  const re = forms.length ? new RegExp(src.join('|'), 'giu') : null;
+  const exact = forms.map(f => f.kind === 'email' ? null : new RegExp(`^${ws(f.from)}$`, 'u'));
   const photo = now.photo || initialsAvatar(now.name);
-  const photoRes = photos.map(p => new RegExp(`[^"'()\\s]*${escRe(p.split('/').pop())}`, 'g'));
+  const photoRes = photos.map(p => new RegExp(`[^"'()\\s,]*${escRe(p.split('/').pop())}`, 'g'));
   return (text, { json = false } = {}) => {
     let t = text;
-    for (const [re, to] of rules) t = t.replace(re, (...m) => (json ? JSON.stringify(to.replace(/\$(\d)/g, (_, i) => m[+i] || '')).slice(1, -1) : to.replace(/\$(\d)/g, (_, i) => m[+i] || '')));
-    for (const re of photoRes) t = t.replace(re, photo);
+    if (re) t = t.replace(re, (...m) => {
+      for (let i = 0; i < forms.length; i++) if (m[i + 1] !== undefined) {
+        // Names keep their case: a match that isn't the exact form (other case) is something else ("pat" in "pattern"
+        // can't match a word form anyway, but "DEEN" as a heading might): only emails ignore case.
+        if (exact[i] && !exact[i].test(m[i + 1])) return m[0];
+        return json ? JSON.stringify(forms[i].to).slice(1, -1) : forms[i].to;
+      }
+      return m[0];
+    });
+    for (const r of photoRes) t = t.replace(r, photo);
     return t;
   };
 }
