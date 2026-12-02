@@ -115,12 +115,16 @@ function presenterFor(req, path, f) {
   if (!/\.(html|json)$/.test(f) || !(path.startsWith('/snaps/') || path.startsWith('/streams/') || path.startsWith('/bundle/'))) return null;
   const c = /(?:^|;\s*)d1-presenter=([^;]*)/.exec(req.headers.cookie || '');
   if (!c) return null;
-  if (!swaps.has(c[1])) {
+  const pjf = join(demo.dir, 'presenter.json'), key = c[1] + '|' + (existsSync(pjf) ? statSync(pjf).mtimeMs : 0);
+  if (!swaps.has(key)) {
     let swap = null;
-    try { const rec = JSON.parse(readFileSync(join(demo.dir, 'presenter.json'), 'utf8')).recorded; swap = presenterSwap({ recorded: rec, now: JSON.parse(decodeURIComponent(c[1])) }); } catch (e) {}
-    swaps.set(c[1], swap);
+    try {
+      const pj = JSON.parse(readFileSync(join(demo.dir, 'presenter.json'), 'utf8')), w = JSON.parse(decodeURIComponent(c[1]));
+      swap = presenterSwap({ recorded: pj.recorded, now: { name: w.name, photo: w.photo || (w.saved && pj.now && pj.now.photo) || null } });
+    } catch (e) {}
+    swaps.set(key, swap);
   }
-  return swaps.get(c[1]);
+  return swaps.get(key);
 }
 
 // ---- the editor's files ------------------------------------------------------------------------------------------

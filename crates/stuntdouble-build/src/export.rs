@@ -108,6 +108,7 @@ fn offline_files(
         .to_ascii_lowercase();
     let value = if ["html", "css", "json", "js", "svg"].contains(&ext.as_str())
         || relative == "__replica/fonts"
+        || relative == "__replica/presenter"
     {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| ExportError::Invalid(format!("invalid UTF-8: {}", path.display())))?;
@@ -303,6 +304,10 @@ pub fn export_live(
         (
             "app/variants.js",
             include_bytes!("../../../packages/player/app/variants.js").as_slice(),
+        ),
+        (
+            "app/presenter-swap.js",
+            include_bytes!("../../../packages/player/app/presenter-swap.js").as_slice(),
         ),
         (
             "app/presenter-key.js",
@@ -552,6 +557,9 @@ pub fn export_live(
         &output.join("__replica/fonts"),
         &serde_json::to_vec(&fonts)?,
     )?;
+    // Who's presenting (the demo's presenter.json), for the shell's swap: the export plays as the demo was set.
+    let presenter = fs::read(bundle.join("presenter.json")).unwrap_or_else(|_| b"null".to_vec());
+    write(&output.join("__replica/presenter"), &presenter)?;
     let mut files = serde_json::Map::new();
     for name in [
         "manifest.json",
@@ -613,7 +621,16 @@ mod tests {
             reference: Some("captures/reference.png".into()),
             sha256: Some("old".into()),
         });
+        fs::write(
+            bundle.join("presenter.json"),
+            r#"{"recorded":{"name":"Jessica"}}"#,
+        )
+        .unwrap();
         export_live(&bundle, &output, &manifest).unwrap();
+        assert_eq!(
+            fs::read_to_string(output.join("__replica/presenter")).unwrap(),
+            r#"{"recorded":{"name":"Jessica"}}"#
+        );
         let exported = read_manifest(&output).unwrap();
         assert!(validate_referenced_files(&output, &exported).is_valid());
         let live = exported.graph.scenes[0].live.as_ref().unwrap();
