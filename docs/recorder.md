@@ -56,6 +56,10 @@ scenecast record status
 scenecast record stop
 ```
 
+Something on screen nobody may see? `scenecast record redact "Contoso 4471"` while you record marks that text (add
+`--block` for a solid bar). Elements and regions are marked in the editor (⌥⇧E, Ctrl+Alt+Shift+E on Windows). The
+build takes each one out for good and proves it: [cli.md](cli.md#redaction).
+
 `record status` and `record stop` report `timing`: the **recorder's own time** (side states swept, screens
 captured, making sure each action was done) apart from the **product's** (from each action to its last change: an
 answer streaming in). Every side path also says how much of its time was fixed waiting.

@@ -8,6 +8,8 @@ or add their own focus points. The replica's server loads it whenever a demo is 
 - Dots: click to drop a focus point (snapped by `player/app/focus-target.js`, the same code the script matcher
   uses), drag to move, Delete, `[` `]` to reorder, M for box or arrow, ▶ to preview.
 - Wording and dates: drag across text, type, Enter: a `{ replace }` edit for every screen and answer frame.
+- Redact: drag across text, then Redact; Element, then click; Region, then drag a box. Saved to `redact.json`
+  (through `/__replica/editor/redact`); the build takes it out for good and checks it (docs/cli.md#redaction).
 - Beat starts: Start here.
 - Undo: ⌘Z / Ctrl+Z.
 
