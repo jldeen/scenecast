@@ -228,6 +228,16 @@ export function tenantsInKeys(keys) {
   for (const k of keys) for (const m of String(k).matchAll(HOME_ACCOUNT)) out.add(m[2].toLowerCase());
   return [...out];
 }
+// Microsoft Foundry keeps no sign-in keys in the page (its library holds them in memory), but its own address names
+// the tenant it's showing (`tid=`), and it shows a project only to an account of that tenant. Only Foundry's, only
+// when the keys say nothing, and only a tenant id: anything else still can't be told and is refused.
+const TENANT_IN_ADDRESS = /^ai\.azure\.com$/i;
+export function tenantFromAddress(url) {
+  let u; try { u = new URL(url); } catch (e) { return null; }
+  if (u.protocol !== 'https:' || !TENANT_IN_ADDRESS.test(u.host)) return null;
+  const tid = u.searchParams.get('tid');
+  return isTenantId(tid) ? tid.toLowerCase() : null;
+}
 // The verdict on what the pages are signed in to. want: the demo tenant's id. Any other tenant, or none to be seen
 // where a tenant is wanted, is a refusal: a wrong account picked silently must never be recorded.
 export function tenantVerdict(seen, want) {
@@ -767,7 +777,10 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   }
 
   // Which tenants each page is signed in to (tenantsInKeys over its storage's key names, every frame).
-  const tenantsOf = async pages => Object.fromEntries(await Promise.all(Object.entries(pages).map(async ([id, p]) => [id, tenantsInKeys(await storageKeys(p))])));
+  const tenantsOf = async pages => Object.fromEntries(await Promise.all(Object.entries(pages).map(async ([id, p]) => {
+    const t = tenantsInKeys(await storageKeys(p)), a = t.length ? null : tenantFromAddress(p.url());
+    return [id, a ? [a] : t];
+  })));
 
   const info = async () => {
     const wins = [];
