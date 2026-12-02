@@ -17,6 +17,7 @@ import { join, normalize, extname, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openApp } from './launch.mjs';
 import { diffFlow, flowFromBundle, applyFlowOverrides, withEngineModule } from './app/bundle-flow.js';
+import { presenterSwap } from './app/presenter-swap.js';
 import { readFocusJson, readEditorOverrides, checkFocusJson, checkEditorOverrides, writeJsonAtomic, FOCUS_JSON, EDITOR_JSON } from '@stuntdouble/core/lib/overrides.mjs';
 import { textRe } from '@stuntdouble/core/lib/edits.mjs';
 import { loadDemo, arg } from '@stuntdouble/core/lib/demo.mjs';
@@ -105,6 +106,21 @@ function edited(path, f) {
   // stream:<name> for a frame of an answer.
   const m = /^\/snaps\/([^/.]+)(?:\.[^/.]+)?\.html$/.exec(path), sm = /^\/streams\/([^/]+)\/[^/]+\.html$/.exec(path);
   return applyEdits(readFileSync(f, 'utf8'), live.pending, m ? decodeURIComponent(m[1]) : sm ? `stream:${decodeURIComponent(sm[1])}` : null);
+}
+
+// The swap for this request's presenter (the d1-presenter cookie: who presents now), on captured pages, stream frames
+// and hover data. One per presenter, kept.
+const swaps = new Map();
+function presenterFor(req, path, f) {
+  if (!/\.(html|json)$/.test(f) || !(path.startsWith('/snaps/') || path.startsWith('/streams/') || path.startsWith('/bundle/'))) return null;
+  const c = /(?:^|;\s*)d1-presenter=([^;]*)/.exec(req.headers.cookie || '');
+  if (!c) return null;
+  if (!swaps.has(c[1])) {
+    let swap = null;
+    try { const rec = JSON.parse(readFileSync(join(demo.dir, 'presenter.json'), 'utf8')).recorded; swap = presenterSwap({ recorded: rec, now: JSON.parse(decodeURIComponent(c[1])) }); } catch (e) {}
+    swaps.set(c[1], swap);
+  }
+  return swaps.get(c[1]);
 }
 
 // ---- the editor's files ------------------------------------------------------------------------------------------
@@ -198,6 +214,12 @@ function resolve(path) {
 
 createServer(async (req, res) => {
   const path = new URL(req.url, 'http://x').pathname;
+  // Who's presenting (presenter.json: the recorded presenter and who presents now), for the shell's swap.
+  if (path === '/__replica/presenter') {
+    const f = join(demo.dir, 'presenter.json');
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-cache' });
+    return res.end(existsSync(f) ? readFileSync(f, 'utf8') : 'null');
+  }
   // Every font file the replica has, so the shell can load them before the first screen.
   if (path === '/__replica/fonts') {
     const dir = join(demo.data, 'assets');
@@ -277,7 +299,11 @@ createServer(async (req, res) => {
   }
   const immutable = path.startsWith('/assets/');
   res.writeHead(200, { 'content-type': TYPES[extname(f)] || 'application/octet-stream', 'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache', 'access-control-allow-origin': '*' });
-  const body = edited(path, f);
+  let body = edited(path, f);
+  // Who's presenting: the shell's d1-presenter cookie (presenter-swap.js), on every capture the page loads, its
+  // frames' documents too (they load by address, not through the shell).
+  const swap = presenterFor(req, path, f);
+  if (swap) body = swap(body ?? readFileSync(f, 'utf8'), { json: extname(f) === '.json' });
   if (body !== null) return res.end(body);
   createReadStream(f).pipe(res);
 }).on('error', e => { console.error(`replica: ${e.code === 'EADDRINUSE' ? `port ${PORT} is in use` : e.message}`); process.exit(1); }).listen(PORT, '127.0.0.1', () => {

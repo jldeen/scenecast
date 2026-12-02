@@ -6,6 +6,7 @@ import { morphDocument, morphNode, morphChildren, pathOf, atPath, wasInserted } 
 import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
+import { presenterSwap, presenterNow } from './presenter-swap.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -18,7 +19,15 @@ const stage = document.getElementById('stage');
 const fav = document.getElementById('d1-fav');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const texts = new Map();
-const getText = url => { if (!texts.has(url)) texts.set(url, offline ? Promise.resolve().then(() => url.includes('/snaps/') && url.endsWith('.html') ? offline.document(url) : offline.text(url)) : fetch(url).then(r => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.text(); })); return texts.get(url); };
+// Who's presenting (presenter-swap.js): the recorded presenter's name, initials, email and photo in every capture
+// become whoever presents now, as each is loaded.
+const presenterCfg = await (offline ? Promise.resolve().then(() => JSON.parse(offline.text(local('/__replica/presenter')))) : fetch(local('/__replica/presenter'), { cache: 'no-store' }).then(r => r.ok ? r.json() : null)).catch(() => null);
+const swap = presenterCfg && presenterSwap({ recorded: presenterCfg.recorded, now: presenterNow(presenterCfg, location.search) });
+// Served, the server swaps (frames load by address, so it has to); offline, the shell does.
+const presenter = swap && presenterNow(presenterCfg, location.search);
+document.cookie = `d1-presenter=${swap ? encodeURIComponent(JSON.stringify(presenter)) : ''}; path=/; SameSite=Strict${swap ? '' : '; max-age=0'}`;
+const swapped = (url, p) => swap && offline ? p.then(t => swap(t, { json: /\.json(\?|$)/.test(url) })) : p;
+const getText = url => { if (!texts.has(url)) texts.set(url, swapped(url, offline ? Promise.resolve().then(() => url.includes('/snaps/') && url.endsWith('.html') ? offline.document(url) : offline.text(url)) : fetch(url).then(r => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.text(); }))); return texts.get(url); };
 const getJson = url => getText(url).then(t => JSON.parse(t));
 const parse = html => (Document.parseHTMLUnsafe ? Document.parseHTMLUnsafe(html) : new DOMParser().parseFromString(html, 'text/html'));
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\u00a0/g, '&nbsp;');
