@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { presenterSwap, initialsOf, initialsAvatar } from './app/presenter-swap.js';
+import { presenterSwap, presenterForms, ambiguousForms, initialsOf, initialsAvatar } from './app/presenter-swap.js';
 
 const recorded = { name: 'Jessica Deen', email: 'jessica.deen@contoso.com', photos: ['ab12.jpg'] };
 const swap = now => presenterSwap({ recorded, now });
@@ -31,4 +31,26 @@ test('no one new, or the same person: nothing to swap', () => {
   assert.equal(swap(null), null);
   assert.equal(presenterSwap({ recorded: { name: 'Jessica Deen' }, now: { name: ' Jessica  Deen ' } }), null);
   assert.equal(initialsOf('cher'), 'C');
+});
+
+// A story boss who shares the presenter's first name: "Jessica Park" is kept, "Jessica Deen" swapped, and the bare
+// "Jessica" left alone (it could be either): the checks list it as ambiguous.
+const story = { recorded, now: { name: 'Anne Krupke' }, keep: ['Jessica Park', 'Park, Jessica'] };
+test('kept names are never swapped; a first name they share is left alone', () => {
+  const out = presenterSwap(story)('<p>Jessica Deen asked Jessica Park. Park, Jessica said yes. Deen, Jessica thanked Jessica.</p>');
+  assert.equal(out, '<p>Anne Krupke asked Jessica Park. Park, Jessica said yes. Krupke, Anne thanked Jessica.</p>');
+  assert.deepEqual(ambiguousForms(recorded, story.keep).map(f => f.from), ['Jessica']);
+  assert.ok(!presenterForms(recorded, story.now, story.keep).some(f => f.from === 'Jessica'));
+});
+test('a kept name with the same last name, or the same initials', () => {
+  const s = presenterSwap({ recorded, now: { name: 'Anne Krupke' }, keep: ['Jordan Deen'] });
+  assert.equal(s('<p>Jordan Deen met Jessica Deen. Deen left.</p><span>JD</span>'), '<p>Jordan Deen met Anne Krupke. Deen left.</p><span>JD</span>');
+  assert.deepEqual(ambiguousForms(recorded, ['Jordan Deen']).map(f => f.from), ['Deen', 'JD']);
+});
+test('streamed answer frames: names, initials, email and avatar inside JSON', () => {
+  const frame = JSON.stringify({ t: 120, html: '<p>Jessica Deen (jessica.deen@contoso.com) told Jessica Park.</p><span title="JD">JD</span><img src="/assets/ab12.jpg" alt="Jessica Deen">' });
+  const out = presenterSwap(story)(frame, { json: true });
+  const html = JSON.parse(out).html;
+  assert.ok(html.startsWith('<p>Anne Krupke (anne.krupke@contoso.com) told Jessica Park.</p><span title="AK">AK</span>'), html);
+  assert.ok(html.includes(`src="${initialsAvatar('Anne Krupke')}"`) && html.includes('alt="Anne Krupke"'), html);
 });

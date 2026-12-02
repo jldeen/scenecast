@@ -120,7 +120,7 @@ function presenterFor(req, path, f) {
     let swap = null;
     try {
       const pj = JSON.parse(readFileSync(join(demo.dir, 'presenter.json'), 'utf8')), w = JSON.parse(decodeURIComponent(c[1]));
-      swap = presenterSwap({ recorded: pj.recorded, now: { name: w.name, photo: w.photo || (w.saved && pj.now && pj.now.photo) || null } });
+      swap = presenterSwap({ recorded: pj.recorded, keep: pj.keep, now: { name: w.name, photo: w.photo || (w.saved && pj.now && pj.now.photo) || null } });
     } catch (e) {}
     swaps.set(key, swap);
   }
