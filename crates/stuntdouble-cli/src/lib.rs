@@ -70,6 +70,9 @@ enum Command {
     Serve(Passthrough),
     /// Serve the replica and open it in a browser app window.
     Present(Passthrough),
+    /// Who's presenting: alone, the recorded presenter and who presents now; with a name, the replica shows that name
+    /// (and --photo) in place of the recorded presenter's on its next load, no rebuild; --clear goes back.
+    Presenter(engine_cmds::PresenterArgs),
     /// A wording or date tweak, live on reload: scenecast text "<old>" "<new>".
     Text(Passthrough),
     /// The full fidelity checklist (two runs, cold start ×3, clicks, hovers, drags, zoom, focus, …); flags every
@@ -378,6 +381,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Sync(a) => return engine_cmds::sync_cmd(&a),
         Command::Serve(a) => return engine_cmds::handover("serve", &a, true),
         Command::Present(a) => return engine_cmds::present(&a),
+        Command::Presenter(a) => return engine_cmds::presenter(&a).map(|()| 0),
         Command::Text(a) => return engine_cmds::handover("text", &a, true),
         Command::Check(a) => return engine_cmds::check(&a, false),
         Command::Fidelity(a) => return engine_cmds::fidelity(&a),

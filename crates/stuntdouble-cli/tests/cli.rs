@@ -1301,3 +1301,54 @@ fn make_executable(path: &Path) {
 
 #[cfg(not(unix))]
 fn make_executable(_path: &Path) {}
+
+#[test]
+fn presenter_sets_who_presents_now_and_clears_it() {
+    let temp = tempdir().unwrap();
+    let demo = temp.path().join("my demo");
+    fs::create_dir_all(&demo).unwrap();
+    fs::write(demo.join("demo.json"), "{}").unwrap();
+    fs::write(
+        demo.join("presenter.json"),
+        r#"{"recorded":{"name":"Jessica Deen","photos":["me.jpg"]}}"#,
+    )
+    .unwrap();
+    let stunt = |args: &[&str]| {
+        let mut c = Command::cargo_bin("stuntdouble").unwrap();
+        c.current_dir(&demo).args(args);
+        c
+    };
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(demo.join("presenter.json")).unwrap()).unwrap()
+    };
+    stunt(&["presenter"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Recorded: Jessica Deen"))
+        .stdout(predicate::str::contains("(the recorded presenter)"));
+    fs::write(demo.join("anne.png"), [1u8, 2, 3]).unwrap();
+    stunt(&[
+        "presenter",
+        "Anne Krupke",
+        "--photo",
+        "anne.png",
+        "--keep",
+        "Jessica Park",
+    ])
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("Now:      Anne Krupke"));
+    let v = read();
+    assert_eq!(v["now"]["name"], "Anne Krupke");
+    assert_eq!(v["now"]["photo"], "data:image/png;base64,AQID");
+    assert_eq!(v["keep"][0], "Jessica Park");
+    assert_eq!(v["recorded"]["photos"][0], "me.jpg");
+    // From anywhere, with --demo; then back to the recorded presenter.
+    Command::cargo_bin("scenecast")
+        .unwrap()
+        .args(["presenter", "--clear", "--demo", demo.to_str().unwrap()])
+        .assert()
+        .success();
+    assert!(read()["now"].is_null());
+    stunt(&["presenter", "--clear", "Anne"]).assert().failure();
+}
