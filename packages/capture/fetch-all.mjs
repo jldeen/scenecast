@@ -3,7 +3,8 @@
 // Fetch.enable isn't enough: it only catches targets made after it, and none once it's been turned off and on (Nov 23:
 // a guard turned on for a second walk saw nothing, and a page's POST went out).
 // Its own DevTools connection, beside Playwright's: this one only intercepts.
-//   const tf = await fetchEveryTarget(port, { onPaused: async (e, { page, target }) => null | { fail: true } | { url },
+//   const tf = await fetchEveryTarget(port, { onPaused: async (e, { page, target }) => null | { fail: true } | { url }
+//     | { respond: { status, headers: [{ name, value }], body: base64 } } (answered here: it never leaves),
 //     onResponse: async (e, { page, target, body }) => null | { body: text } })
 //   page: the address of the tab the request came from (its page target); tab: that page target's id (opener: the
 //   tab that opened it); target: the target that sent it
@@ -68,6 +69,7 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
     }
     const r = await onPaused(e, from).catch(() => null);
     if (r && r.fail) return send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }, sessionId).catch(() => {});
+    if (r && r.respond) return send('Fetch.fulfillRequest', { requestId: e.requestId, responseCode: r.respond.status, responseHeaders: r.respond.headers, body: r.respond.body }, sessionId).catch(() => send('Fetch.continueRequest', { requestId: e.requestId }, sessionId)).catch(() => {});
     return send('Fetch.continueRequest', { requestId: e.requestId, ...(r && r.url && r.url !== e.request.url ? { url: r.url } : {}) }, sessionId).catch(() => {});
   }
   ws.onmessage = ev => {

@@ -9,11 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { has } from '@stuntdouble/core/lib/at.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-// CI runs the capture run as a job of its own, beside the rest: SELFTEST_PART=capture-run runs only it, rest the others.
-// The CLI's build is for both.
+// CI runs the capture run as a job of its own, beside the rest: SELFTEST_PART=capture-run runs only it (and quick record,
+// the other long capture-browser take), rest the others. The CLI's build is for both.
 const part = process.env.SELFTEST_PART || null;
 const step = (name, cmd, args) => {
-  if (part && name !== 'cargo build' && (part === 'capture-run') !== (name === 'capture run')) return;
+  if (part && name !== 'cargo build' && (part === 'capture-run') !== (name === 'capture run' || name === 'quick record')) return;
   console.log(`\n== ${name}`);
   const r = spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit' });
   if (r.status !== 0) { console.log(`${name} failed`); process.exit(r.status || 1); }
@@ -34,9 +34,9 @@ step('selftest', process.execPath, ['packages/selftest/selftest.mjs']);
 step('fidelity loop', process.execPath, ['packages/selftest/fidelity-loop.mjs']);
 step('real Chrome checker', process.execPath, ['packages/selftest/real-chrome-checker.mjs']);
 step('capture browser', process.execPath, ['packages/selftest/capture-browser.mjs']);
-step('quick record', process.execPath, ['packages/selftest/quick-record.mjs']);
 // The capture run and the AI modes run on Scenecast's Copilot modes (@scenecast/ai): the engine on its own skips them.
 if (has('ai') && has('script')) {
   step('capture run', process.execPath, ['packages/selftest/capture-run.mjs']);
   step('ai modes', process.execPath, ['packages/selftest/ai-modes.mjs']);
 } else console.log('\n== capture run, ai modes: SKIP (@scenecast/ai isn\'t installed)');
+step('quick record', process.execPath, ['packages/selftest/quick-record.mjs']);

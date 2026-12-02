@@ -46,7 +46,8 @@ const side = createServer((q, s) => {
   s.setHeader('content-type', 'text/html');
   // Quick record's background window: on load it reads, writes (fetch, a beacon), sends on a socket and opens a
   // window that writes.
-  if (q.url === '/bg') return s.end(`<title>bg</title><script>fetch('/bgread').then(() => fetch('/bgpost', { method: 'POST', body: 'x' })).then(() => { document.title = 'sent'; }, () => { document.title = 'held'; });
+  if (q.url === '/pic.svg') { s.setHeader('content-type', 'image/svg+xml'); s.setHeader('cache-control', 'no-store'); return s.end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'); }
+  if (q.url === '/bg') return s.end(`<title>bg</title><img src="/pic.svg"><script>fetch('/bgread').then(() => fetch('/bgpost', { method: 'POST', body: 'x' })).then(() => { document.title = 'sent'; }, () => { document.title = 'held'; });
 try { navigator.sendBeacon('/beacon', 'x'); } catch (e) {}
 try { new WebSocket('ws://127.0.0.1:47813/ws').send('x'); } catch (e) {}
 window.open('/pop');</script>`);
@@ -150,11 +151,15 @@ try {
   // Quick record's background window: off the screen and drawing like the rest, reads go, every write is held (its
   // own, a beacon, a window it opened), a socket's send does nothing; a window beside it still writes.
   const bg = await cb.background();
+  // An image a window beside it loaded (never cached by the browser): the background window has it from memory.
+  await sp.evaluate(() => new Promise(r => { const i = new Image(); i.onload = i.onerror = r; i.src = '/pic.svg'; document.body.appendChild(i); }));
+  await new Promise(r => setTimeout(r, 500));
   await bg.goto(SIDE + 'bg'); await bg.waitForFunction(() => document.title !== 'bg', null, { timeout: 10000 }).catch(() => {});
   await new Promise(r => setTimeout(r, 1500));
   const bl = cb.backgroundLog();
   check('a background window reads', seen.includes('GET /bgread'), seen.join(','));
   check('and writes nothing (its POST, a beacon, a window it opened)', await bg.title() === 'held' && !seen.some(x => /^POST \/(bgpost|beacon|poppost)/.test(x)) && bl.held.some(h => h.path === '/bgpost') && bl.held.some(h => h.path === '/beacon'), `${await bg.title()} ${seen.join(',')} ${JSON.stringify(bl.held)}`);
+  check('an asset already fetched comes from memory, not again from the site', seen.filter(x => x === 'GET /pic.svg').length === 1 && bl.served >= 1 && await bg.evaluate(() => document.images[0].naturalWidth) === 4, `${seen.join(',')} ${JSON.stringify(bl)}`);
   check('a socket\'s send in it does nothing', await bg.evaluate(() => window.__sdSendsDropped) === 1);
   const bgp = await cb.probe(bg), bgw = await cb.info();
   check('a background window draws, off the screen', bgp.raf >= 30 && bgw.wins.every(w => w.state === 'minimized' || w.left <= -10000), JSON.stringify([bgp.raf, bgw.wins]));

@@ -245,12 +245,12 @@ export default flow => {
   await chat.click('[aria-label="Message"]'); await chat.keyboard.type('What will it cost us?', { delay: 15 });
   await settled();
   await chat.click('[aria-label="Send"]'); await settled();
-  times.presenter = Math.round((Date.now() - tRec) / 1000);
+  times.steps = Math.round((Date.now() - tRec) / 1000);
   s = await cmd('record', 'stop');
   times.recording = Math.round((Date.now() - tRec) / 1000);
   if (QUICK) {
     const q = s.quick || {};
-    console.log(`TIME quick: the steps took ${times.presenter} s, record stop ${times.recording - times.presenter} s more; background sweep ${(s.timing || {}).quickSecs} s; ${q.done} of ${q.total} screens swept in the background (${q.byAddress} by address, ${q.bySteps} by steps)\n  fallbacks: ${JSON.stringify(q.fallbacks)}`);
+    console.log(`TIME quick: the steps took ${times.steps} s, record stop ${times.recording - times.steps} s more; background sweep ${(s.timing || {}).quickSecs} s; ${q.done} of ${q.total} screens swept in the background (${q.byAddress} by address, ${q.bySteps} by steps)\n  fallbacks: ${JSON.stringify(q.fallbacks)}`);
     check('quick: every screen queued was swept in the background or listed', q.total > 0 && q.done + (q.fallbacks || []).length === q.total && !q.queued, JSON.stringify(q));
     check('quick: the background windows held every write and sent nothing', Array.isArray(q.held) && q.heldWrites === q.held.length, JSON.stringify(q));
     check('quick: the presenter waited on no side-state sweep', (s.timing || {}).startSweepSecs === 0 && (s.timing || {}).screenSweepSecs === 0, JSON.stringify(s.timing));

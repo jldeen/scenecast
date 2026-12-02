@@ -25,7 +25,7 @@ function take(quick) {
   const keepFile = join(work, quick ? 'quick.txt' : 'usual.txt');
   const t0 = Date.now();
   const r = spawnSync(process.execPath, [join(HERE, 'selftest.mjs'), '--capture', '--record-only'], {
-    stdio: 'inherit', env: { SCENECAST_SELFTEST_PORT_SHIFT: '200', ...process.env, SCENECAST_SELFTEST_KEEP: keepFile, SCENECAST_CAPTURE_QUICK: quick ? '1' : '0' },
+    stdio: 'inherit', env: { SCENECAST_SELFTEST_PORT_SHIFT: '200', SCENECAST_TAKE_BUDGET: '900', ...process.env, SCENECAST_SELFTEST_KEEP: keepFile, SCENECAST_CAPTURE_QUICK: quick ? '1' : '0' },
   });
   const tmp = existsSync(keepFile) ? readFileSync(keepFile, 'utf8').trim() : null;
   const raw = tmp && join(tmp, 'raw');
@@ -65,9 +65,9 @@ try {
     check('the same side-state part files, but on skipped screens', !lostParts.length, JSON.stringify(lostParts.slice(0, 20)));
     check('the background windows wrote nothing (their guard held every write)', q.heldWrites === (q.held || []).length, JSON.stringify(q));
     const UT = U.timing || {}, QT = Q.timing || {};
-    console.log(`TIME usual: the steps ${usual.times.presenter} s, record stop ${usual.times.recording - usual.times.presenter} s, take ${UT.wallSecs} s (side states in the tab ${UT.sweepSecs} s, recorder ${UT.recorderSecs} s)`);
-    console.log(`TIME quick: the steps ${quick.times.presenter} s, record stop ${quick.times.recording - quick.times.presenter} s, take ${QT.wallSecs} s (background ${QT.quickSecs} s, waited for at stop ${QT.quickStopSecs} s, recorder ${QT.recorderSecs} s)`);
-    check('quick: the steps take less time than the usual take\'s', quick.times.presenter < usual.times.presenter, `${quick.times.presenter} s vs ${usual.times.presenter} s`);
+    console.log(`TIME usual: the steps ${usual.times.steps} s, record stop ${usual.times.recording - usual.times.steps} s, take ${UT.wallSecs} s (side states in the tab ${UT.sweepSecs} s, recorder ${UT.recorderSecs} s)`);
+    console.log(`TIME quick: the steps ${quick.times.steps} s, record stop ${quick.times.recording - quick.times.steps} s, take ${QT.wallSecs} s (background ${QT.quickSecs} s, waited for at stop ${QT.quickStopSecs} s, recorder ${QT.recorderSecs} s)`);
+    check('quick: the steps take less time than the usual take\'s', quick.times.steps < usual.times.steps, `${quick.times.steps} s vs ${usual.times.steps} s`);
   }
 } finally {
   for (const t of [usual.tmp, quick.tmp]) if (t && !failed) rmSync(t, { recursive: true, force: true });

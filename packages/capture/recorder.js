@@ -843,7 +843,7 @@ function recQuickSay() {
     byAddress: Object.values(Q.reached).filter(h => h === 'address').length, bySteps: Object.values(Q.reached).filter(h => h === 'steps').length,
     parts: tl.filter(e => e.what === 'sweep' && e.why === 'quick').reduce((n, e) => n + (e.n || 0), 0),
     fallbacks: Q.fallback.map(f => ({ state: f.state, why: f.why, swept: f.swept || 'skipped' })), lost: Q.lost,
-    heldWrites: bg.held.length, held: bg.held.slice(-50), sendsDropped: Q.sendsDropped, secs: Math.round(Q.ms / 100) / 10,
+    heldWrites: bg.held.length, held: bg.held.slice(-50), sendsDropped: Q.sendsDropped, assetsFromMemory: bg.served || 0, secs: Math.round(Q.ms / 100) / 10,
   };
 }
 // The recording so far, kept by the receiver after every step (raw/recording-partial.json): record start --resume

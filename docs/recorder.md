@@ -90,7 +90,10 @@ turns it off) takes the sweep out of her way. The capture browser's windows are 
 new screen's side states are swept in a background window of the same browser (the same profile and sign-in), one per
 app, while she goes on; `record status` stays `busy: false` and says how far it is (`quick`: screens queued, running
 and done, parts found, fallbacks). The background window may never write: every request from it (and from any window
-it opens) that isn't a read is failed before it leaves, with no allow-list, and a socket's send does nothing.
+it opens) that isn't a read is failed before it leaves, with no allow-list, and a socket's send does nothing. Its
+stylesheets, scripts, fonts and images come from what the browser already fetched (kept in memory), not from the
+tenant again. Besides the controls the hovers sweep always tries, it finds the ones that show something by their own
+listeners (`DOMDebugger.getEventListeners`: mouseenter, mouseover, pointerenter, focus, a click with no address).
 
 It gets to each screen by its address, else by her own steps since a screen it reached by address, as long as none of
 them writes (an Enter, unless in a search box with nothing streamed; a send; a click that started an answer). A screen
@@ -99,8 +102,10 @@ else listed as skipped (`record side` on it, if it matters). The sweep itself is
 as it always has. `record stop` waits for the background sweep to finish; `timing` gives `quickSecs` (the background
 sweep, beside her) and `quickStopSecs` (what stop waited for), apart from the recorder's own time.
 
-Quick record is opt-in: on the fixture it finds every side state the usual take does on the screens it reaches, but
-skips the chat's screens after a prompt (those need a write to reach), so the usual take stays the default.
+Measured on the fixture (two apps, 12 screens, a Mac): the steps took 46 s instead of 145 s, and the whole take 73 s
+instead of 145 s (`record stop` waited 27 s for the background). Quick record is opt-in: it finds every side state the
+usual take does on the screens it reaches, but skips 4 of the chat's screens after its prompt (they need a write to
+reach), 2 side states of 16, so the usual take stays the default.
 
 ### Checkpoint and resume
 
