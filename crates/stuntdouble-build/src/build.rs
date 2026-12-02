@@ -13,6 +13,7 @@ use crate::engine::{Engine, EngineError, Progress, with_demo};
 use crate::fingerprint::{FingerprintError, fingerprint_of, fingerprint_tree};
 use crate::flow::{FlowError, compile_recording};
 use crate::publish::{PublishError, PublishMode, publish};
+use crate::redact::{Marks, RedactError, RedactReport};
 use crate::scrub::{ScrubCache, ScrubError, ScrubReport, scrub_tree_cached};
 use crate::sync::{SyncError, SyncReport, sync_manifest};
 
@@ -36,6 +37,8 @@ pub enum BuildError {
     Publish(#[from] PublishError),
     #[error(transparent)]
     Asset(#[from] AssetError),
+    #[error(transparent)]
+    Redact(#[from] RedactError),
     #[error("cannot resolve raw capture folder: HOME and USERPROFILE are unset")]
     MissingHome,
     #[error("raw capture folder is not UTF-8")]
@@ -59,6 +62,8 @@ pub struct BuildResult {
     pub credentials_in: Option<&'static str>,
     pub scrub: ScrubReport,
     pub sync: Option<SyncReport>,
+    /// The redaction check (`redact.json`): none when the demo marks nothing.
+    pub redact: Option<RedactReport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -276,6 +281,7 @@ fn build_with_raw(
             credentials_in: Some("raw"),
             scrub: report,
             sync: None,
+            redact: None,
         });
     }
     on(BuildProgress::Stage("fingerprint"));
@@ -417,6 +423,14 @@ fn build_with_raw(
         Some(&mut control),
     );
     drop(base);
+    // What the presenter marked as sensitive (redact.json): images painted, then every form of each text swapped in
+    // every built file, after the engine's own swaps and before the scrub (so the fingerprint is of data/ as kept).
+    let marks = Marks::for_demo(dir)?;
+    if !marks.is_empty() && data.is_dir() {
+        on(BuildProgress::Stage("redact"));
+        crate::redact::paint_images(&data, &marks)?;
+        crate::redact::redact_tree(&data, &marks.originals())?;
+    }
     on(BuildProgress::Stage("scrub-built"));
     // data/ as it is after the scrub (its files' hashes, redactions included): the output fingerprint, with no
     // second read.
@@ -463,6 +477,7 @@ fn build_with_raw(
             credentials_in: Some("built"),
             scrub: report,
             sync: None,
+            redact: None,
         });
     }
     if code != 0 {
@@ -471,11 +486,23 @@ fn build_with_raw(
             credentials_in: None,
             scrub: report,
             sync: None,
+            redact: None,
         });
     }
     on(BuildProgress::Stage("sync"));
     let synced = sync_with_baseline(dir)?;
-    let code = if synced.is_valid() { 0 } else { 1 };
+    let mut code = if synced.is_valid() { 0 } else { 1 };
+    // The proof: no form of any mark in anything the build wrote (data/ and the manifest).
+    let redact = if marks.is_empty() {
+        None
+    } else {
+        on(BuildProgress::Stage("redact-check"));
+        let report = crate::redact::check(dir, &[data.clone(), dir.join("manifest.json")])?;
+        if !report.pass() {
+            code = 1;
+        }
+        Some(report)
+    };
     if code == 0
         && let Some(raw) = raw_hash
         && let Some(files) = data_files
@@ -504,6 +531,7 @@ fn build_with_raw(
         credentials_in: None,
         scrub: report,
         sync: Some(synced),
+        redact,
     })
 }
 

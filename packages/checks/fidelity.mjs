@@ -2,7 +2,7 @@
 // warns, or is left to a person (manual). Writes .out/fidelity.json and .out/fidelity.md; exits 1 on any failure.
 //   node checks/fidelity.mjs --demo <dir> [--quick] [--states id,id] [--url …] [--skip id,id] [--only id,id]
 //                            [--speed 10] [--jobs N]
-// Items: secrets, render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, groups, chips,
+// Items: secrets, redact, render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, groups, chips,
 // reset, hovers, notes (the presenter guide), contact-sheet, then the manual ones. The replica server is started for the
 // run on a free port if the demo's isn't up.
 // Fast: the items run at the same time (--jobs pages at once), on a clock --speed times faster (the replica's
@@ -23,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadDemo, bundleFlow, arg } from '@stuntdouble/core/lib/demo.mjs';
 import { scratchDir } from '@stuntdouble/core/lib/test-fence.mjs';
 import { scan } from './secrets.mjs';
+import { readRedact, originals as redactOriginals, findLeaks } from '@stuntdouble/core/lib/redact.mjs';
 import { comparePngs, luminance } from './compare.mjs';
 import { textOverlaps } from './overlap.mjs';
 import { focusLands } from './lands.mjs';
@@ -229,6 +230,15 @@ try {
   tasks.push({ id: 'secrets', deps: [], run: async () => {
     // ---- secrets: nothing in the demo folder that looks like a token, key, signed URL, or a script in a capture.
     if (want('secrets')) { const f = scan([demo.dir]); add('secrets', 'Secret scan', f.length ? 'fail' : 'pass', f.length ? f.slice(0, 30).map(x => `${x.file}:${x.line} ${x.rule}`).join('\n') : 'clean'); }
+  } });
+
+  tasks.push({ id: 'redact', deps: [], run: async () => {
+    // ---- redact: nothing the presenter marked as sensitive (redact.json) in any form in anything the build wrote.
+    if (!want('redact')) return;
+    const list = redactOriginals(readRedact(demo.dir));
+    if (!list.length) { if (!QUICK) add('redact', 'Redacted for good', 'skip', 'nothing marked (redact.json)'); return; }
+    const leaks = findLeaks([demo.data, join(demo.dir, 'manifest.json')], list);
+    add('redact', 'Redacted for good', leaks.length ? 'fail' : 'pass', leaks.length ? leaks.slice(0, 30).map(l => `${l.file}:${l.offset} ${l.mark} (${l.form})`).join('\n') + (leaks.length > 30 ? `\n… and ${leaks.length - 30} more` : '') : `${list.length} mark(s): none of them in the build, in any form`);
   } });
 
   tasks.push({ id: 'two-run', deps: [], run: async () => {
@@ -1075,7 +1085,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'redact', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };

@@ -588,6 +588,19 @@ pub fn export_live(
         OFFLINE_BOOT,
     );
     write(&output.join("index.html"), index.as_bytes())?;
+    // What the presenter marked as sensitive (the demo's redact.json, never exported) must not be anywhere in it.
+    let marks =
+        crate::redact::Marks::for_demo(bundle).map_err(|e| ExportError::Invalid(e.to_string()))?;
+    let leaks = crate::redact::find_leaks(&[output.to_path_buf()], &marks.originals())
+        .map_err(|e| ExportError::Invalid(e.to_string()))?;
+    if !leaks.is_empty() {
+        let shown: Vec<String> = leaks.iter().take(10).map(|l| l.to_string()).collect();
+        return Err(ExportError::Invalid(format!(
+            "{} place(s) in the export still have a redacted text (build again: scenecast build): {}",
+            leaks.len(),
+            shown.join("; ")
+        )));
+    }
     Ok(())
 }
 

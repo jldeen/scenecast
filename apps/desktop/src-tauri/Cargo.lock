@@ -4716,6 +4716,7 @@ name = "stuntdouble-build"
 version = "0.5.7"
 dependencies = [
  "base64 0.22.1",
+ "png",
  "regex",
  "serde",
  "serde_json",
@@ -4724,6 +4725,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+ "zip 2.6.1",
 ]
 
 [[package]]

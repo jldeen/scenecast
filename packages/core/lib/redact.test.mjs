@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { shape, redactor, redactElements } from './redact.mjs';
+import { elementEnd } from '@stuntdouble/capture/compose.mjs';
+
+test('shape: same shape, same every time, never the original, as the Rust half', () => {
+  assert.equal(shape('Contoso 4471'), 'Vefewof 4863');
+  const s = shape("Jessica's PO-450101");
+  assert.equal(s.length, "Jessica's PO-450101".length);
+  assert.match(s, /^[A-Z][a-z]{6}'[a-z] [A-Z]{2}-\d{6}$/);
+  assert.equal(shape("Jessica's PO-450101"), s);
+});
+
+test('text: across tags, in attributes, any case, as a block, and cut mid-word in a stream', () => {
+  const R = redactor({ text: [{ from: 'Contoso 4471' }, { from: 'Kestrel', as: 'block' }] }, { elementEnd });
+  const to = shape('Contoso 4471');
+  const out = R.html('<p title="CONTOSO 4471">Contoso <b>4471</b> and Kestrel</p><a href="/x?q=Contoso%204471">contoso 4471</a>');
+  assert.ok(!/contoso|kestrel/i.test(out), out);
+  assert.ok(out.includes(to.slice(0, 8)) && out.includes(to.toUpperCase()) && out.includes(to.toLowerCase()), out);
+  assert.match(out, /<span data-sc-redacted="text" style="[^"]*">[A-Z][a-z]{6}<\/span>/);
+  assert.equal(R.html('<p>Moved by Kest</p>', 'stream:a', { partial: true }), `<p>Moved by ${shape('Kestrel').slice(0, 4)}</p>`);
+  assert.equal(R.plain('Ask Kestrel'), `Ask ${shape('Kestrel')}`);
+});
+
+test('elements: the nth match of its selector, content and attributes gone, the same size', () => {
+  const html = '<div><button aria-label="Projects" class="sec">Projects</button><img alt="Jessica" class="av" src="/assets/a.png"><img alt="Jessica" class="av" src="/assets/b.png"></div>';
+  const { html: out, missing } = redactElements(html, [{ selector: 'button[aria-label="Projects"]', w: 80, h: 24 }, { selector: 'img[alt="Jessica"]', nth: 1, w: 16, h: 16, d: 'inline' }, { selector: 'nav' }], { elementEnd });
+  assert.equal(missing.length, 1);
+  assert.ok(!out.includes('Projects') && !out.includes('b.png') && out.includes('a.png'), out);
+  assert.match(out, /<button class="sec" data-sc-redacted="" aria-hidden="true" style="[^"]*width:80px!important[^"]*"><\/button>/);
+  assert.match(out, /<span class="av" data-sc-redacted=""[^>]*height:16px!important[^>]*><\/span><\/div>$/);
+});
+
+test('the check: every form, by file and offset, never the text', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { findLeaks } = await import('./redact.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'redact-test-'));
+  try {
+    writeFileSync(join(dir, 'a.html'), '<p>fine</p><a href="?q=JESSICA%27S%20PO">x</a>');
+    writeFileSync(join(dir, 'b.js'), 'x' + Buffer.from('..Jessica\'s PO..').toString('base64'));
+    writeFileSync(join(dir, 'c.json'), JSON.stringify({ t: "jessica's po" }));
+    const leaks = findLeaks([dir], ["Jessica's PO"]);
+    assert.deepEqual(leaks.map(l => [l.file.split('/').pop(), l.form]).sort(), [['a.html', 'text'], ['b.js', 'base64'], ['c.json', 'text']]);
+    assert.ok(leaks.every(l => !/jessica/i.test(JSON.stringify(l)) && l.mark.startsWith('J…')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

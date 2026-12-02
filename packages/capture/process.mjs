@@ -21,6 +21,7 @@ import { pinSchemeText } from '@stuntdouble/player/app/variants.js';
 import { activePacks, packFor, packsForDemo } from '@stuntdouble/apps/index.mjs';
 import { htmlPasses, flowPacks, packPath } from '@stuntdouble/apps/build.mjs';
 import { packRules } from '@stuntdouble/core/lib/text-rules.mjs';
+import { readRedact, redactor, redactElements } from '@stuntdouble/core/lib/redact.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -183,9 +184,15 @@ const PACK_RULES = packRules(htmlPasses(PACKS, { off: ((demo.cfg.packs) || {}).o
 const APP_PACK = Object.fromEntries(Object.entries(packsForDemo(demo.cfg, PACKS)).map(([app, p]) => [app, p.id]));
 const packOfUrl = url => { const p = url && packFor(url, PACKS); return p ? p.id : null; };
 const docUrl = doc => (doc.key !== 'main' && doc.frameUrl) || (doc.meta && doc.meta.url) || doc.frameUrl || '';
+// redact.json (lib/redact.mjs): what the presenter marked as sensitive, swapped last, after every other pass, on every
+// page, frame and part (the marked elements are blocked once the pages are written, below). The Rust half swaps any
+// form left in any built file and fails the build if one is still there.
+const REDACT_MARKS = readRedact(demo.dir);
+const REDACT = redactor(REDACT_MARKS, { elementEnd });
 const edit = (s, ctx = '', opt, pack, url) => {
   s = applyEdits(s, EDITS); if (HOOK) s = HOOK.html(s, ctx, opt);
-  return pack ? PACK_RULES.apply(s, pack, { url, ctx }) : s;
+  if (pack) s = PACK_RULES.apply(s, pack, { url, ctx });
+  return REDACT.html(s, ctx, opt);
 };
 
 function rewriteDoc(doc, snapId, docsByKey) {
@@ -249,7 +256,7 @@ for (const f of readdirSync(snapsDir)) {
     writeFileSync(join(OUT, 'snaps', name), rewriteDoc(d, id, byKey));
   }
   const main = byKey.main;
-  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: main.meta.title, url: scrub(main.meta.url).split('?')[0], viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
+  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: REDACT.plain(main.meta.title), url: scrub(main.meta.url).split('?')[0], viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
   report.snaps.push(id);
 }
 // Streams: one <body> file per frame (git delta-compresses them well), plus an index with the real timings.
@@ -301,6 +308,23 @@ for (const e of (flow.edits || []).filter(e => e.in)) for (const id of e.in) for
     if (at >= 0) { const st = html.lastIndexOf('<div', at); const s0 = html.slice(st, at); if (/role="tooltip"/.test(s0)) html = html.slice(0, st) + html.slice(elementEnd(html, st)); }
   }
   writeFileSync(f, html);
+}
+// Marked elements (redact.json elements, and the ones under a marked region): each replaced by a solid block of its
+// size, before any part of a page is copied into another.
+{
+  const bySnap = new Map();
+  for (const e of [...REDACT_MARKS.elements, ...REDACT_MARKS.regions.flatMap(r => (r.elements || []).map(x => ({ ...x, snap: x.snap || r.snap })))]) {
+    if (!bySnap.has(e.snap)) bySnap.set(e.snap, []);
+    bySnap.get(e.snap).push(e);
+  }
+  for (const [snap, marks] of bySnap) {
+    const f = join(OUT, 'snaps', snap + '.html');
+    if (!/^[\w-]+(\.[\w-]+)?$/.test(snap) || !existsSync(f)) { if (!only.length) report.redactMissing = (report.redactMissing || 0) + marks.length; continue; }
+    const r = redactElements(readFileSync(f, 'utf8'), marks, { elementEnd, swap: REDACT.plain });
+    writeFileSync(f, r.html);
+    report.redacted = (report.redacted || 0) + r.done.length;
+    if (r.missing.length) report.redactMissing = (report.redactMissing || 0) + r.missing.length;
+  }
 }
 // flow.compose: parts of one capture placed into others (see compose.mjs). In one pass: each page is read once and
 // written only when a step changed it, each step seeing the pages as the steps before it left them.
@@ -819,6 +843,10 @@ for (const li of flow.lateItems || []) for (const h of Object.values(hoverOut)) 
 if (HOOK) for (const [app, h] of Object.entries(hoverOut)) {
   const walk = (o, key) => { if (typeof o === 'string') return key === 'html' ? o : HOOK.plain(o, 'hover:' + app); if (Array.isArray(o)) return o.map(x => walk(x, key)); if (o && typeof o === 'object') { for (const k of Object.keys(o)) o[k] = walk(o[k], k); } return o; };
   for (const k of ['defs', 'clicks']) if (h[k]) h[k] = walk(h[k], k);
+}
+if (REDACT.list.length) for (const [app, h] of Object.entries(hoverOut)) {
+  const walk = (o, key) => { if (typeof o === 'string') return key === 'html' || key === 'shells' ? REDACT.html(o, 'hover:' + app) : REDACT.plain(o); if (Array.isArray(o)) return o.map(x => walk(x, key)); if (o && typeof o === 'object') { for (const k of Object.keys(o)) o[k] = walk(o[k], k); } return o; };
+  for (const k of Object.keys(h)) h[k] = walk(h[k], k);
 }
 for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(h));
 
