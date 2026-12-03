@@ -1648,7 +1648,8 @@ function popperAnchor(p, doc, named) {
 function floatCaptured(app) {
   const doc = app.iframe.contentDocument, W = doc && doc.defaultView, snap = S[app.state].snap, vp = snapVps.get(snap) || [W ? W.innerWidth : 1600, W ? W.innerHeight : 900];
   if (!W) return;
-  const pops = [...doc.querySelectorAll(CAPTURED_POP)].filter(e => (e.__d1f || /translate/.test(e.style.transform || '')) && !e.closest('[data-d1-hv],[data-d1-clk]'));
+  // Shown ones: Fluent leaves closed tooltips and popovers in the page, 0×0.
+  const pops = [...doc.querySelectorAll(CAPTURED_POP)].filter(e => (e.__d1f || /translate/.test(e.style.transform || '')) && !e.closest('[data-d1-hv],[data-d1-clk]') && (e.hasAttribute('data-side') || (e.offsetWidth && e.offsetHeight)));
   if (!pops.length) return;
   const triggerOf = (pop, T) => {
     for (const id of [pop, ...pop.querySelectorAll('[id]')].map(e => e.id).filter(Boolean)) {
@@ -2393,6 +2394,8 @@ window.d1 = {
     if (doc) for (const p of doc.querySelectorAll(CAPTURED_POP)) {
       const f = p.__d1f;
       if (!f || f.snap !== (S[app.state] || {}).snap) continue;
+      // A Floating UI popup with no control found is left where the capture had it (the layout check sees it there).
+      if (!p.hasAttribute('data-side') && !(f.q && f.t)) continue;
       const text = norm(p.innerText).slice(0, 60);
       if (!f.q || !f.t || !f.t.isConnected) { out.push({ kind: 'captured', id: text, text, unanchored: true }); continue; }
       out.push({ kind: 'captured', id: text, ...popBox(f.t, f.q, p) });
@@ -2417,7 +2420,20 @@ function popBox(el, q, node) {
   // message of a different size, a toolbar at its top-end sits at that message's top-end.
   const [side, align] = sideOf(fp.placement, P0, T0);
   const vert = side === 'top' || side === 'bottom';
-  const along = (p, t0, l0, tt, l) => p + (align === 'start' ? tt - t0 : align === 'end' ? tt + l - t0 - l0 : tt + l / 2 - t0 - l0 / 2);
+  let vw = 0, vh = 0;
+  for (let win = pos.ownerDocument.defaultView; win; win = win.frameElement ? win.parent : null) { vw = win.innerWidth; vh = win.innerHeight; }
+  // In a window shorter than the recorded one, a popup the app's own styles make shorter (a max-height from the
+  // window's height) is as tall as it is here: the recorded box shortened about the edge or middle it's aligned by.
+  const vp0 = q.vp || [1920, 1080];
+  if (vh < vp0[1] - 1 && h < P0.h - 1 && Math.abs(w - P0.w) <= 4) { const d = P0.h - h; P0 = { ...P0, h, y: P0.y + (side === 'top' ? d : vert ? 0 : align === 'end' ? d : align === 'start' ? 0 : d / 2) }; }
+  // Slid along the control only to fit the recorded window, or pushed against its edge: the player doesn't keep that
+  // (hvPlace), so it's aligned to the control here, then kept in this window.
+  const along = (p, t0, l0, tt, l) => {
+    const plen = vert ? P0.w : P0.h, ref0 = align === 'start' ? t0 : align === 'end' ? t0 + l0 : t0 + l0 / 2, pref0 = align === 'start' ? p : align === 'end' ? p + plen : p + plen / 2;
+    const view0 = (q.vp || [1920, 1080])[vert ? 0 : 1], off = Math.abs(pref0 - ref0);
+    if ((off > Math.max(24, l0) && p <= t0 && p + plen >= t0 + l0) || (off > 1.5 && (p <= 12 || p + plen >= view0 - 12))) return align === 'start' ? tt : align === 'end' ? tt + l - plen : tt + l / 2 - plen / 2;
+    return p + (align === 'start' ? tt - t0 : align === 'end' ? tt + l - t0 - l0 : tt + l / 2 - t0 - l0 / 2);
+  };
   const across = (p, t0, l0, tt, l, far) => p + (far ? tt + l - t0 - l0 : tt - t0);
   const wx = vert ? along(P0.x, T0.x, T0.w, tx, t.width) : across(P0.x, T0.x, T0.w, tx, t.width, side === 'right');
   const wy = vert ? across(P0.y, T0.y, T0.h, ty, t.height, side === 'bottom') : along(P0.y, T0.y, T0.h, ty, t.height);
@@ -2425,8 +2441,6 @@ function popBox(el, q, node) {
   // and both kept inside the window, as the app keeps them.
   const gap = side === 'bottom' ? wy - (ty + t.height) : side === 'top' ? ty - (wy + P0.h) : side === 'right' ? wx - (tx + t.width) : tx - (wx + P0.w);
   const ax = side === 'right' ? tx - gap - P0.w : side === 'left' ? tx + t.width + gap : wx, ay = side === 'bottom' ? ty - gap - P0.h : side === 'top' ? ty + t.height + gap : wy;
-  let vw = 0, vh = 0;
-  for (let win = pos.ownerDocument.defaultView; win; win = win.frameElement ? win.parent : null) { vw = win.innerWidth; vh = win.innerHeight; }
   const keep = (bx, by) => ({ x: r(Math.max(0, Math.min(bx, vw - P0.w))), y: r(Math.max(0, Math.min(by, vh - P0.h))), w: r(P0.w), h: r(P0.h) });
   return { text: norm(node.innerText).slice(0, 60), got: { x: r(x), y: r(y), w: r(w), h: r(h) }, want: keep(wx, wy), alt: keep(ax, ay) };
 }
