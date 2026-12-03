@@ -7,7 +7,7 @@ import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
-import { relaxSel } from './select.js';
+import { relaxSel, layoutOnlyOp } from './select.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -709,6 +709,13 @@ function clkAnchor(el, d) {
   const tries = [[d.up, d.ops], [d.sup, d.sops]].filter(t => t[1]);
   for (const [up, ops] of tries) { const a = upFrom(el, up); if (a && clkFits(a, ops)) return { anc: a, ops }; }
   for (const [, ops] of tries.slice().reverse()) for (let k = 0, e = el; e && k < 18; k++, e = e.parentElement) if (clkFits(e, ops)) return { anc: e, ops };
+  // Without the sizes the product measured again elsewhere where they don't fit (a replica laid out a little
+  // differently); those that do still apply.
+  for (const [up, all] of tries) {
+    const ops = all.filter(o => !layoutOnlyOp(o));
+    if (!ops.length || ops.length === all.length) continue;
+    const a = upFrom(el, up); if (a && clkFits(a, ops)) return { anc: a, ops: all.filter(o => !layoutOnlyOp(o) || clkFits(a, [o])) };
+  }
   return null;
 }
 function clkFind(app, doc, target) {

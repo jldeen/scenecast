@@ -203,8 +203,10 @@ for (let step = 0; step <= steps; step++) {
       }
       // Changes that all stay when the pointer leaves weren't the hover's: the page changing by itself meanwhile (an
       // error banner arriving, a column resizing). Not a hover.
-      await move(...out.neutral); await quiet(250, 1500);
-      const stayed = (await ev(() => window.__d1h.sig())) === during;
+      // A tooltip goes a moment after the pointer leaves (its own hide delay): the page has time to undo it.
+      await move(...out.neutral);
+      const stayed = !(await untilUndone(() => ev(() => window.__d1h.sig()), during, ARGS.leaveMs || 2500, ms => H.poll(ms)));
+      await quiet(250, 1500);
       await ev(() => window.__d1h.takeRest()); atRest = true;
       if (stayed) { out.churn = (out.churn || 0) + 1; await miss('what changed stayed after the pointer left'); continue; }
       await H.post('/hover', { page: ARGS.page, n: out.n, firstMs: first, farMs, cand: c, step, res, parts: ser.parts, urls: ser.urls, inline: ser.inline, shot, frameUrl: f.url().split('?')[0], frameOff: off, viewport: vw });

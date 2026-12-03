@@ -8,3 +8,10 @@ export function relaxSel(sel) {
   if (r === undefined) { r = sel.replace(TYPE, ':is([type=text],[type=search],:not([type]))'); seen.set(sel, r); }
   return r;
 }
+
+// A recorded change that only says how big something is now (a resizable column's width in style, its handle's
+// aria-valuetext): the product measuring its layout again after a click elsewhere (the left nav collapsing widens
+// the run table's columns). Not what the click does: a click whose other changes fit applies without these.
+const SIZE_STYLE = /^\s*((min-|max-)?(width|height)\s*:\s*[\d.]+px\s*;?\s*)+$/;
+export const layoutOnlyOp = op => op.kind === 'attr' && !!op.set && Object.keys(op.set).length > 0 &&
+  Object.entries(op.set).every(([k, v]) => /^aria-value(now|text)$/.test(k) || (k === 'style' && SIZE_STYLE.test(v || '')));
