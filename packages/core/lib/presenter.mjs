@@ -55,7 +55,11 @@ export function detectPresenter(pages, cfg = {}) {
   // Emails: the demo account, and any address whose local part is the presenter's name.
   const emails = new Set(account ? [account] : []);
   const local = name.toLowerCase().split(/\s+/);
-  for (const html of pages) for (const m of html.matchAll(/(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) { const l = m[0].split('@')[0].toLowerCase(); if (local.every(w => l.includes(w)) && local[0].length > 1) emails.add(m[0]); }
+  // An address starts where a run of its letters starts (one pass, not one per letter); a pass again takes one that
+  // ran on right after another, as in a@b.c+d@e.f.
+  const EMAIL = /(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
+  const take = a => { const l = a.split('@')[0].toLowerCase(); if (local.every(w => l.includes(w)) && local[0].length > 1) emails.add(a); return ' '; };
+  for (const html of pages) for (let t = html, n; (n = t.replace(EMAIL, take)) !== t;) t = n;
   // Photos: an image labeled as the presenter (their name, or an account marker), by its file name.
   const photos = new Set();
   const label = new RegExp(`(?:alt|aria-label|title)="[^"]*(?:${[name, ...full.keys()].map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})[^"]*"`, 'u');
