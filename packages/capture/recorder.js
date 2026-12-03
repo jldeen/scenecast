@@ -429,7 +429,8 @@ async function recClick(A, e) {
     await A.page.mouse.click(off.x + e.x, off.y + e.y);
   } : null;
   const res = await recCapture(A, { kind: 'click', desc: e.spec.desc }, trigger);
-  if (!res.changed) { REC.notes.push(`${from}: click on "${e.spec.desc}" changed nothing (a dead control in the replica too)`); return; }
+  // A combobox's text box that opened nothing (it opens on typing): only the cursor put there.
+  if (!res.changed) { if (!e.opens) REC.notes.push(`${from}: click on "${e.spec.desc}" changed nothing (a dead control in the replica too)`); return; }
   const t = { click: spec };
   if (res.stream) t.stream = res.stream; else t.to = res.to;
   // A send button: it sends what's in the box, like Enter.

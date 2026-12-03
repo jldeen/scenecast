@@ -485,6 +485,8 @@ sent (`scenecast run`); every built-in command and side path works.
 - `packages/selftest/capture-browser.mjs`: the capture browser on the fixture apps: off the screen on this OS,
   drawing, at the demo's viewport, twins, sign-in landing, the guard (on a page open before it, and turned off and
   on), closed shadow roots, nothing left running.
+- `packages/selftest/combobox.mjs`: a combobox that's a text box (Fluent's, as Foundry has it): the sweep opens its
+  listbox, and her click on it is a step, so the option she picks comes from that screen.
 - `packages/selftest/quick-record.mjs`: the fixture recorded in the capture browser twice, the usual way and with
   quick record: the same states, path, beats and streams, every side state the usual take found on a screen quick
   record swept, the background windows writing nothing, and the steps' time both ways (`npm run test:quick`).
