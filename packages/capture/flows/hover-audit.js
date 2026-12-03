@@ -189,6 +189,7 @@ for (let step = 0; step <= steps; step++) {
         if (first === null) { await floorMiss('nothing showed'); atRest = (await ev(() => window.__d1h.count())) === 0; continue; }
       }
       if (!res) { await miss("what it showed couldn't be read"); continue; }
+      const during = await ev(() => window.__d1h.sig());
       const ser = await f.evaluate(H.SERX({ parts: '[data-d1-hpart]' }));
       await ev(() => window.__d1h.unmark());
       try { await H.fetchResources(p, [{ urls: ser.urls, frame: f }]); } catch (e) {}
@@ -200,6 +201,12 @@ for (let step = 0; step <= steps; step++) {
         const x1 = Math.min(off.x + vw[0], Math.max(...boxes.map(b => b.x + b.w)) + 40 + off.x), y1 = Math.min(off.y + vw[1], Math.max(...boxes.map(b => b.y + b.h)) + 40 + off.y);
         if (x1 - x0 > 4 && y1 - y0 > 4) { try { shot = (await p.screenshot({ clip: { x: x0, y: y0, width: Math.min(x1 - x0, 1900), height: Math.min(y1 - y0, 1060) }, timeout: 20000 })).toString('base64'); res.shotClip = { x: x0 - off.x, y: y0 - off.y, w: x1 - x0, h: y1 - y0 }; } catch (e) {} }
       }
+      // Changes that all stay when the pointer leaves weren't the hover's: the page changing by itself meanwhile (an
+      // error banner arriving, a column resizing). Not a hover.
+      await move(...out.neutral); await quiet(250, 1500);
+      const stayed = (await ev(() => window.__d1h.sig())) === during;
+      await ev(() => window.__d1h.takeRest()); atRest = true;
+      if (stayed) { out.churn = (out.churn || 0) + 1; await miss('what changed stayed after the pointer left'); continue; }
       await H.post('/hover', { page: ARGS.page, n: out.n, firstMs: first, farMs, cand: c, step, res, parts: ser.parts, urls: ser.urls, inline: ser.inline, shot, frameUrl: f.url().split('?')[0], frameOff: off, viewport: vw });
       out.n++;
       // Its card's words: each popup's, and what changed in place.
