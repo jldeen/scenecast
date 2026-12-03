@@ -77,6 +77,44 @@ pub struct Resolution {
     /// its result depends on besides its own input (the engine's per-screen cache keys on them).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// What the scrub swapped in this call (directly or in a stylesheet it resolved): how many secret values, and the
+    /// neutral values it made. A cached result replays them, so the built-file scan and the report see the same.
+    #[serde(skip_serializing_if = "Scrubbed::is_empty")]
+    pub scrubbed: Scrubbed,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Scrubbed {
+    pub secrets: usize,
+    pub made: Vec<String>,
+}
+
+impl Scrubbed {
+    fn is_empty(&self) -> bool {
+        self.secrets == 0 && self.made.is_empty()
+    }
+}
+
+thread_local! {
+    /// The scrub's swaps while a call or a memoized value is worked out (one per value in progress).
+    static SCRUBBED: std::cell::RefCell<Vec<Scrubbed>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn scrubbed_push() {
+    SCRUBBED.with(|s| s.borrow_mut().push(Scrubbed::default()));
+}
+
+fn scrubbed_pop() -> Scrubbed {
+    SCRUBBED.with(|s| s.borrow_mut().pop().expect("scrubbed pushed"))
+}
+
+fn scrubbed_add(secrets: usize, made: &[String]) {
+    SCRUBBED.with(|s| {
+        for f in s.borrow_mut().iter_mut() {
+            f.secrets += secrets;
+            f.made.extend(made.iter().cloned());
+        }
+    });
 }
 
 /// A stylesheet or resource already resolved in this build, and what it reported missing on the way (replayed, so
@@ -86,6 +124,7 @@ struct Memo {
     value: Option<String>,
     missing: Vec<(String, String, bool)>,
     reads: Vec<String>,
+    scrubbed: Scrubbed,
 }
 
 pub struct AssetResolver {
@@ -134,6 +173,7 @@ impl AssetResolver {
         for url in &memo.reads {
             self.read(url);
         }
+        scrubbed_add(memo.scrubbed.secrets, &memo.scrubbed.made);
         memo.value
     }
 
@@ -251,9 +291,11 @@ impl AssetResolver {
         }
         self.logs.push(Vec::new());
         self.reads.push(Vec::new());
+        scrubbed_push();
         let value = self.local_uncached(url);
         let missing = self.logs.pop().expect("log pushed");
         let reads = self.reads.pop().expect("reads pushed");
+        let scrubbed = scrubbed_pop();
         if let Ok(v) = &value {
             self.local_memo.insert(
                 url.to_owned(),
@@ -261,6 +303,7 @@ impl AssetResolver {
                     value: Some(v.clone()),
                     missing,
                     reads,
+                    scrubbed,
                 },
             );
         }
@@ -325,9 +368,11 @@ impl AssetResolver {
         }
         self.logs.push(Vec::new());
         self.reads.push(Vec::new());
+        scrubbed_push();
         let value = self.css_file_uncached(url, depth);
         let missing = self.logs.pop().expect("log pushed");
         let reads = self.reads.pop().expect("reads pushed");
+        let scrubbed = scrubbed_pop();
         if let Ok(v) = &value {
             self.css_memo.insert(
                 key,
@@ -335,6 +380,7 @@ impl AssetResolver {
                     value: v.clone(),
                     missing,
                     reads,
+                    scrubbed,
                 },
             );
         }
@@ -505,8 +551,10 @@ impl AssetResolver {
         self.missing.clear();
         let used_before = self.used.len();
         self.reads.push(Vec::new());
+        scrubbed_push();
         let value = self.resolve_op(op, value, inline);
         let mut reads = self.reads.pop().expect("reads pushed");
+        let scrubbed = scrubbed_pop();
         let value = value?;
         reads.sort();
         reads.dedup();
@@ -515,6 +563,7 @@ impl AssetResolver {
             used: self.used[used_before..].to_vec(),
             missing: self.missing.clone(),
             reads,
+            scrubbed,
         })
     }
 
@@ -669,10 +718,14 @@ pub static SECRET_VALUES: std::sync::atomic::AtomicUsize = std::sync::atomic::At
 fn neutral_or_empty(v: &str) -> String {
     if !v.is_empty() {
         SECRET_VALUES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        scrubbed_add(1, &[]);
     }
     let n = crate::redact::neutral(v);
     if crate::redact::is_neutral(&n) {
         crate::scrub::remember_made(v, &n);
+        if n != v {
+            scrubbed_add(0, std::slice::from_ref(&n));
+        }
         n
     } else {
         String::new()
