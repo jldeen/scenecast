@@ -371,6 +371,30 @@ fn scan_file(
     }
     // Raw is only reported on, so its findings are kept; a built file only when clean (else it's redacted again).
     out.keep = findings.is_empty() || !redact;
+    // A built file is only ever rewritten to take out credentials (tokens, keys, signatures). Names, emails and tenant
+    // IDs on screen are the presenter's to keep or change with her own text rules: they're reported, never replaced.
+    if redact {
+        let decoded_creds = if ext.eq_ignore_ascii_case("json") {
+            serde_json::from_str::<serde_json::Value>(text)
+                .ok()
+                .map(|mut json| {
+                    scrub_json_strings_with(&mut json, None, allowlist, &mut Vec::new(), true);
+                    serde_json::to_string(&json).expect("JSON value serializes")
+                })
+        } else {
+            None
+        };
+        let (only_creds, found) = scrub_credentials(decoded_creds.as_deref().unwrap_or(text));
+        let replaced = !found.is_empty()
+            || decoded_creds
+                .as_deref()
+                .is_some_and(|d| d.contains("[REDACTED]"));
+        scrubbed = if replaced {
+            only_creds
+        } else {
+            text.to_owned()
+        };
+    }
     if redact && scrubbed != text {
         fs::write(path, &scrubbed).map_err(|e| io_error(path, e))?;
         hash.len = scrubbed.len() as u64;
@@ -464,6 +488,17 @@ fn scrub_json_strings(
     allowlist: &[String],
     findings: &mut Vec<Finding>,
 ) {
+    scrub_json_strings_with(value, key, allowlist, findings, false)
+}
+
+/// `only_credentials`: replace credentials only (a built file); else every sensitive value.
+fn scrub_json_strings_with(
+    value: &mut serde_json::Value,
+    key: Option<&str>,
+    allowlist: &[String],
+    findings: &mut Vec<Finding>,
+    only_credentials: bool,
+) {
     match value {
         serde_json::Value::String(text) => {
             let prefix = key
@@ -471,7 +506,7 @@ fn scrub_json_strings(
                 .map(|key| format!("{key}="))
                 .unwrap_or_default();
             let input = format!("{prefix}{text}");
-            let (output, mut found) = scrub_text(&input, allowlist);
+            let (output, mut found) = scrub_text_with(&input, allowlist, only_credentials);
             for finding in &mut found {
                 finding.line = 0;
             }
@@ -482,12 +517,12 @@ fn scrub_json_strings(
         }
         serde_json::Value::Array(values) => {
             for item in values {
-                scrub_json_strings(item, None, allowlist, findings);
+                scrub_json_strings_with(item, None, allowlist, findings, only_credentials);
             }
         }
         serde_json::Value::Object(values) => {
             for (key, item) in values {
-                scrub_json_strings(item, Some(key), allowlist, findings);
+                scrub_json_strings_with(item, Some(key), allowlist, findings, only_credentials);
             }
         }
         serde_json::Value::Number(_) | serde_json::Value::Bool(_) => {
@@ -1062,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_report_flags_credentials_and_scripts_and_redacts_pii() {
+    fn tree_report_flags_credentials_and_scripts_and_keeps_shown_text() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("page.html"),
@@ -1084,11 +1119,13 @@ mod tests {
                 .iter()
                 .any(|f| f.finding.kind == "credential")
         );
+        // Shown text that isn't a credential (an email) is reported, never rewritten.
         assert!(
-            !fs::read_to_string(dir.path().join("page.html"))
+            fs::read_to_string(dir.path().join("page.html"))
                 .unwrap()
                 .contains("person@example.test")
         );
+        assert!(report.findings.iter().any(|f| f.finding.kind == "email"));
         let json = fs::read_to_string(dir.path().join("capture.json")).unwrap();
         assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
         assert!(
@@ -1157,7 +1194,7 @@ mod tests {
         scrub_tree(dir.path(), "built", &[], true, &mut report).unwrap();
         let result: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(result["client_secret"], "[REDACTED]");
-        assert_eq!(result["person"], "[REDACTED]");
+        assert_eq!(result["person"], "person@example.test");
         assert!(report.has_credentials());
 
         fs::write(
