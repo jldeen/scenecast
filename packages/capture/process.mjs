@@ -88,9 +88,12 @@ function cachedResolution(op, value, inline) {
   if (hit && Object.entries(hit.reads).every(([u, e]) => indexEntry(u) === e) && hit.files.every(f => existsSync(join(ASSETS, f)) || existsSync(join(FINAL_ASSETS, f)))) {
     for (const f of hit.files) if (!existsSync(join(ASSETS, f))) copyFileSync(join(FINAL_ASSETS, f), join(ASSETS, f));
     CACHE.hits++;
+    // What its scrub swapped, as if it had run: counted, and its neutral values known to the built-file scan.
+    const sc = hit.result.scrubbed || {};
+    SECRET_VALUES += sc.secrets || 0; for (const v of sc.made || []) MADE_VALUES.add(v);
     if (!CACHE.verify) return hit.result;
     const fresh = rustAssetCall(op, value, inline);
-    if (fresh.value !== hit.result.value || JSON.stringify(fresh.missing) !== JSON.stringify(hit.result.missing)) throw new Error(`build cache: ${op} ${String(value).slice(0, 60)} resolves differently from its cached copy`);
+    if (fresh.value !== hit.result.value || JSON.stringify(fresh.missing) !== JSON.stringify(hit.result.missing) || JSON.stringify(fresh.scrubbed || {}) !== JSON.stringify(hit.result.scrubbed || {})) throw new Error(`build cache: ${op} ${String(value).slice(0, 60)} resolves differently from its cached copy`);
     return fresh;
   }
   CACHE.misses++;
