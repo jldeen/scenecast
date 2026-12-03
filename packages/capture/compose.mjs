@@ -32,10 +32,13 @@ function blocks(css) {
     const c = css[i];
     if (q) { if (c === '\\') i++; else if (c === q) q = null; continue; }
     if (c === '\\') { i++; continue; }
-    if (c === '/' && css[i + 1] === '*') { const e = css.indexOf('*/', i + 2); i = e < 0 ? css.length : e + 1; if (!depth) start = i + 1; continue; }
+    // A comment between rules is left out; one inside a selector stays in it (`.a /* x */ .b` is still `.a … .b`).
+    if (c === '/' && css[i + 1] === '*') { const between = !depth && !css.slice(start, i).trim(); const e = css.indexOf('*/', i + 2); i = e < 0 ? css.length : e + 1; if (between) start = i + 1; continue; }
     if (c === '"' || c === "'") { q = c; continue; }
     if (c === '{') depth++;
     else if (c === '}') { depth--; if (depth === 0) { out.push(css.slice(start, i + 1).trim()); start = i + 1; } }
+    // A statement (`@import …;`, `@layer a, b;`) ends at its semicolon.
+    else if (c === ';' && !depth) start = i + 1;
   }
   return out;
 }
@@ -74,6 +77,21 @@ export function cssFor(partHtml, sourceHtml, targetHtml) {
   for (const k of frames) { const name = /^@keyframes\s+([^\s{]+)/.exec(k)[1]; if (text.includes(name) && !have.has(key([], k))) out.push(k); }
   return out.join('\n');
 }
+// The CSS every one of `htmls` has (each rule in the same at-rules, and keyframes), as one <style>: the target for CSS
+// that goes into all of them (an app's hovers and clicks go into every screen of the app), so a rule one screen has
+// and another lacks is still added.
+export function commonStyles(htmls) {
+  const key = (w, r) => w.join('\u0001') + '\u0002' + r;
+  let common = null;
+  for (const html of htmls) {
+    const here = new Map();
+    for (const m of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) for (const b of blocks(m[1])) {
+      if (/^@keyframes/.test(b)) here.set(key([], b), [[], b]); else leaves(b, [], (w, r) => here.set(key(w, r), [w, r]));
+    }
+    if (common) for (const k of common.keys()) { if (!here.has(k)) common.delete(k); } else common = here;
+  }
+  return '<style>' + [...(common || new Map()).values()].map(([w, r]) => w.reduceRight((t, h) => `${h}{${t}}`, r)).join('\n') + '</style>';
+}
 // Applies one compose step to a page or a streamed frame. Returns the new html, or null if the anchor isn't there.
 export function compose(html, step, part, partCss) {
   const at = html.indexOf(step.anchor);
@@ -106,4 +124,12 @@ export function ancestorsAt(html, at) {
     if (!VOID.has(tag) && !m[3]) stack.push({ tag, start: m.index });
   }
   return stack.map(s => s.start);
+}
+// A table or grid cell's scroll isn't kept: only a script or focus scrolls a cell (a person can't), and a capture's
+// automated click scrolls the clicked link's cell to show all of it (Playwright's scroll into view), where the
+// presenter's click doesn't: the replica's link then jumped left past its padding on the click.
+const CELL_TAG = /<(?:td|th)(?=[\s>])[^>]*>|<[a-z][\w-]*\s[^>]*?\brole="(?:gridcell|cell|columnheader|rowheader)"[^>]*>/gi;
+export function unscrollCells(html) {
+  if (!html.includes('data-d1-scroll')) return html;
+  return html.replace(CELL_TAG, t => t.includes('data-d1-scroll') ? t.replace(/\sdata-d1-scroll="[^"]*"/, '') : t);
 }

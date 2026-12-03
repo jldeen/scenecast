@@ -86,14 +86,19 @@ fn blocks(css: &str) -> Vec<&str> {
         } else if c == b'\\' {
             i += 1;
         } else if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            // A comment between rules is left out; one inside a selector stays in it.
+            let between = depth == 0 && css[start..i].trim_matches(js_whitespace).is_empty();
             i = css[i + 2..]
                 .find("*/")
                 .map_or(bytes.len(), |e| i + 2 + e + 1);
-            if depth == 0 {
+            if between {
                 start = (i + 1).min(bytes.len());
             }
         } else if c == b'"' || c == b'\'' {
             quote = Some(c);
+        } else if c == b';' && depth == 0 {
+            // A statement (`@import …;`, `@layer a, b;`) ends at its semicolon.
+            start = i + 1;
         } else if c == b'{' {
             depth += 1;
         } else if c == b'}' {
@@ -447,6 +452,46 @@ mod tests {
     }
 
     #[test]
+    fn escaped_class_names_match_their_rules() {
+        let source = r"<style>.hover\:bg-muted:hover { background: gray; }
+.px-2\.5 { padding-inline: 10px; }
+.other { color: red; }</style>";
+        assert_eq!(
+            css_for(r#"<i class="hover:bg-muted px-2.5"></i>"#, source, "").unwrap(),
+            r".hover\:bg-muted:hover { background: gray; }
+.px-2\.5 { padding-inline: 10px; }"
+        );
+    }
+
+    #[test]
+    fn comments_neither_open_nor_close_a_block() {
+        let source = "<style>@charset \"UTF-8\"; /* } { */ .a { color: red; } @layer x, y; /* ' */ .b { color: blue; } .c /* x */ .d { color: green; }</style>";
+        assert_eq!(
+            css_for(r#"<i class="a b d"></i>"#, source, "").unwrap(),
+            ".a { color: red; }\n.b { color: blue; }\n.c /* x */ .d { color: green; }"
+        );
+    }
+
+    #[test]
+    fn a_rule_the_page_has_in_the_same_layer_is_not_added_but_an_isolated_copy_is() {
+        // The page's own `.px-2` stays where it is (before its `md:` variant); the part's isolated `.d1c0-gap-4` has
+        // no rule on the page, though the page has `.gap-4`.
+        let source = "<style>@layer utilities { .px-2 { padding: 8px; } .d1c0-gap-4 { gap: 1rem; } }</style>";
+        let target = "<style>@layer utilities { .px-2 { padding: 8px; } .gap-4 { gap: 1rem; } .md\\:px-4 { padding: 16px; } }</style>";
+        assert_eq!(
+            css_for(r#"<i class="px-2 d1c0-gap-4"></i>"#, source, target).unwrap(),
+            "@layer utilities {.d1c0-gap-4 { gap: 1rem; }}"
+        );
+        // In another layer, it's not the page's rule.
+        let other = "<style>@layer base { .px-2 { padding: 8px; } }</style>";
+        assert!(
+            css_for(r#"<i class="px-2"></i>"#, source, other)
+                .unwrap()
+                .contains("@layer utilities {.px-2 { padding: 8px; }}")
+        );
+    }
+
+    #[test]
     fn reads_tailwind_layers_past_escaped_quotes() {
         // Tailwind v4: one `@layer utilities` holding escaped quotes, comments and nested at-rules.
         let part = r#"<div class="px-2 hover:bg-x"></div>"#;
@@ -482,6 +527,14 @@ mod tests {
         );
         assert_eq!(compose(html, "missing", "div", "", "").unwrap(), None);
         assert!(compose("<div>anchor", "anchor", "div", "", "").is_err());
+    }
+
+    #[test]
+    fn escaped_quotes_in_selectors_do_not_hide_later_rules() {
+        // Tailwind writes `content-['']` as `.content-\[\'\'\]`: outside a string, so not a quote.
+        let source = "<style>@layer utilities {.before\\:content-\\[\\\"\\\"\\]::before { content: \"\"; }\n.x-gap-4 { gap: 1rem; }}</style>";
+        let css = css_for("<div class=\"x-gap-4\"></div>", source, "").unwrap();
+        assert!(css.contains(".x-gap-4 { gap: 1rem; }"), "{css}");
     }
 
     #[test]
