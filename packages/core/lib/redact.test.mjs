@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shape, redactor, redactElements } from './redact.mjs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { shape, redactor, redactElements, writeRedact } from './redact.mjs';
+
+test('writing redact.json lists it in the demo\'s .gitignore, once', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'scenecast-redact-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, '.gitignore'), '.out/\n');
+  writeRedact(dir, { text: [{ from: 'Contoso 4471' }] });
+  writeRedact(dir, { text: [] });
+  assert.equal(readFileSync(join(dir, '.gitignore'), 'utf8').split('\n').filter(l => l === 'redact.json').length, 1);
+});
 import { elementEnd } from '@stuntdouble/capture/compose.mjs';
 
 test('shape: same shape, same every time, never the original, as the Rust half', () => {

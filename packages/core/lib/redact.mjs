@@ -12,7 +12,7 @@
 // redact.rs) paints the regions' image pixels solid, swaps every other form of each text (any case, entities,
 // URL-encoded, JSON-escaped) in every built file, and fails the build if any form is left. No blur, no overlay: what
 // was there is gone.
-import { readFileSync, existsSync, statSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, readdirSync, appendFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { overrides } from './text-rules.mjs';
@@ -27,7 +27,14 @@ export function readRedact(dir) {
   const v = JSON.parse(readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
   return { version: 1, ...v, text: v.text || [], elements: v.elements || [], regions: v.regions || [] };
 }
-export const writeRedact = (dir, v) => writeJsonAtomic(join(dir, REDACT_JSON), { version: 1, text: v.text || [], elements: v.elements || [], regions: v.regions || [] });
+// redact.json holds the originals: whatever writes it makes sure the demo's .gitignore keeps it out (a demo made before
+// the template listed it too).
+export function ignoreRedact(dir) {
+  const f = join(dir, '.gitignore'), t = existsSync(f) ? readFileSync(f, 'utf8') : '';
+  if (t.split(/\r?\n/).some(l => ['redact.json', '/redact.json'].includes(l.trim()))) return;
+  appendFileSync(f, `${t && !t.endsWith('\n') ? '\n' : ''}# What was redacted (it holds the originals): kept on this computer only.\n${REDACT_JSON}\n`);
+}
+export const writeRedact = (dir, v) => (ignoreRedact(dir), writeJsonAtomic(join(dir, REDACT_JSON), { version: 1, text: v.text || [], elements: v.elements || [], regions: v.regions || [] }));
 
 // Problems with a redact.json (the editor's server checks before it writes).
 export function checkRedact(v) {

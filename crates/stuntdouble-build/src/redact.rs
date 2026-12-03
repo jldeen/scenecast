@@ -953,8 +953,35 @@ pub fn add_text(dir: &Path, from: &str, block: bool) -> Result<bool, RedactError
     }
     list.push(mark);
     let text = serde_json::to_string_pretty(&v).expect("marks serialize");
+    ignore_redact(dir)?;
     fs::write(&path, format!("{text}\n")).map_err(|e| io(&path, e))?;
     Ok(true)
+}
+
+/// `redact.json` holds the originals: whatever writes it makes sure the demo's `.gitignore` keeps it out (a demo made
+/// before the template listed it too).
+pub fn ignore_redact(dir: &Path) -> Result<(), RedactError> {
+    let path = dir.join(".gitignore");
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io(&path, e)),
+    };
+    if text
+        .lines()
+        .any(|l| matches!(l.trim(), "redact.json" | "/redact.json"))
+    {
+        return Ok(());
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let add = format!(
+        "{text}{sep}# What was redacted (it holds the originals): kept on this computer only.\n{REDACT_JSON}\n"
+    );
+    fs::write(&path, add).map_err(|e| io(&path, e))
 }
 
 /// The check's report (`.out/redact-report.json`): how many marks, where any were found, by label.
@@ -1180,6 +1207,17 @@ pub fn paint_images(data: &Path, marks: &Marks) -> Result<usize, RedactError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_a_mark_keeps_redact_json_out_of_git() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".gitignore"), ".out/").unwrap();
+        add_text(dir.path(), "Contoso 4471", false).unwrap();
+        add_text(dir.path(), "Fabrikam 12", false).unwrap();
+        let ignore = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+        assert!(ignore.starts_with(".out/\n#"), "{ignore}");
+        assert_eq!(ignore.lines().filter(|l| *l == "redact.json").count(), 1);
+    }
 
     #[test]
     fn shape_keeps_letters_digits_case_and_punctuation() {
