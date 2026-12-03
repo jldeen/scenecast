@@ -80,6 +80,18 @@ presenter guide's notes again from the script and checks the guide.
 
 `scenecast release --push` once at the end (the full checklist, then commit and push), not after every tweak.
 
+## Who's presenting, redaction, quick record
+
+- **Someone else presents**: `scenecast presenter "Name"` (or **Who's presenting?** on Present, or `?presenter=Name`
+  in the link). No rebuild. Story characters who must keep their names go in presenter.json `keep`
+  (`scenecast presenter --keep "Name"`). `scenecast presenter` alone says who's recorded and who's set.
+- **Hide something for good**: only what the user marks. `scenecast record redact "text"` while recording, or the
+  editor's Redact (text, element, region), or `redact.json`. The build replaces it with neutral text of the same shape
+  or a solid block; never blur. Don't redact anything the user didn't ask for, and don't rename anything they didn't
+  ask for: names, emails, tenant IDs and addresses stay as captured.
+- **Quick record**: in the separate browser, demo.json `capture.quick: true` (or `record start --quick`). Side states
+  are captured in background windows while the recording goes on. Chat screens behind a send are swept at stop.
+
 ## New demo
 
 ### 0 · Scope (ask, one question at a time, with ask_user)
