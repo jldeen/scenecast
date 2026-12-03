@@ -305,7 +305,7 @@ the replica shows exactly what was captured. Nothing is blurred or covered up: w
   CSS `url()` that has it gets a segment of the same shape, so the link still looks real on hover.
 - **An element:** **Element**, then click it. It becomes a solid block of the same size, with none of its content or
   attributes; its own text and labels go everywhere else too.
-- **A region:** **Region**, then drag a box. What's wholly inside is blocked, the text it crosses is swapped, and the
+- **A region:** **Region**, then drag a box. What's wholly inside is blocked, the text wholly inside it is swapped, and the
   pixels of any image under it are painted solid in the image file itself.
 
 Marks live in the demo's `redact.json`, on this computer only (it holds the originals: new projects keep it out of git,

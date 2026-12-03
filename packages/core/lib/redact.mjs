@@ -226,11 +226,17 @@ export function redactor(v, { elementEnd }) {
   const block = new Set((v.text || []).filter(t => t.as === 'block').map(t => t.from.trim().toLowerCase()));
   const to = new Map(list.map(o => [o, shape(o)]));
   // Across tags and quote forms, as the text rules match ("Contoso <b>4471</b>"): visible text.
-  const R = overrides(list.map(o => ({ id: 'redact', text: [o, block.has(o.toLowerCase()) ? OPEN + to.get(o) + CLOSE : to.get(o)], optional: true, check: false })), { elementEnd });
+  const R = overrides(list.map(o => ({ id: 'redact', text: [o, block.has(o.toLowerCase()) ? OPEN + to.get(o) + CLOSE : to.get(o)], word: true, optional: true, check: false })), { elementEnd });
   // Then any case, as written or HTML-escaped, anywhere in the markup (attributes, styles, URLs).
+  // Whole words only, any case (Unicode: "JÜRGEN" too), never in CSS code or class names (protectedZones).
   const forms = list.flatMap(o => [[o, to.get(o)], [htmlEsc(o), htmlEsc(to.get(o))], [encodeURIComponent(o), encodeURIComponent(to.get(o))]]).filter(([a], i, all) => all.findIndex(x => x[0] === a) === i);
-  const re = forms.length ? new RegExp(forms.map(([a]) => esc(a)).join('|'), 'gi') : null;
-  const swap = s => re ? s.replace(re, m => { const f = forms.find(([a]) => a.toLowerCase() === m.toLowerCase()); return f ? inCase(m, f[1]) : m; }) : s;
+  const W = /[\p{L}\p{N}]/u;
+  const re = forms.length ? new RegExp(forms.map(([a]) => (W.test(a[0]) ? '(?<![\\p{L}\\p{N}])' : '') + esc(a) + (W.test(a.at(-1)) ? '(?![\\p{L}\\p{N}])' : '')).join('|'), 'giu') : null;
+  const swap = (s, css = false) => {
+    if (!re) return s;
+    const zones = protectedZones(s, css);
+    return s.replace(re, (m, at) => { if (inZone(zones, at, at + m.length)) return m; const f = forms.find(([a]) => a.toLowerCase() === m.toLowerCase()); return f ? inCase(m, f[1]) : m; });
+  };
   const blocks = s => s.includes(OPEN) ? s.replace(/\uE000([^\uE001]*)\uE001/g, (m, t) => `<span data-sc-redacted="text" style="${BLOCK_STYLE}">${t}</span>`).replace(/[\uE000\uE001]/g, '') : s;
   // A streamed frame cut inside a mark: the start of it at the end of a text node goes to the start of its shape.
   function cut(s) {
@@ -261,6 +267,50 @@ export function redactor(v, { elementEnd }) {
 // build and every export run). [{ file, offset, mark: label, form }]: never the text.
 const lowerAscii = buf => { const b = Buffer.from(buf); for (let i = 0; i < b.length; i++) if (b[i] >= 65 && b[i] <= 90) b[i] += 32; return b; };
 const jsonAscii = s => [...JSON.stringify(s).slice(1, -1)].map(c => c.codePointAt(0) > 127 ? c.split('').map(u => '\\u' + u.charCodeAt(0).toString(16).padStart(4, '0')).join('') : c === '/' ? '\\/' : c).join('');
+// Where a mark is never swapped or looked for: CSS code (property names, values, selectors: "Max" must not touch
+// max-width) and class names; CSS strings and url(…) are text like any other. css: the whole text is CSS. The same as
+// protected() in crates/stuntdouble-build/src/redact.rs. [start, end) pairs, in the text's own offsets.
+export function protectedZones(text, css = false) {
+  const out = [];
+  const code = (t, base) => {
+    let i = 0, from = 0;
+    while (i < t.length) {
+      const c = t[i];
+      if (c === '"' || c === "'") {
+        out.push([base + from, base + i + 1]);
+        let j = i + 1; while (j < t.length && t[j] !== c) j += t[j] === '\\' ? 2 : 1;
+        i = Math.min(j, t.length); from = i; i++; continue;
+      }
+      if (t.slice(i, i + 4).toLowerCase() === 'url(') {
+        out.push([base + from, base + i + 4]);
+        let j = i + 4; while (t[j] === ' ') j++;
+        if (t[j] === '"' || t[j] === "'") { i = j; from = j; continue; }
+        while (j < t.length && t[j] !== ')') j++;
+        i = j; from = j; continue;
+      }
+      i++;
+    }
+    out.push([base + from, base + t.length]);
+  };
+  if (css) { code(text, 0); return out; }
+  const low = text.toLowerCase();
+  for (let at = 0, p; (p = low.indexOf('<style', at)) >= 0;) {
+    const gt = low.indexOf('>', p); if (gt < 0) break;
+    const body = gt + 1, e = low.indexOf('</style', body), end = e < 0 ? low.length : e;
+    code(text.slice(body, end), body); at = Math.max(end, body); if (at >= low.length) break;
+  }
+  for (const attr of [' style="', ' class="', " style='", " class='"]) {
+    const q = attr.at(-1);
+    for (let at = 0, p; (p = low.indexOf(attr, at)) >= 0;) {
+      const v = p + attr.length, e = low.indexOf(q, v), end = e < 0 ? low.length : e;
+      if (attr.includes('class')) out.push([v, end]); else code(text.slice(v, end), v);
+      at = end;
+    }
+  }
+  return out;
+}
+const inZone = (zones, s, e) => zones.some(([a, b]) => s < b && e > a);
+
 function forms(o) {
   const url = encodeURIComponent(o);
   return [o, htmlEsc(o), htmlEsc(o).replace(/&#39;/g, '&#x27;'), htmlEsc(o).replace(/&#39;/g, '&apos;'), url, url.replace(/%20/g, '+'), url.replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29'), JSON.stringify(o).slice(1, -1), jsonAscii(o), o.replace(/ /g, '\u00a0')];
@@ -277,16 +327,25 @@ function base64Cores(s) {
   return [...out];
 }
 export function findLeaks(roots, list) {
+  const W = /[\p{L}\p{N}]/u;
+  // As marked, all small and all capitals (an ASCII fold doesn't reach "Ü"), each in every encoding; whole words.
   const needles = list.flatMap(o => [
-    ...[...new Set(forms(o).map(f => f.toLowerCase()))].map(f => ({ o, find: lowerAscii(Buffer.from(f, 'utf8')), fold: true })),
+    ...[...new Map([o, o.toLowerCase(), o.toUpperCase()].flatMap(forms).map(f => [f.toLowerCase(), f])).values()].map(f => ({ o, find: lowerAscii(Buffer.from(f, 'utf8')), fold: true, word: [W.test(f[0]), W.test(f.at(-1))] })),
     ...[...new Set([o, o.toLowerCase(), o.toUpperCase()].flatMap(base64Cores))].map(f => ({ o, find: Buffer.from(f), fold: false })),
   ]);
   const out = [];
   const scan = (name, bytes) => {
     const text = bytes.toString('latin1');
     for (const m of text.matchAll(MARKER)) out.push({ file: name, offset: m.index, mark: 'a redaction marker', form: 'marker' });
-    const low = lowerAscii(bytes);
-    for (const n of needles) { const hay = n.fold ? low : bytes; for (let i = hay.indexOf(n.find); i >= 0; i = hay.indexOf(n.find, i + n.find.length)) out.push({ file: name, offset: i, mark: label(n.o), form: n.fold ? 'text' : 'base64' }); }
+    const low = lowerAscii(bytes), zones = protectedZones(text, /\.css$/i.test(name));
+    const wordAt = (i, e, [a, b]) => !(a && W.test([...bytes.subarray(Math.max(0, i - 4), i).toString('utf8')].at(-1) || '')) && !(b && W.test([...bytes.subarray(e, e + 4).toString('utf8')][0] || ''));
+    for (const n of needles) {
+      const hay = n.fold ? low : bytes;
+      for (let i = hay.indexOf(n.find); i >= 0; i = hay.indexOf(n.find, i + n.find.length)) {
+        if (n.fold && (!wordAt(i, i + n.find.length, n.word) || inZone(zones, i, i + n.find.length))) continue;
+        out.push({ file: name, offset: i, mark: label(n.o), form: n.fold ? 'text' : 'base64' });
+      }
+    }
   };
   const walk = (p, name) => {
     let st; try { st = statSync(p); } catch (e) { return; }

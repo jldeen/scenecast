@@ -468,6 +468,131 @@ struct Needle {
     /// Matched in any (ASCII) case; base64 is matched exactly.
     fold: bool,
     mark: usize,
+    /// Its first and last characters are letters or digits: a match must not have one right before or after it
+    /// ("Max" is not in "Maximize").
+    word: (bool, bool),
+}
+
+fn word_edges(s: &str) -> (bool, bool) {
+    (
+        s.chars().next().is_some_and(char::is_alphanumeric),
+        s.chars().last().is_some_and(char::is_alphanumeric),
+    )
+}
+
+/// The character just before `at` and the one at `at` in bytes that may be UTF-8.
+fn char_before(hay: &[u8], at: usize) -> Option<char> {
+    (1..=4.min(at)).find_map(|k| {
+        std::str::from_utf8(&hay[at - k..at])
+            .ok()
+            .and_then(|t| t.chars().next().filter(|_| t.chars().count() == 1))
+    })
+}
+fn char_at(hay: &[u8], at: usize) -> Option<char> {
+    (1..=4.min(hay.len().saturating_sub(at))).find_map(|k| {
+        std::str::from_utf8(&hay[at..at + k])
+            .ok()
+            .and_then(|t| t.chars().next().filter(|_| t.chars().count() == 1))
+    })
+}
+
+/// A match at `s..e` stands alone: no letter or digit against an edge of it that is a letter or digit.
+fn at_word(hay: &[u8], s: usize, e: usize, word: (bool, bool)) -> bool {
+    !(word.0 && char_before(hay, s).is_some_and(char::is_alphanumeric))
+        && !(word.1 && char_at(hay, e).is_some_and(char::is_alphanumeric))
+}
+
+/// Where a mark is never swapped or looked for: CSS itself (property names, values, selectors: "Max" must not touch
+/// `max-width`) and class names. CSS strings and `url(…)` are text like any other. `css`: the whole text is CSS.
+fn protected(text: &str, css: bool) -> Vec<(usize, usize)> {
+    fn css_code(t: &str, base: usize, out: &mut Vec<(usize, usize)>) {
+        let b = t.as_bytes();
+        let (mut i, mut from) = (0, 0);
+        while i < b.len() {
+            let open = match b[i] {
+                b'"' | b'\'' => Some(b[i]),
+                _ => None,
+            };
+            if let Some(q) = open {
+                out.push((base + from, base + i + 1));
+                let mut j = i + 1;
+                while j < b.len() && b[j] != q {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                i = j.min(b.len());
+                from = i;
+                i += 1;
+                continue;
+            }
+            if b[i..].len() >= 4 && b[i..i + 4].eq_ignore_ascii_case(b"url(") {
+                out.push((base + from, base + i + 4));
+                let mut j = i + 4;
+                while j < b.len() && b[j] == b' ' {
+                    j += 1;
+                }
+                if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
+                    i = j;
+                    from = j;
+                    continue;
+                }
+                while j < b.len() && b[j] != b')' {
+                    j += 1;
+                }
+                i = j;
+                from = j;
+                continue;
+            }
+            i += 1;
+        }
+        out.push((base + from, base + b.len()));
+    }
+    let mut out = Vec::new();
+    if css {
+        css_code(text, 0, &mut out);
+        return out;
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(p) = lower[at..].find("<style") {
+        let start = at + p;
+        let Some(gt) = lower[start..].find('>') else {
+            break;
+        };
+        let body = start + gt + 1;
+        let end = lower[body..]
+            .find("</style")
+            .map_or(lower.len(), |e| body + e);
+        css_code(&text[body..end], body, &mut out);
+        at = end.max(body);
+        if at >= lower.len() {
+            break;
+        }
+    }
+    for attr in [" style=\"", " class=\"", " style='", " class='"] {
+        let q = attr.as_bytes()[attr.len() - 1] as char;
+        let mut at = 0;
+        while let Some(p) = lower[at..].find(attr) {
+            let v = at + p + attr.len();
+            let end = lower[v..].find(q).map_or(lower.len(), |e| v + e);
+            if attr.contains("class") {
+                out.push((v, end));
+            } else {
+                css_code(&text[v..end], v, &mut out);
+            }
+            at = end;
+        }
+    }
+    out
+}
+
+fn is_css(name: &str) -> bool {
+    name.rsplit('.')
+        .next()
+        .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+}
+
+fn in_zone(zones: &[(usize, usize)], s: usize, e: usize) -> bool {
+    zones.iter().any(|&(a, b)| s < b && e > a)
 }
 
 fn base64_cores(bytes: &[u8]) -> Vec<String> {
@@ -500,18 +625,27 @@ fn needles(originals: &[String], with_base64: bool) -> Vec<Needle> {
     for (mark, original) in originals.iter().enumerate() {
         let to = shape(original);
         let mut seen: Vec<Vec<u8>> = Vec::new();
-        for (find, rep) in encodings(original).into_iter().zip(encodings(&to)) {
-            let find = find.to_ascii_lowercase().into_bytes();
-            if seen.contains(&find) {
-                continue;
+        // As marked, all small and all capitals (an ASCII fold doesn't reach "Ü"), each in every encoding.
+        for (o, t) in [
+            (original.clone(), to.clone()),
+            (original.to_lowercase(), to.to_lowercase()),
+            (original.to_uppercase(), to.to_uppercase()),
+        ] {
+            for (find, rep) in encodings(&o).into_iter().zip(encodings(&t)) {
+                let word = word_edges(&find);
+                let find = find.to_ascii_lowercase().into_bytes();
+                if seen.contains(&find) {
+                    continue;
+                }
+                seen.push(find.clone());
+                list.push(Needle {
+                    find,
+                    to: rep,
+                    fold: true,
+                    mark,
+                    word,
+                });
             }
-            seen.push(find.clone());
-            list.push(Needle {
-                find,
-                to: rep,
-                fold: true,
-                mark,
-            });
         }
         if with_base64 {
             for v in [
@@ -525,6 +659,7 @@ fn needles(originals: &[String], with_base64: bool) -> Vec<Needle> {
                         to: String::new(),
                         fold: false,
                         mark,
+                        word: (false, false),
                     });
                 }
             }
@@ -574,7 +709,9 @@ fn in_case(matched: &str, to: &str) -> String {
 
 /// Every form of every mark in `text` replaced by the same form of its neutral text. Returns the text and how many
 /// were replaced.
-pub fn redact_text(text: &str, originals: &[String]) -> (String, usize) {
+/// `css`: the text is a stylesheet (only its strings and `url()`s are text). Whole words only, and never in CSS code or
+/// class names ([`protected`]).
+pub fn redact_text(text: &str, originals: &[String], css: bool) -> (String, usize) {
     let mut out = text.to_owned();
     let mut n = 0;
     for needle in needles(originals, false) {
@@ -583,11 +720,16 @@ pub fn redact_text(text: &str, originals: &[String]) -> (String, usize) {
         if hits.is_empty() {
             continue;
         }
+        let zones = protected(&out, css);
         let mut next = String::with_capacity(out.len());
         let mut last = 0;
         for s in hits {
             let e = s + needle.find.len();
-            if !out.is_char_boundary(s) || !out.is_char_boundary(e) {
+            if !out.is_char_boundary(s)
+                || !out.is_char_boundary(e)
+                || !at_word(lower.as_bytes(), s, e, needle.word)
+                || in_zone(&zones, s, e)
+            {
                 continue;
             }
             next.push_str(&out[last..s]);
@@ -626,7 +768,7 @@ pub fn redact_tree(root: &Path, originals: &[String]) -> Result<(usize, usize), 
         if text.contains('\0') {
             continue;
         }
-        let (out, n) = redact_text(text, originals);
+        let (out, n) = redact_text(text, originals, is_css(&path.to_string_lossy()));
         if n > 0 {
             fs::write(&path, out).map_err(|e| io(&path, e))?;
             files += 1;
@@ -671,10 +813,28 @@ fn scan_bytes(
             form: "marker",
         });
     }
+    scan_marks(name, bytes, list, originals, out);
+}
+
+/// The same places the swap looks (whole words, not CSS code or class names), so the check and the swap agree.
+fn scan_marks(
+    name: &str,
+    bytes: &[u8],
+    list: &[Needle],
+    originals: &[String],
+    out: &mut Vec<Leak>,
+) {
     let lower = bytes.to_ascii_lowercase();
+    let zones = std::str::from_utf8(bytes)
+        .map(|t| protected(t, is_css(name)))
+        .unwrap_or_default();
     for n in list {
         let hay = if n.fold { &lower[..] } else { bytes };
         for offset in find_all(hay, &n.find) {
+            let end = offset + n.find.len();
+            if n.fold && (!at_word(hay, offset, end, n.word) || in_zone(&zones, offset, end)) {
+                continue;
+            }
             out.push(Leak {
                 file: name.to_owned(),
                 offset,
@@ -750,6 +910,16 @@ pub fn find_leaks(roots: &[PathBuf], originals: &[String]) -> Result<Vec<Leak>, 
         }
     }
     Ok(out)
+}
+
+/// Each place any form of any mark is in one file's bytes (`name` names it in the report), as [`find_leaks`] looks,
+/// but not for markers: for files that aren't a build (a shared demo's own files).
+pub fn marks_in(name: &str, bytes: &[u8], originals: &[String]) -> Vec<Leak> {
+    let mut out = Vec::new();
+    if !originals.is_empty() {
+        scan_marks(name, bytes, &needles(originals, true), originals, &mut out);
+    }
+    out
 }
 
 /// Adds a text mark to the demo's `redact.json` (made if there's none). False when it was already there.
@@ -1033,7 +1203,7 @@ mod tests {
     fn every_form_is_swapped_and_found() {
         let originals = vec!["Jessica's Contoso".to_owned()];
         let text = "a Jessica's Contoso b JESSICA'S CONTOSO c Jessica&#39;s Contoso d Jessica%27s%20Contoso e Jessica's+Contoso";
-        let (out, n) = redact_text(text, &originals);
+        let (out, n) = redact_text(text, &originals, false);
         assert_eq!(n, 5, "{out}");
         assert!(!out.to_lowercase().contains("contoso"), "{out}");
         let tmp = tempfile::tempdir().unwrap();
@@ -1076,6 +1246,42 @@ mod tests {
         assert_eq!(neutral("seth@example.com"), "vdkv@hjtiyyz.zbw");
         assert_eq!(neutral(guid), "d2f77096-6764-10b5-0682-38230b4b3d1c");
         assert_eq!(t, "5a2QcJLcLw3jjqfGNMEZ4e%3D%3D");
+    }
+
+    #[test]
+    fn whole_words_only_and_never_css_code_or_class_names() {
+        let originals = vec!["Max".to_owned()];
+        let html = r#"<style>.x{max-width:9px;content:"Max"}</style><p class="Max max-w" style="max-width:3px;background:url(/Max.png)">Max Maximize max</p>"#;
+        let (out, n) = redact_text(html, &originals, false);
+        let to = shape("Max");
+        assert_eq!(n, 4, "{out}");
+        assert!(
+            out.contains("max-width:9px")
+                && out.contains("max-width:3px")
+                && out.contains(r#"class="Max max-w""#)
+                && out.contains("Maximize")
+                && out.contains(&format!(r#"content:"{to}""#))
+                && out.contains(&format!("url(/{to}.png)"))
+                && out.contains(&format!(">{to} Maximize {}<", to.to_lowercase())),
+            "{out}"
+        );
+        let (css, _) = redact_text(".a{max-height:1px}", &originals, true);
+        assert_eq!(css, ".a{max-height:1px}");
+        // The check looks the same way: what's left (CSS, class names, "Maximize") isn't a leak.
+        assert!(marks_in("a.html", out.as_bytes(), &originals).is_empty());
+        assert_eq!(marks_in("a.html", b"<b>Max</b>", &originals).len(), 1);
+    }
+
+    #[test]
+    fn capitals_beyond_ascii_are_found_and_swapped() {
+        let originals = vec!["Jürgen Müller".to_owned()];
+        let (out, n) = redact_text("<p>JÜRGEN MÜLLER, jürgen müller</p>", &originals, false);
+        assert_eq!(n, 2, "{out}");
+        assert!(!out.to_lowercase().contains("müller"), "{out}");
+        assert_eq!(
+            marks_in("a.txt", "x JÜRGEN MÜLLER".as_bytes(), &originals).len(),
+            1
+        );
     }
 
     #[test]

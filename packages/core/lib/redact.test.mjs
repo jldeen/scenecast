@@ -58,3 +58,24 @@ test('neutral: same shape, known again, the same as the Rust half; markers are f
   assert.ok(t.endsWith('%3D') && t.length === 25 && isNeutral(t), t);
   assert.equal(('<a href="?tid=[REDACTED]">' + '%5bRedacted%5D &lt;redacted&gt; (removed)').match(MARKER).length, 3);
 });
+
+test('whole words only, never CSS code or class names; capitals beyond ASCII', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { findLeaks } = await import('./redact.mjs');
+  const R = redactor({ text: [{ from: 'Max' }, { from: 'Jürgen Müller' }] }, { elementEnd });
+  const to = shape('Max');
+  const out = R.html('<style>.x{max-width:9px;content:"Max"}</style><p class="Max max-w" style="max-width:3px">Max Maximize max</p><p>JÜRGEN MÜLLER</p>');
+  assert.ok(out.includes('max-width:9px') && out.includes('max-width:3px') && out.includes('class="Max max-w"') && out.includes('Maximize'), out);
+  assert.ok(out.includes(`content:"${to}"`) && out.includes(`>${to} Maximize ${to.toLowerCase()}<`), out);
+  assert.ok(!/müller/i.test(out), out);
+  const dir = mkdtempSync(join(tmpdir(), 'redact-test-'));
+  try {
+    writeFileSync(join(dir, 'a.html'), out);
+    writeFileSync(join(dir, 'b.css'), '.a{max-height:1px}');
+    assert.deepEqual(findLeaks([dir], ['Max', 'Jürgen Müller']), []);
+    writeFileSync(join(dir, 'c.txt'), 'x JÜRGEN MÜLLER <b>Max</b>');
+    assert.equal(findLeaks([dir], ['Max', 'Jürgen Müller']).length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

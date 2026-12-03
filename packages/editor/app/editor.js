@@ -256,7 +256,7 @@ export default function editor(api) {
     return r;
   }
   const redactElementAt = (x, y) => redactElement(elementAt(x, y));
-  // A box (x, y, w, h in the window): the elements wholly inside it blocked, the text it crosses swapped, and the
+  // A box (x, y, w, h in the window): the elements wholly inside it blocked, the text wholly inside it swapped, and the
   // pixels of each image under it painted solid in the image itself.
   async function redactRegion(box) {
     const c = cur(), fr = frameRect(), doc = c.doc;
@@ -275,7 +275,7 @@ export default function editor(api) {
       images.push({ src, x: (x0 - r.left) * sx, y: (y0 - r.top) * sy, w: (x1 - x0) * sx, h: (y1 - y0) * sy, img });
     }
     const texts = new Set(); const w = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-    for (let t; (t = w.nextNode());) { if (els.some(e => e.contains(t))) continue; const rg = doc.createRange(); rg.selectNodeContents(t); if ([...rg.getClientRects()].some(meets)) { const v = norm(t.data).trim(); if (v.length >= 3 && v.length <= 300) texts.add(v); } }
+    for (let t; (t = w.nextNode());) { if (els.some(e => e.contains(t))) continue; const rg = doc.createRange(); rg.selectNodeContents(t); const rs = [...rg.getClientRects()].filter(r => r.width > 0 && r.height > 0); if (rs.length && rs.every(inside)) { const v = norm(t.data).trim(); if (v.length >= 3 && v.length <= 300) texts.add(v); } }
     const marks = els.map(markOf), snap = snapOf(doc);
     st.pick = null;
     const r = await redactPost({ region: { snap, rect: R, elements: marks, texts: [...texts], images: images.map(({ img, ...i }) => i) } }, 'that region');
