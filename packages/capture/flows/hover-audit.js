@@ -41,6 +41,8 @@ const move = (x, y, steps = 2) => p.mouse.move(off.x + x, off.y + y, { steps });
 // within max ms. A tooltip has a hide delay of its own (Fluent's, 250 ms), so this waits for it rather than for the
 // page to be quiet (it was quiet already: nothing had changed since the tooltip showed).
 async function untilUndone(readSig, during, max, wait) { for (let waited = 0; ; waited += 80) { if ((await readSig()) !== during) return true; if (waited >= max) return false; await wait(80); } }
+// The hover's changes (signatures while hovered) still there once the pointer has left and the page has settled.
+function stayedSigs(was, now) { return was.filter(x => now.has(x)); }
 const quiet = async (ms, max) => { const s = Date.now(); while (Date.now() - s < max) { if ((await ev(() => window.__d1h.quietFor())) >= ms) return true; await H.poll(60); } return false; };
 const t0 = Date.now();
 const out = { page: ARGS.page, n: 0, tried: 0, steps: [], neutral: null, floor: {}, floorMissKeys: [], floorTries: [], cards: [], floorMs: 0 };
@@ -193,26 +195,41 @@ for (let step = 0; step <= steps; step++) {
         if (first === null) { await floorMiss('nothing showed'); atRest = (await ev(() => window.__d1h.count())) === 0; continue; }
       }
       if (!res) { await miss("what it showed couldn't be read"); continue; }
-      const during = await ev(() => window.__d1h.sig());
-      const ser = await f.evaluate(H.SERX({ parts: '[data-d1-hpart]' }));
-      await ev(() => window.__d1h.unmark());
-      try { await H.fetchResources(p, [{ urls: ser.urls, frame: f }]); } catch (e) {}
-      // A picture of the hover (the element and whatever it showed), for the side-by-side check.
-      const boxes = [res.anchorRect, ...(res.portals || []).map(q => q.pos ? q.pos.rect : q.rect), ...(res.portals || []).map(q => q.triggerRect)].filter(b => b && b.w > 0 && b.h > 0);
-      let shot = null;
-      if (boxes.length) {
-        const x0 = Math.max(0, Math.min(...boxes.map(b => b.x)) - 40 + off.x), y0 = Math.max(0, Math.min(...boxes.map(b => b.y)) - 40 + off.y);
-        const x1 = Math.min(off.x + vw[0], Math.max(...boxes.map(b => b.x + b.w)) + 40 + off.x), y1 = Math.min(off.y + vw[1], Math.max(...boxes.map(b => b.y + b.h)) + 40 + off.y);
-        if (x1 - x0 > 4 && y1 - y0 > 4) { try { shot = (await p.screenshot({ clip: { x: x0, y: y0, width: Math.min(x1 - x0, 1900), height: Math.min(y1 - y0, 1060) }, timeout: 20000 })).toString('base64'); res.shotClip = { x: x0 - off.x, y: y0 - off.y, w: x1 - x0, h: y1 - y0 }; } catch (e) {} }
+      // What stays when the pointer leaves wasn't the hover's: the page changing by itself meanwhile (an error banner
+      // arriving, columns measured again). All of it: not a hover. Some of it: the hover is read again without it. A
+      // tooltip goes a moment after the pointer leaves (its own hide delay), so the page gets time to undo it.
+      let ser = null, shot = null, churned = false;
+      for (let pass = 0; ; pass++) {
+        ser = await f.evaluate(H.SERX({ parts: '[data-d1-hpart]' }));
+        await ev(() => window.__d1h.unmark());
+        const during = await ev(() => window.__d1h.sig());
+        try { await H.fetchResources(p, [{ urls: ser.urls, frame: f }]); } catch (e) {}
+        // A picture of the hover (the element and whatever it showed), for the side-by-side check.
+        const boxes = [res.anchorRect, ...(res.portals || []).map(q => q.pos ? q.pos.rect : q.rect), ...(res.portals || []).map(q => q.triggerRect)].filter(b => b && b.w > 0 && b.h > 0);
+        if (boxes.length) {
+          const x0 = Math.max(0, Math.min(...boxes.map(b => b.x)) - 40 + off.x), y0 = Math.max(0, Math.min(...boxes.map(b => b.y)) - 40 + off.y);
+          const x1 = Math.min(off.x + vw[0], Math.max(...boxes.map(b => b.x + b.w)) + 40 + off.x), y1 = Math.min(off.y + vw[1], Math.max(...boxes.map(b => b.y + b.h)) + 40 + off.y);
+          if (x1 - x0 > 4 && y1 - y0 > 4) { try { shot = (await p.screenshot({ clip: { x: x0, y: y0, width: Math.min(x1 - x0, 1900), height: Math.min(y1 - y0, 1060) }, timeout: 20000 })).toString('base64'); res.shotClip = { x: x0 - off.x, y: y0 - off.y, w: x1 - x0, h: y1 - y0 }; } catch (e) {} }
+        }
+        await move(...out.neutral);
+        await untilUndone(() => ev(() => window.__d1h.sig()), during, ARGS.leaveMs || 2500, ms => H.poll(ms));
+        await quiet(250, 1500);
+        const was = during.split('|').filter(Boolean), now = new Set((await ev(() => window.__d1h.sig())).split('|'));
+        const kept = stayedSigs(was, now);
+        if (kept.length && kept.length < was.length && !pass) {
+          await ev(k => { for (const x of k) window.__d1h.noiseSigs.add(x); }, kept);
+          if (!(await fresh(c))) { churned = true; break; }
+          await move(c.x, c.y); s = Date.now();
+          if ((await waitShow(ARGS.waitMs || 1300)) === null) { churned = true; break; }
+          res = await settleRead();
+          if (!res) { churned = true; break; }
+          continue;
+        }
+        churned = kept.length > 0;
+        break;
       }
-      // Changes that all stay when the pointer leaves weren't the hover's: the page changing by itself meanwhile (an
-      // error banner arriving, a column resizing). Not a hover.
-      // A tooltip goes a moment after the pointer leaves (its own hide delay): the page has time to undo it.
-      await move(...out.neutral);
-      const stayed = !(await untilUndone(() => ev(() => window.__d1h.sig()), during, ARGS.leaveMs || 2500, ms => H.poll(ms)));
-      await quiet(250, 1500);
       await ev(() => window.__d1h.takeRest()); atRest = true;
-      if (stayed) { out.churn = (out.churn || 0) + 1; await miss('what changed stayed after the pointer left'); continue; }
+      if (churned) { out.churn = (out.churn || 0) + 1; await miss('what changed stayed after the pointer left'); continue; }
       await H.post('/hover', { page: ARGS.page, n: out.n, firstMs: first, farMs, cand: c, step, res, parts: ser.parts, urls: ser.urls, inline: ser.inline, shot, frameUrl: f.url().split('?')[0], frameOff: off, viewport: vw });
       out.n++;
       // Its card's words: each popup's, and what changed in place.
