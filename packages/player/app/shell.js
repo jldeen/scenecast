@@ -7,7 +7,7 @@ import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
-import { relaxSel, layoutOnlyOp } from './select.js';
+import { relaxSel, layoutOnlyOp, cssNotOnPage } from './select.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -551,7 +551,7 @@ function hvCss(doc, app, page, enable = true) {
   if (!css || !doc.head) return;
   const was = doc.head.querySelector(`style[data-d1-hover="${page}"]`);
   if (was) { if (enable && was.sheet && was.sheet.disabled) was.sheet.disabled = false; return; }
-  const s = doc.createElement('style'); s.setAttribute('data-d1-hover', page); s.textContent = css; doc.head.appendChild(s);
+  const s = doc.createElement('style'); s.setAttribute('data-d1-hover', page); s.textContent = cssNotOnPage(doc, css); doc.head.appendChild(s);
   if (!enable && s.sheet) s.sheet.disabled = true;
 }
 // Every hover and click style a page can use is put in when it's prepared or morphed, switched off, and switched on
