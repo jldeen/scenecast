@@ -86,10 +86,12 @@ fn blocks(css: &str) -> Vec<&str> {
         } else if c == b'\\' {
             i += 1;
         } else if c == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            // A comment between rules is left out; one inside a selector stays in it.
+            let between = depth == 0 && css[start..i].trim_matches(js_whitespace).is_empty();
             i = css[i + 2..]
                 .find("*/")
                 .map_or(bytes.len(), |e| i + 2 + e + 1);
-            if depth == 0 {
+            if between {
                 start = (i + 1).min(bytes.len());
             }
         } else if c == b'"' || c == b'\'' {
@@ -460,10 +462,10 @@ mod tests {
 
     #[test]
     fn comments_neither_open_nor_close_a_block() {
-        let source = "<style>/* } { */ .a { color: red; } /* ' */ .b { color: blue; }</style>";
+        let source = "<style>/* } { */ .a { color: red; } /* ' */ .b { color: blue; } .c /* x */ .d { color: green; }</style>";
         assert_eq!(
-            css_for(r#"<i class="a b"></i>"#, source, "").unwrap(),
-            ".a { color: red; }\n.b { color: blue; }"
+            css_for(r#"<i class="a b d"></i>"#, source, "").unwrap(),
+            ".a { color: red; }\n.b { color: blue; }\n.c /* x */ .d { color: green; }"
         );
     }
 

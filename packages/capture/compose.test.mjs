@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { unscrollCells, cssFor } from './compose.mjs';
+import { unscrollCells, cssFor, commonStyles } from './compose.mjs';
 
 test('a cell\'s captured scroll is dropped; a list\'s stays', () => {
   const html = '<div role="grid" data-d1-scroll="40,0"><div class="c" role="gridcell" data-d1-scroll="0,16"><a>opt_1</a></div>'
@@ -24,4 +24,15 @@ test('a rule the page has in the same layer isn\'t added again; an isolated copy
   const source = '<style>@layer utilities { .px-2 { padding: 8px; } .d1c0-gap-4 { gap: 1rem; } }</style>';
   const target = '<style>@layer utilities { .px-2 { padding: 8px; } .gap-4 { gap: 1rem; } .md\\:px-4 { padding: 16px; } }</style>';
   assert.equal(cssFor('<i class="px-2 d1c0-gap-4"></i>', source, target), '@layer utilities {.d1c0-gap-4 { gap: 1rem; }}');
+});
+
+test('a comment inside a selector stays in it', () => {
+  assert.equal(cssFor('<i class="d"></i>', '<style>.c /* x */ .d { color: green; }</style>', ''), '.c /* x */ .d { color: green; }');
+});
+
+test('an app\'s hover CSS is added unless every screen of the app has it', () => {
+  const a = '<style>@layer utilities { .px-2 { padding: 8px; } .bg-x { background: red; } }</style>';
+  const b = '<style>@layer utilities { .px-2 { padding: 8px; } }</style>';
+  const source = '<style>@layer utilities { .px-2 { padding: 8px; } .bg-x { background: red; } }</style>';
+  assert.equal(cssFor('<i class="px-2 bg-x"></i>', source, commonStyles([a, b])), '@layer utilities {.bg-x { background: red; }}');
 });
