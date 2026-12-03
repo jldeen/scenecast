@@ -142,6 +142,9 @@ function prepare(doc, app) {
 // draws fallback fonts while loading whenever it judges the network slow ("Slow network is detected"), which it can
 // do even on localhost, on a cold start or on a second run in the same browser. So when a load or a morph leaves
 // fonts loading, the scroll offsets and layout rules are applied again once they've arrived (and idle() waits).
+// Two painted frames, or 100 ms where frames don't come (a background tab pauses requestAnimationFrame): a move
+// started there still finishes.
+const twoFrames = () => new Promise(r => { const t = setTimeout(r, 100); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(); })); });
 const fontWaits = new Set();
 async function afterFonts(app, redo) {
   const docs = docsOf(app.iframe.contentDocument);
@@ -155,7 +158,7 @@ async function afterFonts(app, redo) {
     for (let round = 0; round < 6 && loading.length; round++) {
       for (let i = 0; i < 20 && loading.some(d => d.fonts.status === 'loading'); i++) await Promise.all(loading.map(d => d.fonts.ready));
       redo(docs);
-      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await twoFrames();
       loading = loadingNow();
     }
   } finally { fontWaits.delete(k); }
