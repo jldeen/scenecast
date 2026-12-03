@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
-import { compileEdits, applyEdits, applyEditsJson } from '@stuntdouble/core/lib/edits.mjs';
+import { compileEdits, applyEdits, applyEditsJson, editWords } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
 import { assetSubstitute, fontFaceCss, mergeRows, refResolver } from '@stuntdouble/checks/fixer/patches.mjs';
 import { pinSchemeText } from '@stuntdouble/player/app/variants.js';
@@ -857,9 +857,7 @@ if (REDACT.list.length) for (const [app, h] of Object.entries(hoverOut)) {
   for (const k of Object.keys(h)) h[k] = walk(h[k], k);
 }
 // A control's recorded words (its text, name, label) get the demo's edits too; ids and file names stay as recorded.
-const WORDS = new Set(['text', 'name', 'label']);
-const editWords = v => Array.isArray(v) ? v.map(editWords) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, WORDS.has(k) && typeof x === 'string' ? applyEdits(x, EDITS) : editWords(x)])) : v;
-for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(editWords(h)));
+for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(editWords(h, EDITS)));
 
 // Into data/: only the files that changed are written, and the ones no longer made go.
 const changed = [], files0 = {};

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compileEdits, applyEdits } from './edits.mjs';
+import { compileEdits, applyEdits, editWords } from './edits.mjs';
 
 test('dropRow takes the older real item\'s rows out before a rename gives another its name', () => {
   const html = '<h1>contract-policy-expert</h1><table><tr><td>Name</td></tr>'
@@ -16,4 +16,10 @@ test('dropRow takes the older real item\'s rows out before a rename gives anothe
     + '<ul><li>keep</li></ul>');
   assert.equal(edits[0].n, 2);
   assert.equal(applyEdits('contract-policy-expert', edits), 'contract-policy-expert');
+});
+
+test('a side state\'s selector and label follow a rename; its ids and files stay', () => {
+  const edits = compileEdits([{ replace: ['Contract Policy Analyst', 'Contract Policy Expert'] }]);
+  const d = { id: 'click-contract-policy-analyst-0', shot: 'Contract Policy Analyst.png', name: 'Contract Policy Analyst', ctl: { sel: 'a[aria-label="Contract Policy Analyst"]' }, ctlAttrs: { 'aria-label': 'Contract Policy Analyst', title: 'Contract Policy Analyst' } };
+  assert.deepEqual(editWords(d, edits), { id: 'click-contract-policy-analyst-0', shot: 'Contract Policy Analyst.png', name: 'Contract Policy Expert', ctl: { sel: 'a[aria-label="Contract Policy Expert"]' }, ctlAttrs: { 'aria-label': 'Contract Policy Expert', title: 'Contract Policy Expert' } });
 });
