@@ -29,6 +29,7 @@ import { readPresenter } from '@stuntdouble/core/lib/presenter.mjs';
 import { comparePngs, luminance } from './compare.mjs';
 import { textOverlaps } from './overlap.mjs';
 import { renamedNames, listDupes, listsOn } from './list-dupes.mjs';
+import { staleOn } from '@stuntdouble/core/lib/stale.mjs';
 import { focusLands } from './lands.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -388,6 +389,30 @@ try {
       }
     } finally { await page.context().close(); }
     add('renames', 'Renamed names once per list', bad.length ? 'fail' : 'pass', bad.length ? bad.join('\n') : `${list.length} screens: ${names.join(', ')} once per list`);
+  } });
+
+  tasks.push({ id: 'stale', deps: [], run: async () => {
+    // ---- stale: no screen shows the product not done or failed: an error banner ("Network Error", "couldn't be
+    // loaded", "Something went wrong") or a spinner or progress bar still turning (a fail), or an empty state ("No
+    // results") where the screen should have data (a warning: a person says which). One the demo means is accepted in
+    // demo.json checks.known.
+    if (!want('stale')) return;
+    const list = Object.keys(S).filter(inScope);
+    if (!list.length) return add('stale', 'No error banners, spinners or empty screens', 'skip', 'no screen changed');
+    const bad = [], warn = [];
+    const page = await open();
+    try {
+      for (const id of list) {
+        await go(page, id);
+        const found = await page.evaluate(([a, fn]) => { const f = (0, eval)('(' + fn + ')'); const out = []; const docs = [window.d1.doc(a)]; for (let i = 0; i < docs.length; i++) for (const fr of docs[i].querySelectorAll('iframe')) { try { if (fr.contentDocument) docs.push(fr.contentDocument); } catch (e) {} } for (const d of docs) { const r = f(d); if (r) out.push(r); } return out; }, [S[id].app, staleOn.toString()]);
+        for (const r of found) {
+          const msgs = [r.error && `${id}: an error banner ("${r.error}")`, r.spinner && `${id}: a spinner still turning (${r.spinner})`].filter(Boolean);
+          for (const m of msgs) (known(m) ? warn : bad).push(m + (known(m) ? ' (known: demo.json checks.known)' : ''));
+          if (r.empty) warn.push(`${id}: an empty state ("${r.empty}"): check the real screen had nothing here`);
+        }
+      }
+    } finally { await page.context().close(); }
+    add('stale', 'No error banners, spinners or empty screens', bad.length ? 'fail' : warn.length ? 'warn' : 'pass', [...bad, ...warn].join('\n') || `${list.length} screens`);
   } });
 
   tasks.push({ id: 'render', deps: [], run: async () => {

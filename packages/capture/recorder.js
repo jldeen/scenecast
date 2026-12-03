@@ -710,6 +710,10 @@ async function recQuickOne(item) {
   recTl('quick.reach', t1, { app: A.id, state: item.state, how: got.how || undefined, why: got.why || undefined });
   if (Q.halt) { Q.queue.unshift(item); return; }
   if (!got.how) return recQuickFall(item, got.why);
+  // Not a screen that isn't done or failed (an error banner, a spinner): a spinner gets time, an error one more
+  // reach; else her tab sweeps it at record stop (what a background window saved would show the banner in the replica).
+  const stale = await recQuickSettled(W);
+  if (stale) return recQuickFall(item, `its screen in the background window showed ${stale}`);
   Q.reached[item.state] = got.how;
   rlogr(`quick: ${item.state}: in the background window by its ${got.how === 'address' ? 'address' : `steps (${got.steps})`}`);
   await recAuto(W);
@@ -766,6 +770,16 @@ async function recQuickDo(p, s) {
   else throw new Error('a step it can\'t do: ' + s.kind);
 }
 // The background window on a screen: { how: 'address' | 'steps', steps } or { why }.
+async function recQuickSettled(W) {
+  const look = () => W.page.mainFrame().evaluate(STALE_PAGE).catch(() => null);
+  for (let tries = 0, t0 = Date.now(); ; tries++) {
+    const s = await look();
+    if (!s || s.empty) return null;
+    if (s.spinner && !s.error && Date.now() - t0 < 10000) { await poll(800); continue; }
+    if (s.error && tries < 1) { const again = await W.reach().catch(() => ({})); if (again.how) continue; }
+    return s.error ? `an error ("${s.error}")` : `a spinner (${s.spinner})`;
+  }
+}
 async function recQuickReach(W, item) {
   const p = W.page, Q = REC.quick, state = item.state;
   const at = async () => { await recInstall(p); await recSetOff(p, true); await recSettle(p, 900, 20000); };

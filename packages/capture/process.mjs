@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
-import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles } from './compose.mjs';
+import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles, currentTake } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { compileEdits, applyEdits, applyEditsJson, editWords } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
@@ -504,6 +504,9 @@ const appStyles = (app, frame) => {
   }
   return appCss.get(k);
 };
+// This take's records in a side state's folder (compose.mjs currentTake): from its start, by the raw recording.
+const TAKE_START = (() => { try { return Date.parse(JSON.parse(readFileSync(join(RAW, 'recording.json'), 'utf8')).recordedAt) || null; } catch (e) { return null; } })();
+const takeFiles = dir => currentTake(readdirSync(dir).filter(f => f.endsWith('.json')).map(f => ({ name: f, mtimeMs: statSync(join(dir, f)).mtimeMs })), TAKE_START);
 report.hovers = {};
 const hoverOut = Object.fromEntries(flow.apps.map(a => [a.id, { css: {}, defs: [] }]));
 const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
@@ -513,7 +516,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
   const prefix = `d1h${k}-`;
   const snapFile = join(RAW, 'snaps', `hov-${hp.cssFrom || hp.page}.json`);
   // Hover records only (a click audit folder also holds its clicks); hp.only picks records by name.
-  const recs = readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => (!r.kind || r.kind === 'send-hover') && (!hp.only || hp.only.includes(r.cand.text)));
+  const recs = takeFiles(dir).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => (!r.kind || r.kind === 'send-hover') && (!hp.only || hp.only.includes(r.cand.text)));
   for (const r of recs) if (r.kind === 'send-hover' && hp.delayMs) r.firstMs = hp.delayMs;
   if (!recs.length) { report.hovers[hp.page] = 'empty'; return; }
   let srcHtml = '';
@@ -646,7 +649,7 @@ report.clicks = {};
   const dir = join(RAW, 'hovers', 'click-' + cp.page);
   if (!existsSync(dir)) { report.clicks[cp.page] = 'no capture'; return; }
   const prefix = `d1c${k}-`;
-  const recs = readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => r.kind === 'click');
+  const recs = takeFiles(dir).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => r.kind === 'click');
   const out = hoverOut[cp.app]; out.clicks = out.clicks || []; out.css = out.css || {};
   const fixPart = (h, rec) => isolateHover(edit(rewritePart(h, rec), 'click:' + cp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[cp.app], rec.frameUrl).replace(/\sdata-d1-(hpart|ctl)="[^"]*"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, '').replace(/\sfocusgroup="[^"]*"/g, ''), prefix);
   const used = []; let n = 0; let lazy = '';

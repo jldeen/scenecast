@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { unscrollCells, cssFor, commonStyles } from './compose.mjs';
+import { unscrollCells, cssFor, commonStyles, currentTake } from './compose.mjs';
 
 test('a cell\'s captured scroll is dropped; a list\'s stays', () => {
   const html = '<div role="grid" data-d1-scroll="40,0"><div class="c" role="gridcell" data-d1-scroll="0,16"><a>opt_1</a></div>'
@@ -36,4 +36,11 @@ test('an app\'s hover CSS is added unless every screen of the app has it', () =>
   const b = '<style>@layer utilities { .px-2 { padding: 8px; } }</style>';
   const source = '<style>@layer utilities { .px-2 { padding: 8px; } .bg-x { background: red; } }</style>';
   assert.equal(cssFor('<i class="px-2 bg-x"></i>', source, commonStyles([a, b])), '@layer utilities {.bg-x { background: red; }}');
+});
+
+test('records a take left behind are read only when this take did not write the folder', () => {
+  const files = [{ name: '0000.json', mtimeMs: 200 }, { name: '0001.json', mtimeMs: 50 }, { name: '0002.json', mtimeMs: 50 }];
+  assert.deepEqual(currentTake(files, 100), ['0000.json']);
+  assert.deepEqual(currentTake(files.slice(1), 100), ['0001.json', '0002.json']);
+  assert.deepEqual(currentTake(files, null), ['0000.json', '0001.json', '0002.json']);
 });

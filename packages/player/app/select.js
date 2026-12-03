@@ -15,3 +15,16 @@ export function relaxSel(sel) {
 const SIZE_STYLE = /^\s*((min-|max-)?(width|height)\s*:\s*[\d.]+px\s*;?\s*)+$/;
 export const layoutOnlyOp = op => op.kind === 'attr' && !!op.set && Object.keys(op.set).length > 0 &&
   Object.entries(op.set).every(([k, v]) => /^aria-value(now|text)$/.test(k) || (k === 'style' && SIZE_STYLE.test(v || '')));
+
+// A hover's or click's styles without the rules the page has already: put in again after the page's own, a rule
+// the page had earlier (a button's base min-width, Fluent's r1f29ykk) came after the rule meant to win over it (an
+// icon button's min-width), and the left nav's expand button grew past the collapsed nav.
+export function cssNotOnPage(doc, css) {
+  try {
+    const have = new Set();
+    const add = rules => { for (const r of rules) have.add(r.cssText); };
+    for (const sh of doc.styleSheets) { if (sh.ownerNode && sh.ownerNode.hasAttribute && sh.ownerNode.hasAttribute('data-d1-hover')) continue; try { add(sh.cssRules); } catch (e) { /* another origin */ } }
+    const tmp = new doc.defaultView.CSSStyleSheet(); tmp.replaceSync(css);
+    return [...tmp.cssRules].filter(r => !have.has(r.cssText)).map(r => r.cssText).join('\n');
+  } catch (e) { return css; }
+}
