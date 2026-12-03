@@ -15,8 +15,8 @@
 //             recorded menu or pane, or change the page; anything else is a dead click. The player draws nothing
 //             for a click it has no recording of (on stage anything drawn would give it away), so a silent click
 //             is dead; a player that counts them (window.d1.misses) is believed, and so is its dry run (d1.clickAt):
-//             a control for the screen already showing, a zoom button or a disabled control is inert, not dead. Dead clicks fail on the path's
-//             screens and the ones its recorded clicks reach; on others (--all) they're listed. Disabled, inert,
+//             a control for the screen already showing, a zoom button or a disabled control is inert, not dead.
+//             Dead clicks fail on the path's screens and the ones its recorded clicks reach; on others (--all) they're listed. Disabled, inert,
 //             covered and window title-bar controls are skipped; --cap clicks at most N per screen (the rest are
 //             reported as capped).
 //   exits     Every screen she opened (a menu, dialog, drawer, a screen with its own Escape, a detail page with a
@@ -219,6 +219,8 @@ async function reachState(page, id) {
       }
       const from = await errorsAt(page);
       const dry = await page.evaluate(([x, y, a]) => window.d1.clickAt ? window.d1.clickAt(x, y, a) : null, [c.x, c.y, app]).catch(() => null);
+      // The player's miss count now (earlier dead clicks on this screen left it higher than at arrival).
+      base.misses = (await snap(page, app)).misses;
       await clickAt(page, c.x, c.y);
       const r = classify(base, await snap(page, app), dry);
       const errs = await errorsSince(page, from);
