@@ -92,6 +92,12 @@ pub fn write(dir: &Path, file: &Path, made_by: &str) -> Result<(usize, u64), App
     if !originals.is_empty() {
         let mut leaks = Vec::new();
         for (rel, path) in &list {
+            // The path is an entry name in the ZIP too; the label stays generic so the error never repeats it.
+            leaks.extend(scenecast_build::redact::marks_in(
+                "a file name",
+                rel.as_bytes(),
+                &originals,
+            ));
             leaks.extend(scenecast_build::redact::marks_in(
                 rel,
                 &fs::read(path)?,
@@ -373,6 +379,15 @@ mod tests {
             "{err}"
         );
         assert!(!file.exists() && !tmp.path().join("b.scenecast.part").exists());
+        fs::remove_file(d.dir.join("script.md")).unwrap();
+        // An original in a file's name: refused the same way, and the error doesn't repeat the name.
+        fs::write(d.dir.join("data/snaps/Contoso 4471.html"), "<p>ok</p>").unwrap();
+        let err = write(&d.dir, &file, "test").unwrap_err().to_string();
+        assert!(
+            err.contains("a file name") && !err.to_lowercase().contains("contoso"),
+            "{err}"
+        );
+        assert!(!file.exists());
     }
 
     #[test]
