@@ -635,6 +635,10 @@ report.clicks = {};
     if (!r || (cp.drop || []).includes(name)) continue;
     const same = JSON.stringify((({ count, ...x }) => x)(rec.ctl.spec || {}));
     if (seen.has(same)) { report.clicks[cp.page + ':' + name] = 'skipped: same control as another click'; continue; }
+    // A control a few pixels square (Teams' hidden "More message options" button, there for the keyboard) isn't
+    // one a presenter clicks, and its click changes nothing on screen.
+    const cr = rec.ctl.rect;
+    if (cr && (cr.w <= 4 || cr.h <= 4) && !(r.portals || []).length) { report.clicks[cp.page + ':' + name] = 'skipped: too small to click'; continue; }
     // Stylesheets that came with the click (styles a menu loads when it first opens): their rules are CSS sources.
     if (rec.css && rec.css.parts) lazy += rec.css.parts.map(h => isolateHover(scrub(h.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.css.urls[+n2], rec.css.inline))).replace(/\sdata-d1-hcss="[^"]*"/g, ''), prefix)).join('\n');
     // How it closes: as the flow says; a menu or popup closes like one (Escape, a click elsewhere); else as audited.
