@@ -25,7 +25,7 @@ export function startRecorder([app, x, y]) {
   const st = { frames: [], on: true, ctl: ctl && (ctl.getAttribute('aria-label') || (ctl.innerText || '').trim().slice(0, 40)) };
   const tick = () => {
     if (!st.on) return;
-    st.frames.push({ t: Math.round(performance.now()), hv: window.d1.hovers(app).map(h => h.id).sort().join(','), pops: pops(), look: look(ctl), state: window.d1.state.states[app] });
+    st.frames.push({ t: Math.round(performance.now()), clicked: !!st.clicked, hv: window.d1.hovers(app).map(h => h.id).sort().join(','), pops: pops(), look: look(ctl), state: window.d1.state.states[app] });
     requestAnimationFrame(tick);
   };
   window.__flash = st;
@@ -36,8 +36,11 @@ export function stopRecorder() { const st = window.__flash; if (!st) return null
 
 // What flashed, from the frames: [{ what, detail }]. Frames after the screen changed (a hover that's a step of the
 // path) don't count.
-export function flashes(frames) {
+// look: false skips the control's own look (a click presses it and lets go: :active comes and goes). afterClick:
+// only the frames from the click on count (a tooltip may go when she clicks; it mustn't come back).
+export function flashes(frames, { look = true, afterClick = false } = {}) {
   const out = [];
+  if (afterClick && frames) { const i = frames.findIndex(f => f.clicked); frames = i >= 0 ? frames.slice(i) : []; }
   if (!frames || !frames.length) return out;
   const state0 = frames[0].state;
   const fr = frames.filter(f => f.state === state0);
@@ -65,7 +68,7 @@ export function flashes(frames) {
     }
   }
   // The control's own look: it may change once (its hover), never back and forth.
-  const runs = comesBack(fr.map(f => f.look));
+  const runs = look && comesBack(fr.map(f => f.look));
   if (runs) out.push({ what: 'control flickered', detail: `its look changed ${runs.length - 1} times and came back` });
   return out;
 }

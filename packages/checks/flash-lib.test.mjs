@@ -18,3 +18,9 @@ test('flashes: a hover off and on again, a popup gone and back, a look back and 
   assert.deepEqual(what([f('', [], 'a'), f('', [], 'b'), f('', [], 'a')]), ['control flickered']);
   assert.deepEqual(what([f('', pop(true, false)), f('', pop(true, true))]), ['popup unstyled']);
 });
+
+test('flashes after a click: a tooltip may go when she clicks, never come back', () => {
+  const c = (hv, clicked) => ({ ...f(hv), clicked });
+  assert.deepEqual(flashes([c('', false), c('tip', false), c('tip', true), c('', true)], { afterClick: true }), []);
+  assert.deepEqual(flashes([c('tip', true), c('', true), c('tip', true)], { afterClick: true }).map(x => x.what), ['hover toggled']);
+});
