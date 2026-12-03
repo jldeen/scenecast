@@ -59,7 +59,57 @@ mkdirSync(ASSETS, { recursive: true });
 const used = new Set();
 const missing = new Map();
 let assetReply = Buffer.alloc(0);
+// The per-screen cache (.out/build-cache): a captured page's or stream frame's resolution (its resources made local,
+// tokens scrubbed) by its input and the engine's code, kept with the index entries (urls.json) it read and the asset
+// files it refers to. Used again only when those entries are the same and the files are still there, so it's the same
+// as resolving it again. SCENECAST_BUILD_CACHE=off (scenecast build --no-cache) leaves it out;
+// SCENECAST_CACHE_VERIFY=1 resolves every page anyway and fails on any difference.
+const ENGINE = process.env.SCENECAST_ENGINE_HASH;
+const CACHED_OPS = new Set(['document', 'frame']);
+const CACHE = ENGINE && process.env.SCENECAST_BUILD_CACHE !== 'off' ? { dir: join(demo.out, 'build-cache'), kept: new Set(), hits: 0, misses: 0, verify: process.env.SCENECAST_CACHE_VERIFY === '1' } : null;
+const indexEntry = url => JSON.stringify(urlIndex[url] === undefined ? null : urlIndex[url]);
+// Asset files a text refers to, and the stylesheets among them refer to, in the staging folder.
+function assetFiles(text) {
+  const out = new Set(), todo = [text];
+  while (todo.length) for (const m of todo.pop().matchAll(/\/assets\/([0-9a-f]{24}\.[a-z0-9]+)/g)) {
+    if (out.has(m[1])) continue;
+    out.add(m[1]);
+    if (m[1].endsWith('.css') && existsSync(join(ASSETS, m[1]))) todo.push(readFileSync(join(ASSETS, m[1]), 'utf8'));
+  }
+  return [...out];
+}
+function cachedResolution(op, value, inline) {
+  const key = createHash('sha256').update(`${ENGINE}\u0000${INPUTS.code}\u0000${op}\u0000${value}\u0000${inline || ''}`).digest('hex').slice(0, 32);
+  const file = join(CACHE.dir, key + '.json');
+  CACHE.kept.add(key + '.json');
+  let hit = null;
+  try { hit = JSON.parse(readFileSync(file, 'utf8')); } catch (e) {}
+  // Its index entries as they are now, and its asset files: in staging already, or published by the last build.
+  if (hit && Object.entries(hit.reads).every(([u, e]) => indexEntry(u) === e) && hit.files.every(f => existsSync(join(ASSETS, f)) || existsSync(join(FINAL_ASSETS, f)))) {
+    for (const f of hit.files) if (!existsSync(join(ASSETS, f))) copyFileSync(join(FINAL_ASSETS, f), join(ASSETS, f));
+    CACHE.hits++;
+    if (!CACHE.verify) return hit.result;
+    const fresh = rustAssetCall(op, value, inline);
+    if (fresh.value !== hit.result.value || JSON.stringify(fresh.missing) !== JSON.stringify(hit.result.missing)) throw new Error(`build cache: ${op} ${String(value).slice(0, 60)} resolves differently from its cached copy`);
+    return fresh;
+  }
+  CACHE.misses++;
+  const result = rustAssetCall(op, value, inline);
+  if (result.error) return result;
+  const { reads = [], ...rest } = result;
+  mkdirSync(CACHE.dir, { recursive: true });
+  writeFileSync(file, JSON.stringify({ reads: Object.fromEntries(reads.map(u => [u, indexEntry(u)])), files: assetFiles(rest.value || ''), result: rest }));
+  return result;
+}
 function rustAsset(op, value, inline) {
+  const result = CACHE && CACHED_OPS.has(op) ? cachedResolution(op, value, inline) : rustAssetCall(op, value, inline);
+  if (result.error) throw new Error(result.error);
+  if (!Array.isArray(result.used) || !Array.isArray(result.missing)) throw new Error('invalid asset resolver response');
+  for (const name of result.used) used.add(name);
+  for (const [url, reason] of result.missing) missing.set(url, reason);
+  return result.value;
+}
+function rustAssetCall(op, value, inline) {
   writeFileSync(1, 'SCENECAST_ASSET_V1 ' + JSON.stringify({ op, value, inline }) + '\n');
   const chunks = [];
   for (;;) {
@@ -78,12 +128,7 @@ function rustAsset(op, value, inline) {
     chunks.push(assetReply);
     assetReply = Buffer.alloc(0);
   }
-  const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (result.error) throw new Error(result.error);
-  if (!Array.isArray(result.used) || !Array.isArray(result.missing)) throw new Error('invalid asset resolver response');
-  for (const name of result.used) used.add(name);
-  for (const [url, reason] of result.missing) missing.set(url, reason);
-  return result.value;
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 const cssFor = (part, source, target) => process.env.SCENECAST_RUST_ASSETS === '1'
   ? rustAsset('css-for', JSON.stringify([part, source, target]))
@@ -977,4 +1022,9 @@ if (leaks.length && story.length) console.log(`error: ${story.length} story rule
 if (leaks.length) process.exit(1);
 // The manifest: what this build read (so an unchanged build is skipped and the server knows what's built in), and
 // what changed (for the quick check). Not written when --only built part of it.
+// The cache keeps only what this build used.
+if (CACHE && !args.some(a => a.startsWith('--only'))) {
+  if (existsSync(CACHE.dir)) for (const f of readdirSync(CACHE.dir)) if (!CACHE.kept.has(f)) rmSync(join(CACHE.dir, f), { force: true });
+  if (process.env.SCENECAST_CACHE_STATS) process.stderr.write(`build cache: ${CACHE.hits} from the cache, ${CACHE.misses} resolved\n`);
+}
 if (!args.some(a => a.startsWith('--only'))) writeFileSync(MANIFEST, JSON.stringify({ kit: KIT_VERSION, at: new Date().toISOString(), key: KEY, inputs: INPUTS, ms, changed, files: files0 }, null, 1));

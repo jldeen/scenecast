@@ -366,6 +366,9 @@ fn build_with_raw(
     if args.iter().any(|a| a == "--compiled-flow") {
         return Err(BuildError::ReservedFlag);
     }
+    // --no-cache: every captured page resolved again (the engine's per-screen cache left out), as a release builds.
+    let no_cache = args.iter().any(|a| a == "--no-cache");
+    args.retain(|a| a != "--no-cache");
     if !unchanged && !args.iter().any(|a| a == "--force") {
         args.push("--force".into());
     }
@@ -397,7 +400,18 @@ fn build_with_raw(
             OsString::from("1"),
         ),
         (OsString::from("SCENECAST_RUST_ASSETS"), OsString::from("1")),
+        // The engine's per-screen cache keys on the build code too.
+        (
+            OsString::from("SCENECAST_ENGINE_HASH"),
+            OsString::from(&algorithm),
+        ),
     ];
+    if no_cache {
+        env.push((
+            OsString::from("SCENECAST_BUILD_CACHE"),
+            OsString::from("off"),
+        ));
+    }
     if let Some(path) = &base {
         env.push((
             OsString::from("SCENECAST_FLOW_BASE"),
