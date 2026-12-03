@@ -19,12 +19,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { emailSpans } from '@stuntdouble/core/lib/presenter.mjs';
 import * as stub from './stub.mjs';
 
-// An address starts where a run of its letters starts (one pass, not one per letter); a pass again takes one that
-// ran on right after another, as in a@b.c+d@e.f.
-const EMAIL = /(?<![\w.+-])[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
-const noEmails = s => { for (let t; (t = s.replace(EMAIL, '[email]')) !== s;) s = t; return s; };
+const noEmails = s => { let out = '', i = 0; for (const [a, b] of emailSpans(s)) { out += s.slice(i, a) + '[email]'; i = b; } return out + s.slice(i); };
 
 export function redact(s) {
   return noEmails(String(s ?? '')
