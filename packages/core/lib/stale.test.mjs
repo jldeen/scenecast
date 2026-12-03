@@ -15,4 +15,9 @@ test('staleOn reads a page: an error banner and a turning spinner, only when sho
   assert.deepEqual(staleOn(page([el('[role=alert]', "Optimization run details couldn't be loaded Network Error")])), { error: "Optimization run details couldn't be loaded Network Error" });
   assert.deepEqual(staleOn(page([el('[role=progressbar]', '')])), { spinner: 'progressbar' });
   assert.equal(staleOn(page([el('[role=progressbar]', '', false), el('div', 'Run details')])), null);
+  // A run count still loading in a table row is the screen not done; a running job's icon there isn't.
+  const inRow = (text) => ({ ...el('[role=progressbar]', ''), closest: q => /tr/.test(q) ? {} : null, parentElement: { innerText: text } });
+  assert.deepEqual(staleOn(page([inRow('Loading...')])), { spinner: 'progressbar' });
+  assert.equal(staleOn(page([inRow('Running')])), null);
+  assert.deepEqual(staleOn(page([el('div', 'Loading...')])), { spinner: 'Loading...' });
 });

@@ -21,8 +21,16 @@ export function staleOn(doc) {
     if (t && t.length < 300 && ERR.test(t) && shown(e)) { out.error = t.slice(0, 120); break; }
   }
   for (const e of doc.querySelectorAll('[role=progressbar],.fui-Spinner,.fui-ProgressBar,[aria-busy="true"],[class*="spinner" i],[class*="skeleton" i],.fui-Skeleton')) {
-    // A row's status icon (a job that's running) is data, not the screen loading.
-    if (shown(e) && !e.closest('tr,[role=row],[role=gridcell],[role=listitem],li')) { out.spinner = (e.getAttribute('aria-label') || e.getAttribute('role') || e.className || e.localName).toString().slice(0, 80); break; }
+    // A row's status icon (a job that's running) is data, not the screen loading; a cell that says "Loading" is.
+    const row = e.closest('tr,[role=row],[role=gridcell],[role=listitem],li');
+    const cell = row && (e.closest('td,[role=gridcell],[role=cell]') || e.parentElement);
+    if (shown(e) && (!row || /^loading\b/i.test(norm(cell && cell.innerText)))) { out.spinner = (e.getAttribute('aria-label') || e.getAttribute('role') || e.className || e.localName).toString().slice(0, 80); break; }
+  }
+  // Words that say it's still coming ("Loading…"), on their own.
+  if (!out.spinner) for (const e of doc.querySelectorAll('span,div,p,td')) {
+    if (e.children.length > 2) continue;
+    const t = norm(e.innerText);
+    if (/^loading\b.{0,20}$/i.test(t) && shown(e)) { out.spinner = t; break; }
   }
   for (const e of doc.querySelectorAll('p,span,div,h2,h3,h4,td')) {
     if (e.children.length > 2) continue;
