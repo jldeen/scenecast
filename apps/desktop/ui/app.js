@@ -767,12 +767,16 @@ function reviewHead(d, s, f, slot) {
       const beats = nb > 1 ? ` in ${plural(nb, 'beat')}` : '';
       const talk = s.focusPoints ? ' \u00b7 talk track on its screens' : '';
       const views = r.viewsDiffer ? ` \u00b7 ${viewsWords(r.viewsDiffer)}` : '';
-      if (!r.differ && !r.viewsDiffer) return { title: 'Your replica matches the real product', sub: `${plural(r.screens, 'screen')}${beats} \u00b7 every one matches${talk}`, side: slot };
+      // A screen or view with no recorded picture to compare it with isn't a match: it's said, never green.
+      const unchecked = r.notCompared || 0;
+      if (!r.differ && !r.viewsDiffer && !unchecked) return { title: 'Your replica matches the real product', sub: `${plural(r.screens, 'screen')}${beats} \u00b7 every one matches${talk}`, side: slot };
+      if (!r.differ && unchecked) return { title: `${unchecked} not compared`, sub: `${r.matching} of ${r.screens} match the real product \u00b7 ${unchecked === 1 ? 'one has' : `${unchecked} have`} no recorded picture to compare with${views}${talk}`, side: slot };
       if (!r.differ) return { title: 'Every screen matches', sub: `${r.matching} of ${r.screens} match the real product${views}${talk}`, side: slot };
       return { title: `${plural(r.differ, 'screen')} ${r.differ === 1 ? 'needs' : 'need'} a look`, sub: `${r.matching} of ${r.screens} match the real product${beats}${views}${talk}`, side: slot };
     }
     if (!s.built) return { title: 'Build the replica', sub: `${plural(s.screens, 'screen')} recorded ${esc(ago(s.recordedAt))}.`, side: slot };
     if (!f) return { title: 'Compare it with the real product', sub: `${plural(s.liveScenes, 'screen')} built. Compare checks each one against what you recorded.`, side: slot };
+    if (f.pass && f.notCompared) return { title: `${f.notCompared} not compared`, sub: `${f.within} of ${f.total} compared match the real product \u00b7 no recorded picture for the rest.`, side: slot };
     if (f.pass) return { title: 'Every screen matches', sub: `${f.total} of ${f.total} match the real product${s.focusPoints ? ` · ${plural(s.focusPoints, 'focus point')}` : ''}.`, side: slot };
     const n = f.total - f.within, views = f.viewsDiffer ? ` \u00b7 ${viewsWords(f.viewsDiffer)}` : '';
     if (!n) return { title: 'Every screen matches', sub: `${f.total} of ${f.total} match the real product${views}.`, side: slot };
@@ -1699,10 +1703,10 @@ PANELS.fidelity = async (panel, d) => {
         const why = (r.residual || []).find(x => x.id === i.id)?.why || [];
         return `<article class="shot" data-test="shot" aria-label="${esc(i.id)}"><header><h3>${esc(i.id)}</h3>
           <span class="muted small">${esc(i.kind)}${i.z !== 100 ? ` at ${i.z}%` : ''}</span>
-          <span class="pill ${i.pass ? 'ok' : 'bad'}">${i.pass ? 'Matches' : 'Differs'} · ${pct(i.pct)}</span></header>
+          <span class="pill ${i.pass ? 'ok' : i.pass === null ? 'warn' : 'bad'}">${i.pass ? 'Matches' : i.pass === null ? 'Not compared' : 'Differs'} · ${pct(i.pct)}</span></header>
           <div class="labels"><span>Real</span><span>Replica</span></div>
           ${i.sideBySide && base ? `<img loading="lazy" src="${esc(base + i.sideBySide)}" alt="The real ${esc(i.id)} and the replica, side by side">` : `<p class="why muted">${esc(i.note || i.error || 'No picture')}</p>`}
-          ${why.length && !i.pass ? `<div class="why"><strong>Why:</strong> ${why.map(esc).join('; ')}</div>` : ''}</article>`;
+          ${why.length && i.pass === false ? `<div class="why"><strong>Why:</strong> ${why.map(esc).join('; ')}</div>` : ''}</article>`;
       }).join('') : '<p class="muted">Every state matches, pixel for pixel. Untick the box to see them all.</p>'}</div></div>` : ''}`;
   const cb = $('#only-diffs', panel);
   if (cb) cb.onchange = () => { J(d.id).onlyDiffs = cb.checked; renderPanel(); };
@@ -1832,7 +1836,8 @@ function readyRows(d, p) {
     <div class="t"><b><label for="presenter-now">Who\u2019s presenting?</label></b><small>The demo shows this name in place of ${esc(rec)}\u2019s.</small></div>
     <input type="text" id="presenter-now" data-test="presenter-now" style="grid-column: span 2" placeholder="${esc(rec)}" value="${esc(now)}" autocomplete="off" spellcheck="false">
     <span class="state ${now ? 'ok' : 'idle'}">${now ? 'Swapped' : 'As recorded'}</span></div>`);
-  rows.push(f?.pass ? row('ok', 'Every screen matches the real product', `${f.total} of ${f.total}`, ready, 'ready-matches')
+  rows.push(f?.pass && f.notCompared ? row('hold', `${f.notCompared} not compared with the real product`, `${f.within} of ${f.total} compared match \u00b7 no recorded picture for the rest`, '<button class="alink" data-goto="review">See them on Review</button>', 'ready-matches')
+    : f?.pass ? row('ok', 'Every screen matches the real product', `${f.total} of ${f.total}`, ready, 'ready-matches')
     : f && f.within === f.total ? row('hold', `Every screen matches; ${viewsWords(f.viewsDiffer || 0)}`, `${f.within} of ${f.total} match`, '<button class="alink" data-goto="review">See them on Review</button>', 'ready-views')
     : f ? row('hold', `${plural(f.total - f.within, 'screen')} ${f.total - f.within === 1 ? 'doesn\u2019t' : 'don\u2019t'} match yet`, `${f.within} of ${f.total} match${f.viewsDiffer ? ` \u00b7 ${viewsWords(f.viewsDiffer)}` : ''}`, '<button class="alink" data-goto="review">Fix on Review</button>', 'ready-matches')
       : row('todo', 'Not compared with the real product yet', 'Review compares each screen with what you recorded.', '<button class="alink" data-goto="review">Compare on Review</button>', 'ready-matches'));

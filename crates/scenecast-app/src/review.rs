@@ -117,6 +117,9 @@ pub struct Review {
     /// Other views (zoom levels, menus) of the listed screens that differ, counted apart from the screens.
     #[serde(default)]
     pub views_differ: u32,
+    /// Screens and views with no real screenshot to compare them with: neither a match nor a difference.
+    #[serde(default)]
+    pub not_compared: u32,
     /// Every font the real file.
     pub fonts_ok: bool,
     /// The full report, to open.
@@ -243,7 +246,8 @@ pub fn read(dir: &Path, os: &str) -> Review {
             .map(|(rel, d)| d.join(rel));
         // The screen's own verdict is its own view's (as the report counts it); a zoom level or a menu that differs
         // is listed under it, not folded in (Nov 2026: a screen read "17.4% different", its 110% zoom's score).
-        let pass = base.map(|i| i["pass"] == true);
+        // Not compared (no real screenshot): neither a match nor a difference.
+        let pass = base.and_then(|i| i["pass"].as_bool());
         let pct = base.and_then(|i| i["pct"].as_f64());
         let spot = base.and_then(|i| {
             let a = &i["differs"]["at"];
@@ -260,7 +264,7 @@ pub fn read(dir: &Path, os: &str) -> Review {
         let real_checker = base.is_some_and(|i| i["checker"] == "real");
         let views: Vec<View> = mine
             .iter()
-            .filter(|i| base.is_none_or(|b| !std::ptr::eq(*i, b)) && i["pass"] != true)
+            .filter(|i| base.is_none_or(|b| !std::ptr::eq(*i, b)) && i["pass"] == false)
             .map(|i| View {
                 label: view_label(i),
                 pass: false,
@@ -477,6 +481,11 @@ pub fn read(dir: &Path, os: &str) -> Review {
             .chain(&others)
             .map(|s| s.views.len() as u32)
             .sum(),
+        not_compared: views
+            .values()
+            .flatten()
+            .filter(|i| i["pass"].is_null())
+            .count() as u32,
         fonts_ok,
         report: fidelity.as_ref().map(|f| f.html.clone()),
         pictures: [shots, thumbs, fid_dir].into_iter().flatten().collect(),
@@ -568,7 +577,7 @@ mod tests {
                     { "id": "admin-01-menu", "state": "admin-01-menu", "kind": "state", "z": 100, "pass": false, "pct": 1.2 },
                     { "id": "admin-01-menu@150", "state": "admin-01-menu", "kind": "zoom", "z": 150, "pass": false, "pct": 1.4,
                       "causes": [{ "cause": "virtualized", "summary": "div.list is virtualized: only the rows in view at 100% were captured" }] },
-                    { "id": "iq-start", "state": "iq-start", "kind": "state", "z": 100, "pass": true, "pct": 0.0 },
+                    { "id": "iq-start", "state": "iq-start", "kind": "state", "z": 100, "pass": null, "pct": null, "note": "no real screenshot for this state" },
                     { "id": "chat-02", "state": "chat-02", "kind": "state", "z": 100, "pass": false, "pct": 0.09, "checker": "real",
                       "size": { "real": [3024, 1612] }, "differs": { "why": "spot", "at": { "x": 100, "y": 200, "w": 64, "h": 32, "px": 900 } } }
                 ],
@@ -583,6 +592,8 @@ mod tests {
             (r.beats[0].n, ids(&r.beats[0])),
             (0, vec!["iq-start".to_owned()])
         );
+        // No real screenshot to compare it with: not compared, not a match.
+        assert_eq!(r.beats[0].screens[0].pass, None);
         assert_eq!(ids(&r.beats[1]), ["chat-start", "chat-01"]);
         assert_eq!(ids(&r.beats[2]), ["admin-start", "admin-01"]);
         assert_eq!(r.beats[2].key.as_deref(), Some("⌥2"));
@@ -631,12 +642,14 @@ mod tests {
             (spot.pass, spot.spot, spot.real_checker),
             (Some(false), Some([100, 200, 64, 32, 3024, 1612]), true)
         );
-        // The counts agree with the report: 5 of 5 on the path match, the menu off it differs, two zooms apart.
+        // The counts agree with the report: 4 of 5 on the path match (iq-start wasn't compared), the menu off it
+        // differs, two zooms apart.
         assert_eq!(
             (r.screens, r.matching, r.differ, r.views_differ),
-            (5, 5, 2, 2)
+            (5, 4, 2, 2)
         );
         assert!(r.compared && r.fonts_ok);
+        assert_eq!(r.not_compared, 1);
     }
 
     fn copy(from: &Path, to: &Path) {

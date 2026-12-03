@@ -412,10 +412,10 @@ pub fn fidelity(args: &FidelityArgs) -> Result<i32> {
             match e.event.as_str() {
                 "compared" => println!(
                     "  {} {:<44} {}{}",
-                    if d["pass"].as_bool() == Some(true) {
-                        "ok  "
-                    } else {
-                        "OVER"
+                    match d["pass"].as_bool() {
+                        Some(true) => "ok  ",
+                        Some(false) => "OVER",
+                        None => "--  ",
                     },
                     str_of(&d["id"]),
                     if d["pct"].is_null() {
@@ -471,7 +471,11 @@ pub fn fidelity(args: &FidelityArgs) -> Result<i32> {
             serde_json::json!({"event": "done", "pass": outcome.passed(), "stop": outcome.stop, "html": outcome.report_html})
         );
     } else {
-        let within = r.items.iter().filter(|i| i.pass && i.pct.is_some()).count();
+        let within = r
+            .items
+            .iter()
+            .filter(|i| i.pass == Some(true) && i.pct.is_some())
+            .count();
         let compared = r.items.iter().filter(|i| i.pct.is_some()).count();
         let worst = r
             .items
