@@ -56,6 +56,14 @@ A demo folder holds:
   'jump', fn)` (a key hook returns true to take the key), `expose(name, value)` (on `window.d1`, for checks), and
   `flow`, `stage`, `apps`, `docsOf`, `current()`, `groupButton(app, label)`, `openGroup(app, label)`, `speed`.
   Focus points are a built-in module of this kind.
+- `liveApps` (optional): `{ "<app id>": { command, port, path, steps } }`, apps shown live instead of captured: the
+  app's real frontend, served by a backend the demo brings (`command`, started by the replica server on `port`), in the
+  app's frame at `path`. `{port}` and `{dir}` fill in, `~/` is home, and a relative path in the demo folder is made
+  absolute; a `.mjs` command runs with the server's node. The backend loads `SCENECAST_LIVE_AGENT` (the player's
+  `app/live-agent.js`) first in its page. `steps` names a JSON list (or `{ steps }`) that ⌥N does in order:
+  `{ click: "words" | { text, nth, role, name, sel } }` (`nth: -1` is the last; it waits for the control),
+  `{ type: "words", ms }`, `{ press: "Enter" }`, `{ wait: ms }`. ⌥P goes back one: the app loads cold, behind the
+  frame on screen, does the steps before it quickly, and is swapped in. Clicks and typing are the app's own.
 - `build` (optional): `{ hook, hookFiles }`, the demo's own text pass. `hook` is a module whose default export takes
   `{ elementEnd }` and returns `{ html(text, ctx, opt), plain(text, ctx), leftovers(text, ctx), unused(), report() }`;
   `html` runs after the edits on every page (ctx: its snap id), stream frame (`stream:<name>`, `{ partial: true }`)
@@ -328,7 +336,8 @@ the checks; `?pace=N` sets the stream pace for a person.
 ## Presenter keys
 
 All keys use ⌥ and show nothing: **⌥0** reset, **⌥1–⌥9** beats, **⌥ + an app's key** switch app, **⌥← ⌥→**
-previous / next app, **⌥P** type the scripted text into the field she's in, **⌥N** the screen's next step, **⌥F**
+previous / next app, **⌥P** type the scripted text into the field she's in (in a live app: back one step), **⌥N**
+the screen's next step, **⌥F**
 the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms out and **↑ ↓** or the wheel step the zoom).
 **⌥⇧E** turns the editor on and off where the replica is served for authoring (docs/cli.md).
 

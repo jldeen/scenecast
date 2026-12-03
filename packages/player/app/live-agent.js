@@ -1,0 +1,132 @@
+// Step agent for a live app (demo.json liveApps): loaded first in the live app's own window, which the player shows in
+// a frame. It does the player's steps with real DOM events, so the app's own code answers them, and it passes the
+// presenter's ⌥ keys back to the player, which can't see keys pressed inside another origin's frame.
+//   player → app: { d1live: 'step', id, step, fast }      app → player: { d1live: 'done', id, ok, error }
+//   app → player: { d1live: 'ready' } on load, { d1live: 'key', code, key, altKey, ctrlKey, metaKey, shiftKey }
+// A step is one of { click: "text" | { text, nth, role, name, sel } }, { type: "text", ms }, { press: "Enter" },
+// { wait: ms }. A click waits for its control (up to step.timeout, 10 s), so steps can follow page loads.
+(() => {
+  if (window.parent === window || window.__d1live) return;
+  window.__d1live = true;
+  const parent = window.parent;
+  const send = m => parent.postMessage({ d1live: true, ...m }, '*');
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const visible = el => { const r = el.getBoundingClientRect(); if (!r.width || !r.height) return false; const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none'; };
+  const ROLE_TAGS = { button: 'button', link: 'a[href]', tab: '', textbox: 'input,textarea,[contenteditable="true"]', menuitem: '', option: 'option' };
+  const nameOf = el => norm(el.getAttribute('aria-label') || el.innerText || el.value || el.title || '');
+
+  function candidates(q) {
+    if (typeof q === 'string') q = { text: q };
+    let els;
+    if (q.sel) els = [...document.querySelectorAll(q.sel)];
+    else if (q.role) {
+      const sel = [`[role="${q.role}"]`, ROLE_TAGS[q.role]].filter(Boolean).join(',');
+      els = [...document.querySelectorAll(sel)];
+      if (q.name !== undefined) els = els.filter(e => q.name instanceof RegExp ? q.name.test(nameOf(e)) : nameOf(e) === q.name || nameOf(e).startsWith(q.name));
+    } else {
+      // By its words: the innermost elements whose text is exactly that (a label inside its button counts once).
+      // From its text nodes up (a few levels), so a big page isn't read whole on every look.
+      const set = new Set();
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const t = norm(n.data);
+        if (!t || !q.text.includes(t)) continue;
+        let e = n.parentElement;
+        for (let i = 0; e && i < 6; i++, e = e.parentElement) { const it = norm(e.innerText); if (it === q.text) { set.add(e); break; } if (it.length > q.text.length) break; }
+      }
+      for (const e of document.querySelectorAll('[aria-label]')) if (e.getAttribute('aria-label') === q.text) set.add(e);
+      // None with exactly those words: the start of a longer label ("feat(web): add Traditional Chinese …").
+      if (!set.size) { const w2 = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); for (let n = w2.nextNode(); n; n = w2.nextNode()) if (norm(n.data).includes(q.text) && n.parentElement) set.add(n.parentElement); }
+      const all = [...set];
+      els = all.filter(e => !all.some(o => o !== e && e.contains(o))).sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    }
+    if (q.text !== undefined && (q.sel || q.role)) els = els.filter(e => norm(e.innerText) === q.text);
+    return els.filter(visible);
+  }
+  function pick(q) {
+    const els = candidates(q);
+    const n = typeof q === 'object' && q.nth !== undefined ? q.nth : 0;
+    return els[n < 0 ? els.length + n : n] || null;
+  }
+  async function waitFor(q, timeout) {
+    const t0 = Date.now();
+    for (;;) { const el = pick(q); if (el) return el; if (Date.now() - t0 > timeout) throw new Error('not found: ' + JSON.stringify(q)); await sleep(50); }
+  }
+  // A real click's events, at the control's centre, on what's on top there (as the pointer would be).
+  function click(el) {
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const top = document.elementFromPoint(x, y);
+    const t = top && el.contains(top) ? top : el;
+    const o = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, button: 0, view: window };
+    const p = { ...o, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    t.dispatchEvent(new PointerEvent('pointerover', p)); t.dispatchEvent(new MouseEvent('mouseover', o));
+    t.dispatchEvent(new PointerEvent('pointerdown', { ...p, buttons: 1 })); t.dispatchEvent(new MouseEvent('mousedown', { ...o, buttons: 1 }));
+    const f = t.closest('button,a,input,textarea,select,[tabindex],[contenteditable="true"]'); if (f) f.focus({ preventScroll: true });
+    t.dispatchEvent(new PointerEvent('pointerup', p)); t.dispatchEvent(new MouseEvent('mouseup', o));
+    t.dispatchEvent(new MouseEvent('click', o));
+  }
+  function editable() {
+    const a = document.activeElement;
+    if (a && (a.isContentEditable || a.localName === 'textarea' || (a.localName === 'input' && /^(text|search|email|url|)$/.test(a.type)))) return a;
+    return [...document.querySelectorAll('[contenteditable="true"],textarea')].find(visible) || null;
+  }
+  // Typing the app's own editor sees: insertText at the caret, so its editor state updates as with a keyboard.
+  async function type(text, ms, into) {
+    const el = into ? await waitFor(into, 10000) : editable();
+    if (!el) throw new Error('nowhere to type');
+    if (document.activeElement !== el && !el.contains(document.activeElement)) {
+      el.focus();
+      if (el.isContentEditable) { const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+    }
+    const chunks = ms > 0 ? [...text] : [text];
+    for (const ch of chunks) {
+      if (!document.execCommand('insertText', false, ch)) {
+        el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: ch }));
+        if ('value' in el && !el.isContentEditable) el.value += ch;
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
+      }
+      if (ms > 0) await sleep(ch === ' ' ? ms * 1.4 : /[.,?!]/.test(ch) ? ms * 4 : ms);
+    }
+  }
+  function press(key) {
+    const t = document.activeElement || document.body;
+    const code = key.length === 1 ? 'Key' + key.toUpperCase() : key;
+    const o = { key, code, bubbles: true, cancelable: true, composed: true };
+    const down = t.dispatchEvent(new KeyboardEvent('keydown', o));
+    if (down && key.length === 1) t.dispatchEvent(new KeyboardEvent('keypress', o));
+    t.dispatchEvent(new KeyboardEvent('keyup', o));
+  }
+  async function step(s, fast) {
+    const timeout = s.timeout || 10000;
+    if (s.wait !== undefined) return sleep(fast ? 0 : s.wait);
+    if (s.click !== undefined) return click(await waitFor(s.click, timeout));
+    if (s.type !== undefined) return type(s.type, fast ? 0 : (s.ms ?? 28), s.into);
+    if (s.press !== undefined) return press(s.press);
+    throw new Error('unknown step ' + JSON.stringify(s));
+  }
+  // Quiet: nothing on the page changed for a moment (fast steps wait for it, so each lands on the screen it was
+  // written for, not on the one before it).
+  const quiet = (gap = 250, max = 2000) => new Promise(res => {
+    let t; const t0 = Date.now();
+    const done = () => { mo.disconnect(); clearTimeout(t); clearTimeout(cap); res(); };
+    const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(done, gap); });
+    mo.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
+    t = setTimeout(done, gap); const cap = setTimeout(done, Math.max(0, max - (Date.now() - t0)));
+  });
+  let chain = Promise.resolve();
+  addEventListener('message', e => {
+    if (e.source !== parent || !e.data || !e.data.d1live) return;
+    const m = e.data;
+    if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) await quiet(); }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
+  });
+  // ⌥ keys belong to the player (⌥N, ⌥P, ⌥C, ⌥0…): Ctrl+Alt counts too, as on Windows.
+  addEventListener('keydown', e => {
+    if (!e.altKey || e.metaKey || /^(Alt|Control|Shift|Meta)/.test(e.code)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    send({ d1live: 'key', code: e.code, key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey });
+  }, true);
+  const ready = () => send({ d1live: 'ready' });
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', ready, { once: true }); else ready();
+})();
