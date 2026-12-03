@@ -125,6 +125,9 @@ const streamTo = t => t.stream ? (flow.streams[t.stream] || {}).to : t.to;
 // read without its spaces: Playwright's screenshot hides the caret in the focused field's inline style and puts
 // the rest back written its own way ("overflow:hidden;" comes back "overflow: hidden;"), the same style.
 const bodySig = (page, app, frame) => page.evaluate(([a, f]) => { const d = window.d1.doc(a); const doc = f ? [...d.querySelectorAll('iframe')].map(x => { try { return x.contentDocument; } catch (e) { return null; } }).find(x => x && x.defaultView.frameElement.getAttribute('data-d1-frame') === f) : d; return doc.body.innerHTML.replace(/\sstyle="[^"]*anchor-name[^"]*"/g, '').replace(/\sstyle="([^"]*)"/g, (m, v) => v.trim() ? ` style="${v.replace(/\s+/g, '')}"` : '').length + ':' + doc.body.querySelectorAll('*').length + ':' + doc.body.innerText.length; }, [app, frame]);
+// Where everything on the page is (an app, or one of its frames), leaving out open popups: a click's CSS that stays
+// on the page after it closes (Fela's `.dg` from another page load) moves boxes without changing the markup.
+const layoutSig = (page, app, frame) => page.evaluate(([a, f]) => { const d = window.d1.doc(a); const doc = f ? [...d.querySelectorAll('iframe')].map(x => { try { return x.contentDocument; } catch (e) { return null; } }).find(x => x && x.defaultView.frameElement.getAttribute('data-d1-frame') === f) : d; return [...doc.body.querySelectorAll('*')].filter(e => !e.closest('[data-d1-clk],[data-d1-hv]')).map(e => { const r = e.getBoundingClientRect(); return Math.round(r.x) + ',' + Math.round(r.y) + ',' + Math.round(r.width) + ',' + Math.round(r.height); }); }, [app, frame]);
 const hoversOf = app => { const f = join(demo.data, 'snaps', `hovers-${app}.json`); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; };
 const grpApps = flow.apps.map(a => a.id).filter(a => hoversOf(a).groups);
 // What changed since the last passing check: each state's fingerprint is its definition, its page and frames as
@@ -776,7 +779,7 @@ try {
             if ((await sig(cp.app, d.frame)) !== was) ruled++; else bad.push(`${d.name} (${cp.page}): its rule changed nothing`);
             continue;
           }
-          const before = await sig(cp.app, d.frame);
+          const before = await sig(cp.app, d.frame), boxes = await layoutSig(page, cp.app, d.frame);
           // Rest on the control first (its hover shows, as when a presenter clicks), then click.
           await page.mouse.move(ctl.x, ctl.y, { steps: 3 }); await sleep(REST); await page.mouse.click(ctl.x, ctl.y);
           // One that undoes itself (a Copy button's check mark) is looked for at once: on the fast clock it's gone soon.
@@ -796,10 +799,11 @@ try {
           await page.mouse.move(vp.width - 1, vp.height / 2, { steps: 2 }); await sleep(400);
           const closed = !(await isOpen(cp.app, d));
           const same = (await sig(cp.app, d.frame)) === before;
-          if (opened && closed && same && stays) ok++; else bad.push(`${d.name} (${cp.page}): ${[!opened && "didn't open", !stays && "didn't stay through a morph", !closed && `didn't close by ${d.restore}`, opened && closed && !same && 'the page differs after closing'].filter(Boolean).join(', ')}`);
+          const after = await layoutSig(page, cp.app, d.frame), moved = after.length === boxes.length ? after.filter((x, i) => x !== boxes[i]).length : -1;
+          if (opened && closed && same && !moved && stays) ok++; else bad.push(`${d.name} (${cp.page}): ${[!opened && "didn't open", !stays && "didn't stay through a morph", !closed && `didn't close by ${d.restore}`, opened && closed && !same && 'the page differs after closing', opened && closed && same && moved && `the page's layout differs after closing (${moved < 0 ? "elements added or removed" : moved + " boxes moved"})`].filter(Boolean).join(', ')}`);
           const file = join(outDir, 'rows', d.id + '.png'); writeFileSync(file, png);
           const real = join(demo.raw, 'hovers', d.shot || '');
-          rows.push({ d, cp, file, real: d.shot && existsSync(real) ? real : null, ok: opened && closed && same && stays });
+          rows.push({ d, cp, file, real: d.shot && existsSync(real) ? real : null, ok: opened && closed && same && !moved && stays });
         }
         const errs = [...(await page.evaluate(() => window.d1.errors)), ...page.noise];
         bad.push(...placed.map(o => `${describeOff(o)}: not where or as the real page opened it (more than 4 px off)`));
