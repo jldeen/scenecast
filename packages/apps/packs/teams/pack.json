@@ -86,6 +86,12 @@
         "always": true,
         "el": "[data-tid=\"channel-pane-viewport\"]",
         "note": "The channel's posts stay scrolled to the newest one when the window gets shorter."
+      },
+      "chat-stick": {
+        "kind": "stick",
+        "always": true,
+        "el": "[data-tid=\"message-pane-list-viewport\"]",
+        "note": "A chat stays scrolled to its newest message at any window size and zoom, as live: the capture's scroll is from its own window (at 110% the zoom capture's chat opened at its oldest message, and a shorter window cut the newest card)."
       }
     },
     "drags": {
