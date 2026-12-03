@@ -77,6 +77,9 @@ enum Command {
     Check(Passthrough),
     /// The checks for only what changed since the last pass.
     Quick(Passthrough),
+    /// The presenter walk: the replica from a cold start with the real mouse and keyboard (every control on the path's
+    /// screens, a way out of each screen she opens, the composer by every way in), in .out/walk/.
+    Walk(Passthrough),
     /// The fidelity loop: every captured state of the real product against the replica (100%, each zoom capture,
     /// menus and panes, fonts by file), each difference diagnosed and fixed in the demo's flow.fixes.json, built and
     /// checked again; then .out/fidelity/report.html with what's still different.
@@ -384,6 +387,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Script(a) => return engine_cmds::script(&a),
         Command::Edit(a) => return engine_cmds::edit(&a),
         Command::Quick(a) => return engine_cmds::check(&a, true),
+        Command::Walk(a) => return engine_cmds::handover("walk", &a, true),
         Command::Notes(a) => return engine_cmds::handover("notes", &a, true),
         Command::Ai(a) => return engine_cmds::handover("ai", &a, false),
         Command::GuideShots(a) => return engine_cmds::handover("guide-shots", &a, true),

@@ -56,6 +56,10 @@ pub struct ChecksScore {
     pub failed: usize,
     pub quick: bool,
     pub at: Option<u64>,
+    /// The presenter walk in the last whole checklist (the replica used with the real mouse and keyboard): None when
+    /// it hasn't run. A demo isn't ready to present until it passes.
+    #[serde(default)]
+    pub walk: Option<bool>,
 }
 
 /// Where a demo stands, from what's on disk.
@@ -596,12 +600,20 @@ pub fn status(dir: &Path, manifest: Option<&scenecast_core::BundleManifest>) -> 
     if let Some((r, quick, at)) = checks {
         let items = r["items"].as_array().cloned().unwrap_or_default();
         let failed = items.iter().filter(|i| i["status"] == "fail").count();
+        let walk = read_json(&dir.join(".out/fidelity.json")).and_then(|f| {
+            f["items"]
+                .as_array()?
+                .iter()
+                .find(|i| i["id"] == "walk")
+                .map(|i| i["status"] == "pass")
+        });
         s.checks = Some(ChecksScore {
             pass: failed == 0,
             passed: items.iter().filter(|i| i["status"] == "pass").count(),
             failed,
             quick,
             at,
+            walk,
         });
     }
     s.focus_points = count_points(read_json(&dir.join("focus.json")).as_ref())
