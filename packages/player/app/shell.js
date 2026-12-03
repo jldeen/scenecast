@@ -111,7 +111,7 @@ function prepare(doc, app) {
   doc.addEventListener('auxclick', e => { if (e.target.closest && e.target.closest('a')) e.preventDefault(); }, true);
   doc.addEventListener('submit', e => e.preventDefault(), true);
   doc.addEventListener('keydown', e => { quietFocus(e, doc); escNote(e, app, doc); onKey(e, app, doc); }, true);
-  doc.addEventListener('pointerdown', () => { doc.__d1ptr = performance.now(); }, true);
+  doc.addEventListener('pointerdown', e => { doc.__d1ptr = performance.now(); app.pressed = e.target && e.target.closest ? e.target.closest(HV_CTL + ', [role=button]') || e.target : null; }, true);
   doc.addEventListener('focusin', e => { e.target.__d1ptr = performance.now() - (doc.__d1ptr || -1e9) < 500; }, true);
   doc.addEventListener('input', e => onInput(e, app, doc), true);
   doc.addEventListener('change', e => { const t = e.target; if (t && t.type === 'checkbox') t.toggleAttribute('checked', t.checked); }, true);
@@ -800,9 +800,12 @@ function hvOver(e, app, doc, now) {
   const st = hvState(app);
   const held = hvHold(app);
   for (const [k, hel] of [...held]) if (!hel.isConnected || !hel.contains(e.target)) held.delete(k);
+  // A control she pressed shows no tooltip again until the pointer leaves it, as the real ones (the click hides it).
+  if (app.pressed && (!app.pressed.isConnected || !app.pressed.contains(e.target))) app.pressed = null;
   for (const { d, el } of hvDefsAt(app, doc, e.target)) {
     const k = d.id;
     if (held.get(k) === el) continue;
+    if (app.pressed && d.portals && !(d.ops || []).length && (el.contains(app.pressed) || app.pressed.contains(el))) continue;
     if ([...st.on].some(h => h.d === d && h.el === el)) continue;
     // Still waiting on this element: the pointer only moved within it. A wait for another element is started over.
     const was = st.timers.get(k);
@@ -971,6 +974,17 @@ function sideOf(pl, P0, T0) {
   if (!pl) pl = P0.y >= T0.y + T0.h - 2 ? 'bottom' : P0.y + P0.h <= T0.y + 2 ? 'top' : P0.x >= T0.x + T0.w - 2 ? 'right' : 'left';
   return pl.split('-');
 }
+// Where an element is once its transform has settled: a popup sliding in (a CSS transition on its transform) is
+// measured at its style's translate, not part way there. Moving it by the difference from a part-way box put Foundry's
+// More menu 10 px low.
+function settledRect(el) {
+  const r = el.getBoundingClientRect();
+  const m = /translate(?:3d)?\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(el.style.transform || '');
+  if (!m) return r;
+  const t = new (el.ownerDocument.defaultView.DOMMatrixReadOnly)(el.ownerDocument.defaultView.getComputedStyle(el).transform === 'none' ? undefined : el.ownerDocument.defaultView.getComputedStyle(el).transform);
+  const dx = +m[1] - t.m41, dy = +m[2] - t.m42;
+  return Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01 ? r : { x: r.x + dx, y: r.y + dy, width: r.width, height: r.height, top: r.top + dy, left: r.left + dx, right: r.right + dx, bottom: r.bottom + dy };
+}
 function hvPlace(h) {
   for (const { q, node } of h.portals) {
     if (!q.pos) continue;
@@ -979,7 +993,7 @@ function hvPlace(h) {
     const pos = fp.pos;
     const W = h.doc.defaultView, vw = W.innerWidth, vh = W.innerHeight;
     const T = hvTrigger(h.el, q.trigger, q.triggerRect).getBoundingClientRect(), T0 = q.triggerRect;
-    const R = pos.getBoundingClientRect(), w = R.width, ht = R.height;
+    const R = settledRect(pos), w = R.width, ht = R.height;
     const vp = q.vp || [1920, 1080];
     let P0 = fp.rect, [side, align] = sideOf(fp.placement, P0, T0);
     // Above or to the left only because below or to the right didn't fit in the recorded window (a menu opened from
