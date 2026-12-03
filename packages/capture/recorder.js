@@ -351,6 +351,8 @@ async function recCapture(A, ev, trigger) {
   const grab = async () => {
     try {
       const r = await p.mainFrame().evaluate(SERX({ body: true, css: false }));
+      // The frame's time is when the page looked like this: not after its resources were fetched or it was sent.
+      const t = Date.now() - t0;
       if (r.html === prev) return;
       prev = r.html; lastHtml = Date.now();
       const L = recLeave();
@@ -361,7 +363,6 @@ async function recCapture(A, ev, trigger) {
       const O = recOwn();
       if (O) O.after();
       await fetchResources(p, [{ urls: r.urls, frame: p.mainFrame() }]);
-      const t = Date.now() - t0;
       await post('/frame', { stream: name, n: frames.length, t, html: r.html, urls: r.urls, inline: r.inline, meta: r.meta });
       frames.push(t);
     } catch (e) { rlogr('frame: ' + String(e.message || e).slice(0, 120)); }
