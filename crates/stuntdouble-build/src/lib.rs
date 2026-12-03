@@ -25,6 +25,7 @@ pub mod presenter;
 pub mod project;
 pub mod publish;
 pub mod recorder;
+pub mod redact;
 pub mod script;
 pub mod scrub;
 pub mod streams;

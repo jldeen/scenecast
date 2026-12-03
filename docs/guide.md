@@ -63,7 +63,9 @@ left (Scenecast checks by itself). Click it: it downloads, installs and restarts
 
    Beside it: **Talk track** (paste or open it: plain text, Markdown or a RunLines `.sk`) puts each line on its screen
    with focus points, the spots the replica zooms to as you talk, and makes your presenter guide. **Wording and dates**
-   opens the replica to change a word or a date everywhere it appears, or add a focus point.
+   opens the replica to change a word or a date everywhere it appears, or add a focus point. To hide something for good
+   (a name, a number, part of a picture), select it there and choose **Redact**: the next build removes it from the
+   replica and every export, and checks that it's gone.
 6. **Present.** The run of show: what's ready before the show, then each beat with its key and its time. **Rehearse**
    once with the clock going (each beat's time is kept), then **Present**: the stage opens full screen on the
    projector, your guide on the laptop, and Scenecast steps out of the way.

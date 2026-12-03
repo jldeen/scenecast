@@ -23,6 +23,7 @@ if (!process.env.SCENECAST_BIN) step('cargo build', 'cargo', ['build', '-q', '-p
 const units = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts['test:unit'].split(/\s+/).filter(a => a.endsWith('.test.mjs'));
 step('unit', process.execPath, ['--test', ...units]);
 step('asset build', process.execPath, ['packages/selftest/asset-build.mjs']);
+step('redaction', process.execPath, ['packages/selftest/redact.mjs']);
 step('mixed fallback', process.execPath, ['packages/selftest/mixed-fallback.mjs']);
 step('browsers', process.execPath, ['packages/selftest/extension-browsers.mjs']);
 step('capture', process.execPath, ['packages/selftest/capture-fixture.mjs']);

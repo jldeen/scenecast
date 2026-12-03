@@ -1617,13 +1617,13 @@ Object.assign(REGIONS, {
   },
   scrub(d) {
     const s = J(d.id).build?.outcome?.scrub || J(d.id).scrub;
-    if (!s) return '<p class="muted">Build the demo to see what the scrub removed.</p>';
-    if (!s.findings.length) return '<div class="notice ok" data-test="scrub-clean">Nothing to remove: no credentials, email addresses or tenant IDs in the recording or the replica.</div>';
+    if (!s) return '<p class="muted">Build the demo to see what the secret scan found.</p>';
+    if (!s.findings.length) return '<div class="notice ok" data-test="scrub-clean">Clean: no credentials in the recording or the replica.</div>';
     return `<p data-test="scrub-summary">${s.credentials ? `<strong class="pill bad">${plural(s.credentials, 'credential')} found: the build stopped</strong> ` : ''}
-      Removed ${plural(s.redacted, 'item')}: ${s.byKind.map(([k, n]) => `${n} ${esc(k)}`).join(', ')}.</p>
+      ${s.redacted ? `Personal data seen, left as captured: ${s.byKind.filter(([k]) => !s.findings.some(f => f.kind === k && f.credential)).map(([k, n]) => `${n} ${esc(k)}`).join(', ')}.` : ''}</p>
       <table class="data" style="margin-top:10px" aria-label="Scrub findings"><thead><tr><th scope="col">What</th><th scope="col">Where</th><th scope="col">Line</th><th scope="col">From</th></tr></thead>
       <tbody>${s.findings.slice(0, 200).map(f => `<tr><td>${f.credential ? '<span class="pill bad">credential</span> ' : ''}${esc(f.kind)}</td><td class="mono">${esc(f.file)}</td><td>${f.line}</td><td>${f.source === 'raw' ? 'Recording' : 'Replica'}</td></tr>`).join('')}</tbody></table>
-      <p class="muted small" style="margin-top:8px">Values themselves are never shown or kept in the report. To keep one on purpose (a demo tenant's address), ask whoever set up the demo to allow it.</p>`;
+      <p class="muted small" style="margin-top:8px">Values themselves are never shown or kept in the report. Nothing on screen is changed unless you mark it: Wording and dates, then Redact.</p>`;
   },
   checks(d) {
     const j = J(d.id).checks || {};

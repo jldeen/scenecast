@@ -24,6 +24,7 @@ import { loadDemo, arg } from '@stuntdouble/core/lib/demo.mjs';
 import { compileFlow } from '@stuntdouble/core/compile/flow.mjs';
 import { buildInputs, buildDiff } from '@stuntdouble/core/lib/buildkey.mjs';
 import { compileEdits, applyEdits, applyEditsJson } from '@stuntdouble/core/lib/edits.mjs';
+import { readRedact, writeRedact, checkRedact, shape, label, REDACT_JSON } from '@stuntdouble/core/lib/redact.mjs';
 
 // Started for a check or a test (REPLICA_EXIT_WITH_PARENT=1): it goes when what started it goes, crashed or killed
 // too. A check that crashed before stopping it left it serving, orphaned, for hours (Nov 2026).
@@ -132,6 +133,9 @@ function presenterFor(req, path, f) {
 // POST /__replica/editor            { focus?, overrides?, what }: both checked, then written (and the flow compiled again)
 // GET  /__replica/editor/count?text= how many captured screens and answer frames have that text (a wording change
 //                                   applies to all of them)
+// POST /__replica/editor/redact     { text: { from, as? } | element: { snap, selector, nth, w, h, d, texts } |
+//                                   region: { snap, rect, elements, texts, images } }: added to redact.json (the
+//                                   build applies it); answers the text's neutral replacement (shape) to show at once
 // Only from the replica's own page: the Host must be this server and the request must carry x-scenecast-editor (which
 // a page from anywhere else can't send without a CORS preflight this server never answers).
 const json = (res, code, v) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' }); res.end(JSON.stringify(v)); };
@@ -149,6 +153,22 @@ async function editorApi(req, res, path) {
   try {
     if (req.method === 'GET' && path === '/__replica/editor') return json(res, 200, { focus: readFocusJson(demo.dir), overrides: readEditorOverrides(demo.dir) });
     if (req.method === 'GET' && path === '/__replica/editor/count') { await refresh(); const t = new URL(req.url, 'http://x').searchParams.get('text') || ''; return json(res, 200, t ? countText(t) : { screens: 0, matches: 0 }); }
+    if (req.method === 'POST' && path === '/__replica/editor/redact') {
+      let body = '';
+      for await (const c of req) { body += c; if (body.length > 1e6) return json(res, 413, { error: 'too large' }); }
+      const m = JSON.parse(body || '{}'), v = readRedact(demo.dir);
+      let what = '', out = {};
+      if (m.text) { const from = String(m.text.from || '').trim(); if (!v.text.some(t => t.from === from)) v.text.push(m.text.as === 'block' ? { from, as: 'block' } : { from }); what = 'text ' + label(from); out.shape = shape(from); }
+      else if (m.element) { v.elements.push(m.element); what = 'element ' + String(m.element.selector).slice(0, 80); }
+      else if (m.region) { v.regions.push(m.region); what = `region on ${m.region.snap}: ${(m.region.elements || []).length} element(s), ${(m.region.images || []).length} image(s)`; }
+      else return json(res, 400, { error: 'nothing to redact' });
+      const bad = checkRedact(v);
+      if (bad.length) return json(res, 400, { error: bad.join('; ') });
+      writeRedact(demo.dir, v);
+      live.key = null; await refresh();
+      console.log('@edit ' + JSON.stringify({ event: 'saved', what: 'redacted ' + what, files: [REDACT_JSON], error: live.error, pendingEdits: live.pending.length, needsBuild: live.needsBuild }));
+      return json(res, 200, { ok: true, ...out, needsBuild: live.needsBuild });
+    }
     if (req.method === 'POST' && path === '/__replica/editor') {
       let body = '';
       for await (const c of req) { body += c; if (body.length > 4e6) return json(res, 413, { error: 'too large' }); }

@@ -5,6 +5,9 @@
 //            its place in the beat worked out). Drag a dot to move it; select it and Delete (or ✕) to remove it, [ and ]
 //            (or ↑ ↓) to reorder it, M to switch box/arrow; ▶ previews it the way ⌥F plays it.
 //   Wording  drag across text, type the new words, Enter: changed everywhere that text appears (screens and answers).
+//   Redact   drag across text, then Redact: that text everywhere; Redact element, then click one; Redact region, then
+//            drag a box. Saved to redact.json; the build swaps the text for neutral text of the same shape and blocks
+//            the elements and the image pixels for good (nothing of them left in the bundle), and checks it.
 //   Beats    "Start here" sets which screen a beat key (⌥1–⌥9) starts on.
 //   Undo     ⌘Z / Ctrl+Z.
 // Every change shows at once and is saved to the demo's focus.json and flow.editor.json (the server checks and writes
@@ -23,7 +26,7 @@ const call = (path, opts = {}) => fetch(new URL(path, location.origin).href, { .
 
 export default function editor(api) {
   const focus = () => api.get('focus');
-  const st = { on: false, paused: false, focus: { version: 1, points: [] }, overrides: { version: 1, edits: [], beats: {} }, hand: [], history: [], sel: null, status: '', saving: 0, lastBeat: 0, sig: '', replace: null };
+  const st = { on: false, paused: false, focus: { version: 1, points: [] }, overrides: { version: 1, edits: [], beats: {} }, hand: [], history: [], sel: null, status: '', saving: 0, lastBeat: 0, sig: '', replace: null, pick: null };
   let ui = null, saves = Promise.resolve();
   const loaded = call('/__replica/editor').then(v => {
     st.focus = { version: 1, ...v.focus, points: v.focus.points || [] };
@@ -182,6 +185,113 @@ export default function editor(api) {
     try { const c = await call('/__replica/editor/count?text=' + encodeURIComponent(text)); if (st.replace && st.replace.text === text) { st.replace.count = c; const s = ui.panel.querySelector('[data-count]'); if (s) s.textContent = `(on ${c.screens} screen${c.screens === 1 ? '' : 's'} and frames)`; } } catch (e) {}
   }
 
+  // ---- redaction -----------------------------------------------------------------------------------------------------
+  // Each mark goes to redact.json through the server and shows at once here; only a build takes it out of the bundle.
+  async function redactPost(body, what) {
+    st.saving++; st.status = 'Saving…'; render();
+    try { const r = await call('/__replica/editor/redact', { method: 'POST', body: JSON.stringify(body) }); st.status = `Redacted ${what}: build to take it out of the replica for good`; return r; }
+    catch (e) { st.status = 'Not saved: ' + e.message; return null; }
+    finally { st.saving--; render(); }
+  }
+  async function redactText(text, as) {
+    text = norm(text || '');
+    if (text.length < 3) { st.status = 'Pick at least 3 characters to redact'; render(); return null; }
+    st.replace = null;
+    const r = await redactPost({ text: as === 'block' ? { from: text, as } : { from: text } }, 'that text');
+    if (r && r.shape) replaceLive(text, r.shape);
+    return r;
+  }
+  // Where an element is: the screen's capture (a frame's own file for an element in a frame).
+  function snapOf(doc) {
+    const c = cur(), st0 = (api.flow.states || {})[c.state], main = st0 && st0.snap;
+    if (doc === c.doc) return main;
+    const m = /\/snaps\/[^/.]+\.([^/.]+)\.html$/.exec(doc.location ? doc.location.pathname : '');
+    return m && main ? main + '.' + m[1] : null;
+  }
+  const qv = v => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  // A selector the build finds the same element by in the captured markup: an id or a naming attribute if one picks it
+  // out, else its classes or tag, with which match it is (nth).
+  function selectorFor(el) {
+    const doc = el.ownerDocument, tag = el.localName, list = [];
+    for (const a of ['id', 'data-testid', 'data-tid', 'aria-label', 'alt', 'title', 'name', 'src', 'href', 'placeholder', 'role']) if (el.hasAttribute(a)) list.push(`${tag}[${a}="${qv(el.getAttribute(a))}"]`);
+    const cls = [...el.classList].filter(c => /^[\w-]+$/.test(c));
+    if (cls.length) list.push(tag + cls.map(c => '.' + c).join(''));
+    list.push(tag);
+    const all = sel => { try { return [...doc.querySelectorAll(sel)]; } catch (e) { return []; } };
+    for (const sel of list) { const m = all(sel); if (m.length === 1 && m[0] === el) return { selector: sel, nth: 0 }; }
+    const sel = list[0]; return { selector: sel, nth: Math.max(0, all(sel).indexOf(el)) };
+  }
+  // Its own text and naming attributes (and its children's): gone everywhere they're written, not only here.
+  function textsOf(el) {
+    const out = new Set(), add = t => { t = norm(t || '').trim(); if (t.length >= 3 && t.length <= 300) out.add(t); };
+    for (const e of [el, ...el.querySelectorAll('*')]) for (const a of ['alt', 'aria-label', 'title', 'value', 'placeholder']) if (e.hasAttribute(a)) add(e.getAttribute(a));
+    const w = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let t; (t = w.nextNode());) add(t.data);
+    return [...out].slice(0, 50);
+  }
+  function markOf(el) {
+    const r = el.getBoundingClientRect(), d = el.ownerDocument.defaultView.getComputedStyle(el).display;
+    return { snap: snapOf(el.ownerDocument), ...selectorFor(el), w: Math.round(r.width * 100) / 100, h: Math.round(r.height * 100) / 100, d, texts: textsOf(el) };
+  }
+  function blockLive(el, m) {
+    for (const a of [...el.attributes]) if (a.name !== 'class') el.removeAttribute(a.name);
+    el.replaceChildren();
+    el.setAttribute('data-sc-redacted', '');
+    el.style.cssText = `display:${m.d === 'inline' ? 'inline-block' : m.d};box-sizing:border-box;width:${m.w}px;height:${m.h}px;padding:0;border:0;background:#1b1b1b;border-radius:2px`;
+  }
+  // The element and the document point (x, y in the window) is over, through frames.
+  function elementAt(x, y) {
+    const c = cur(), fr = frameRect();
+    let d = c.doc, px = x - fr.x, py = y - fr.y, t = d.elementFromPoint(px, py);
+    while (t && t.localName === 'iframe' && t.contentDocument) { const r = t.getBoundingClientRect(); px -= r.x; py -= r.y; d = t.contentDocument; t = d.elementFromPoint(px, py); }
+    return t && !/^(html|body)$/.test(t.localName) ? t : null;
+  }
+  async function redactElement(el) {
+    if (!el) { st.status = 'Nothing to redact there'; render(); return null; }
+    const m = markOf(el);
+    if (!m.snap) { st.status = 'That element isn\'t on a captured screen'; render(); return null; }
+    st.pick = null;
+    const r = await redactPost({ element: m }, `<${el.localName}>`);
+    if (r) { for (const t of m.texts) replaceLive(t, ''); blockLive(el, m); }
+    return r;
+  }
+  const redactElementAt = (x, y) => redactElement(elementAt(x, y));
+  // A box (x, y, w, h in the window): the elements wholly inside it blocked, the text it crosses swapped, and the
+  // pixels of each image under it painted solid in the image itself.
+  async function redactRegion(box) {
+    const c = cur(), fr = frameRect(), doc = c.doc;
+    const R = { x: box.x - fr.x, y: box.y - fr.y, w: box.w, h: box.h };
+    if (R.w < 2 || R.h < 2) { st.status = 'Drag a bigger box'; render(); return null; }
+    const inside = r => r.width > 0 && r.height > 0 && r.left >= R.x - 0.5 && r.top >= R.y - 0.5 && r.right <= R.x + R.w + 0.5 && r.bottom <= R.y + R.h + 0.5;
+    const meets = r => r.width > 0 && r.height > 0 && r.left < R.x + R.w && r.right > R.x && r.top < R.y + R.h && r.bottom > R.y;
+    const els = [];
+    for (const el of doc.body.querySelectorAll('*')) { if (els.some(p => p.contains(el)) || el.closest('[data-scenecast-editor]')) continue; if (inside(el.getBoundingClientRect())) els.push(el); }
+    const images = [];
+    for (const img of doc.images) {
+      const r = img.getBoundingClientRect(); if (!meets(r) || !img.naturalWidth) continue;
+      const src = new URL(img.currentSrc || img.src, location.href).pathname; if (!src.startsWith('/assets/')) continue;
+      const sx = img.naturalWidth / r.width, sy = img.naturalHeight / r.height;
+      const x0 = Math.max(R.x, r.left), y0 = Math.max(R.y, r.top), x1 = Math.min(R.x + R.w, r.right), y1 = Math.min(R.y + R.h, r.bottom);
+      images.push({ src, x: (x0 - r.left) * sx, y: (y0 - r.top) * sy, w: (x1 - x0) * sx, h: (y1 - y0) * sy, img });
+    }
+    const texts = new Set(); const w = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    for (let t; (t = w.nextNode());) { if (els.some(e => e.contains(t))) continue; const rg = doc.createRange(); rg.selectNodeContents(t); if ([...rg.getClientRects()].some(meets)) { const v = norm(t.data).trim(); if (v.length >= 3 && v.length <= 300) texts.add(v); } }
+    const marks = els.map(markOf), snap = snapOf(doc);
+    st.pick = null;
+    const r = await redactPost({ region: { snap, rect: R, elements: marks, texts: [...texts], images: images.map(({ img, ...i }) => i) } }, 'that region');
+    if (r) {
+      for (const t of texts) replaceLive(t, '');
+      els.forEach((el, i) => blockLive(el, marks[i]));
+      for (const i of images) { try { const cv = doc.createElement('canvas'); cv.width = i.img.naturalWidth; cv.height = i.img.naturalHeight; const g = cv.getContext('2d'); g.drawImage(i.img, 0, 0); g.fillStyle = '#1b1b1b'; g.fillRect(i.x, i.y, i.w, i.h); i.img.src = cv.toDataURL(); } catch (e) {} }
+    }
+    return r;
+  }
+  function drawBox(x0, y0, x1, y1) {
+    let b = ui.marks.querySelector('[data-redact-box]');
+    if (!b) { b = document.createElement('div'); b.setAttribute('data-redact-box', ''); ui.marks.appendChild(b); }
+    Object.assign(b.style, { position: 'absolute', left: Math.min(x0, x1) + 'px', top: Math.min(y0, y1) + 'px', width: Math.abs(x1 - x0) + 'px', height: Math.abs(y1 - y0) + 'px', border: '2px dashed #1b1b1b', background: 'rgba(27,27,27,.15)' });
+  }
+
   // ---- beat starts -------------------------------------------------------------------------------------------------
   function setBeat(n) {
     const c = cur(), beats = api.flow.beats;
@@ -221,11 +331,14 @@ export default function editor(api) {
       if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) down.moved = true;
       if (!down.moved) return;
       if (down.dot) { const el = ui.marks.querySelector(`[data-dot="${CSS.escape(down.dot)}"]`); if (el) Object.assign(el.style, { left: e.clientX - 11 + 'px', top: e.clientY - 11 + 'px' }); }
+      else if (st.pick === 'region') drawBox(down.x, down.y, e.clientX, e.clientY);
       else selectBetween(down.x, down.y, e.clientX, e.clientY);
     });
     overlay.addEventListener('mouseup', e => {
       const d = down; down = null; if (!d) return;
       if (d.dot) { if (d.moved && mine(st.focus.points.find(p => p.id === d.dot))) moveTo(d.dot, e.clientX, e.clientY); else render(); return; }
+      if (st.pick === 'region') { ui.marks.querySelectorAll('[data-redact-box]').forEach(b => b.remove()); if (d.moved) redactRegion({ x: Math.min(d.x, e.clientX), y: Math.min(d.y, e.clientY), w: Math.abs(e.clientX - d.x), h: Math.abs(e.clientY - d.y) }); return; }
+      if (st.pick === 'element') { if (!d.moved) redactElementAt(e.clientX, e.clientY); return; }
       if (d.moved) { const r = selectBetween(d.x, d.y, e.clientX, e.clientY); if (r) startReplace(r.toString()); return; }
       dropAt(e.clientX, e.clientY);
     });
@@ -253,6 +366,8 @@ export default function editor(api) {
       else if (act === 'beat') setBeat(n);
       else if (act === 'apply') { const v = panel.querySelector('input[data-replace]').value; const t = st.replace.text; st.replace = null; changeText(t, v); }
       else if (act === 'cancel') { st.replace = null; render(); }
+      else if (act === 'redact-text') { const t = st.replace.text; redactText(t); }
+      else if (act === 'redact-element' || act === 'redact-region') { const k = act.slice(7); st.pick = st.pick === k ? null : k; st.status = st.pick === 'element' ? 'Click the element to redact' : st.pick === 'region' ? 'Drag a box over what to redact' : ''; render(); }
     });
     panel.addEventListener('keydown', e => {
       if (!e.target.matches('input[data-replace]')) return;
@@ -320,7 +435,8 @@ export default function editor(api) {
     const { beat } = placeOf(c.state);
     ui.panel.innerHTML = `
       <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><b style="color:${RED}">EDIT</b><span style="flex:1;color:#555">${q(c.id)} · ${q(c.state)} · beat ${beat}</span>${btn('undo', 'Undo', st.history.length ? '' : 'disabled', '⌘Z / Ctrl+Z')}${btn('pause', st.paused ? 'Edit' : 'Use the app', '', 'Clicks go to the app while paused')}${btn('done', 'Done', '', k + '⇧E')}</div>
-      ${st.replace ? `<div data-replace-form style="background:#fff8e1;border:1px solid #f0d58a;border-radius:8px;padding:8px;margin-bottom:8px">Change “<b>${q(st.replace.text)}</b>” <span data-count style="color:#666"></span> to<div style="display:flex;gap:4px;margin-top:4px"><input data-replace value="${q(st.replace.text)}" style="flex:1;font:inherit;padding:3px 6px;border:1px solid #c9ccd1;border-radius:6px">${btn('apply', 'Change')}${btn('cancel', 'Cancel')}</div></div>` : ''}
+      ${st.replace ? `<div data-replace-form style="background:#fff8e1;border:1px solid #f0d58a;border-radius:8px;padding:8px;margin-bottom:8px">Change “<b>${q(st.replace.text)}</b>” <span data-count style="color:#666"></span> to<div style="display:flex;gap:4px;margin-top:4px"><input data-replace value="${q(st.replace.text)}" style="flex:1;font:inherit;padding:3px 6px;border:1px solid #c9ccd1;border-radius:6px">${btn('apply', 'Change')}${btn('redact-text', 'Redact', '', 'Gone from the whole replica: neutral text of the same shape')}${btn('cancel', 'Cancel')}</div></div>` : ''}
+      <div style="display:flex;align-items:center;margin-bottom:6px"><span style="flex:1;color:#555">Redact for good</span>${btn('redact-element', st.pick === 'element' ? 'Click one…' : 'Element')}${btn('redact-region', st.pick === 'region' ? 'Drag a box…' : 'Region')}</div>
       <div style="font-weight:600;margin:4px 0">Focus points on this screen</div>
       ${rows.length ? rows.map(r => `<div data-row="${q(r.p.id)}" style="display:flex;align-items:center;gap:4px;padding:2px 4px;border-radius:6px;${r.on ? 'background:#ffecec' : ''}"><span data-act="sel" data-id="${q(r.p.id)}" style="flex:1;cursor:pointer;${r.b ? '' : 'color:#a14a00'}">${r.n}. ${r.p.mark === 'arrow' ? '➚' : '▭'} ${label(r.p)}${r.b ? '' : ' (not on screen)'}${r.edit ? '' : ' <i style="color:#888">focus.mjs</i>'}</span>${btn('play', '▶', `data-id="${q(r.p.id)}"`, 'Preview (as ' + k + 'F plays it)')}${r.edit ? btn('up', '↑', `data-id="${q(r.p.id)}"`) + btn('down', '↓', `data-id="${q(r.p.id)}"`) + btn('mark', r.p.mark === 'arrow' ? '▭' : '➚', `data-id="${q(r.p.id)}"`, 'Box or arrow (M)') + btn('del', '✕', `data-id="${q(r.p.id)}"`, 'Delete') : ''}</div>`).join('') : '<div style="color:#777">None yet: click what the line points at.</div>'}
       <div style="font-weight:600;margin:8px 0 4px">Beats</div>
@@ -335,7 +451,7 @@ export default function editor(api) {
     // what's on screen by then, not the state from before.
     if (on === undefined) on = !st.on;
     if (on && !ui) build();
-    st.on = on; st.sel = null; st.replace = null; st.paused = false;
+    st.on = on; st.sel = null; st.replace = null; st.paused = false; st.pick = null;
     if (focus()) focus().clear();
     if (!on && ui) { ui.overlay.style.display = 'none'; ui.panel.style.display = 'none'; ui.marks.replaceChildren(); }
     render();
@@ -352,7 +468,7 @@ export default function editor(api) {
     if (ok && (e.key === '[' || e.key === 'ArrowUp') && !(focus() && focus().zoomed)) { reorder(id, -1); return true; }
     if (ok && (e.key === ']' || e.key === 'ArrowDown') && !(focus() && focus().zoomed)) { reorder(id, 1); return true; }
     if (ok && (e.key === 'm' || e.key === 'M')) { toggleMark(id); return true; }
-    if (e.key === 'Escape' && !(focus() && focus().zoomed) && (st.sel || st.replace || st.paused)) { st.sel = null; st.replace = null; st.paused = false; render(); return true; }
+    if (e.key === 'Escape' && !(focus() && focus().zoomed) && (st.sel || st.replace || st.paused || st.pick)) { st.sel = null; st.replace = null; st.paused = false; st.pick = null; render(); return true; }
     return false;
   });
   api.on('jump', n => { st.lastBeat = n; setTimeout(render, 0); });
@@ -361,7 +477,7 @@ export default function editor(api) {
 
   // For the tests (window.d1.editor); nothing on screen.
   api.expose('editor', {
-    toggle, dropAt, moveTo, remove, reorder, toggleMark, changeText, setBeat, undo,
+    toggle, dropAt, moveTo, remove, reorder, toggleMark, changeText, setBeat, undo, redactText, redactElementAt, redactRegion,
     get on() { return st.on; },
     idle: async () => { await loaded; for (let i = 0; i < 400 && st.saving; i++) await new Promise(r => setTimeout(r, 25)); await saves; },
     state: () => ({ on: st.on, paused: st.paused, sel: st.sel, status: st.status, replace: st.replace && { text: st.replace.text }, points: clone(st.focus.points), edits: clone(st.overrides.edits), beats: clone(st.overrides.beats), history: st.history.length, dots: ui ? [...ui.marks.querySelectorAll('[data-dot]')].map(e => { const r = e.getBoundingClientRect(); return { id: e.getAttribute('data-dot'), n: +e.textContent, x: r.x + r.width / 2, y: r.y + r.height / 2 }; }) : [] }),

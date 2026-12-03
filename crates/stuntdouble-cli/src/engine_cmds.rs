@@ -202,7 +202,97 @@ pub fn build(args: &Passthrough) -> Result<i32> {
     if let Some(report) = &result.sync {
         print_sync(report);
     }
+    if let Some(report) = &result.redact {
+        print_redact(report);
+    }
     Ok(result.exit_code)
+}
+
+fn print_redact(report: &stuntdouble_build::redact::RedactReport) {
+    if report.pass() {
+        if report.marks + report.images > 0 {
+            println!(
+                "redact: {} mark(s), {} image region(s): none of it in the build",
+                report.marks, report.images
+            );
+        }
+    } else {
+        eprintln!(
+            "build stopped: {} place(s) still have a redacted text or a redaction marker (see .out/redact-report.json)",
+            report.leaks.len()
+        );
+        for line in report.lines(20) {
+            eprintln!("  {line}");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RedactArgs {
+    /// The project folder (default: the one you're in, or above it).
+    #[arg(long)]
+    pub demo: Option<PathBuf>,
+    #[command(subcommand)]
+    pub action: RedactAction,
+}
+
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum RedactAction {
+    /// Mark a text as sensitive (redact.json): the build swaps it everywhere for neutral text of the same shape.
+    Add {
+        text: String,
+        /// A solid block instead of neutral text.
+        #[arg(long)]
+        block: bool,
+    },
+    /// Search the build (data/ and manifest.json) or the given folders and zips for every redacted text, in every
+    /// form; fails listing file:offset (never the text).
+    Check { paths: Vec<PathBuf> },
+}
+
+/// `scenecast redact add|check`.
+pub fn redact(args: &RedactArgs) -> Result<i32> {
+    let mut given = Vec::new();
+    if let Some(d) = &args.demo {
+        given.extend([OsString::from("--demo"), d.clone().into_os_string()]);
+    }
+    let dir = project_dir(&given)?;
+    match &args.action {
+        RedactAction::Add { text, block } => {
+            let added = stuntdouble_build::redact::add_text(&dir, text, *block)?;
+            println!(
+                "{} {} (scenecast build applies it)",
+                if added { "marked" } else { "already marked:" },
+                stuntdouble_build::redact::label(text.trim())
+            );
+            Ok(0)
+        }
+        RedactAction::Check { paths } => {
+            let roots = if paths.is_empty() {
+                vec![dir.join("data"), dir.join("manifest.json")]
+            } else {
+                paths.clone()
+            };
+            let report = stuntdouble_build::redact::check(&dir, &roots)?;
+            if report.pass() {
+                println!(
+                    "redact: {} mark(s): none of it in {}",
+                    report.marks,
+                    report.searched.join(", ")
+                );
+                Ok(0)
+            } else {
+                eprintln!(
+                    "redact: {} place(s) still have a redacted text or a redaction marker (see .out/redact-report.json)",
+                    report.leaks.len()
+                );
+                for line in report.lines(50) {
+                    eprintln!("  {line}");
+                }
+                Ok(1)
+            }
+        }
+    }
 }
 
 /// `scenecast sync`: the manifest from what was built.

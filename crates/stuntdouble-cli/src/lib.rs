@@ -91,6 +91,9 @@ enum Command {
     /// The editor: the replica in edit mode (dots for focus points, wording and date changes, beat starts, undo),
     /// every change saved to focus.json and flow.editor.json. In the replica its key is ⌥⇧E (Ctrl+Alt+Shift+E).
     Edit(engine_cmds::EditArgs),
+    /// Redaction that can't be undone: `add "<text>" [--block]` marks a text (redact.json); `check [<folder|zip>…]`
+    /// searches the build or an export for every redacted text in every form, and fails listing where.
+    Redact(engine_cmds::RedactArgs),
     /// The presenter guide's notes (presenter/notes.json) from the script: the talk track word for word, the clicks,
     /// watch-outs, times and where each beat is on the stage (--script <file>; --check: script, guide and replica
     /// agree, in a headless browser; --as-windows: as Edge on Windows).
@@ -121,7 +124,7 @@ enum Command {
     Scrub {
         /// The folder (a demo's raw captures).
         dir: PathBuf,
-        /// Replace each credential with [REDACTED], in place.
+        /// Replace each credential with neutral text of the same shape, in place.
         #[arg(long)]
         redact: bool,
     },
@@ -387,6 +390,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Fidelity(a) => return engine_cmds::fidelity(&a),
         Command::Script(a) => return engine_cmds::script(&a),
         Command::Edit(a) => return engine_cmds::edit(&a),
+        Command::Redact(a) => return engine_cmds::redact(&a),
         Command::Quick(a) => return engine_cmds::check(&a, true),
         Command::Notes(a) => return engine_cmds::handover("notes", &a, true),
         Command::Ai(a) => return engine_cmds::handover("ai", &a, false),

@@ -12,7 +12,7 @@ import { activePacks } from '@stuntdouble/apps/index.mjs';
 import { htmlPasses, packPath } from '@stuntdouble/apps/build.mjs';
 
 const sha = s => createHash('sha256').update(s).digest('hex').slice(0, 16);
-const CODE = ['capture/process.mjs', 'capture/compose.mjs', 'core/lib/edits.mjs', 'core/lib/text-rules.mjs', 'checks/fixer/patches.mjs', 'apps/index.mjs', 'apps/build.mjs'];
+const CODE = ['capture/process.mjs', 'capture/compose.mjs', 'core/lib/edits.mjs', 'core/lib/text-rules.mjs', 'core/lib/redact.mjs', 'checks/fixer/patches.mjs', 'apps/index.mjs', 'apps/build.mjs'];
 let codeHash = null;
 
 // Parts of the flow the build reads, by name (so a change can say which part needs a build).
@@ -54,8 +54,10 @@ export function buildInputs(demo, flow) {
   // demo.json build.hook and build.hookFiles: the demo's own text pass (capture/process.mjs) and what it reads.
   const B = (demo.cfg && demo.cfg.build) || {};
   const hook = B.hook ? sha([B.hook, ...(B.hookFiles || [])].map(f => { try { return readFileSync(join(demo.dir, f), 'utf8'); } catch (e) { return f + ':missing'; } }).join('\u0000')) : undefined;
+  // redact.json: what's marked as sensitive (only a build applies it).
+  const redact = existsSync(join(demo.dir, 'redact.json')) ? sha(readFileSync(join(demo.dir, 'redact.json'), 'utf8')) : undefined;
   return {
-    code: codeHash, raw: rawSig(demo.raw), vendor, hook, packs,
+    code: codeHash, raw: rawSig(demo.raw), vendor, hook, packs, redact,
     parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, sha(JSON.stringify(v))])),
     // Text edits, one signature each: the server applies the ones not built in yet.
     edits: (flow.edits || []).filter(e => e.remove || e.replace).map(editSig),
@@ -76,6 +78,7 @@ export function buildDiff(last, inputs) {
   if (L.vendor !== inputs.vendor) why.push('vendor CSS changed');
   if (L.hook !== inputs.hook) why.push('the demo\'s build hook changed');
   if (L.packs !== inputs.packs) why.push('app packs changed');
+  if (L.redact !== inputs.redact) why.push('redactions changed');
   for (const [k, v] of Object.entries(inputs.parts)) if ((L.parts || {})[k] !== v) why.push(`flow ${k} changed`);
   const bakedSigs = new Set(L.edits || []), liveSigs = new Set(inputs.edits);
   const baked = (L.edits || []).filter(s => !liveSigs.has(s)).map(unsig);

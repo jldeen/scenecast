@@ -48,6 +48,7 @@ impl ScrubCache {
     pub fn at(path: Option<PathBuf>, allowlist: &[String]) -> Self {
         let mut salt = Sha256::new();
         salt.update(include_bytes!("scrub.rs"));
+        salt.update(include_bytes!("redact.rs"));
         for a in allowlist {
             salt.update((a.len() as u64).to_le_bytes());
             salt.update(a.as_bytes());
@@ -498,7 +499,7 @@ fn scrub_json_strings(
                         finding.line = 0;
                     }
                     findings.extend(found);
-                    *value = serde_json::Value::String("[REDACTED]".to_owned());
+                    *value = serde_json::Value::String(crate::redact::neutral(&value.to_string()));
                 }
             }
         }
@@ -648,7 +649,8 @@ fn not_a_secret(text: &str, end: usize, value: &str) -> bool {
             .starts_with(['$', '<', '{', '%'])
 }
 
-/// Redacts detected text. Allowlisted values apply to PII only, never credentials.
+/// Finds sensitive text: credentials are replaced (neutral text of the same shape), personal data is only reported and
+/// left as it is. Allowlisted values apply to PII only, never credentials.
 /// Findings deliberately contain neither the matched value nor a preview.
 pub fn scrub_text(text: &str, allowlist: &[String]) -> (String, Vec<Finding>) {
     scrub_text_with(text, allowlist, false)
@@ -721,11 +723,30 @@ fn scrub_text_with(
             {
                 continue;
             }
+            // A value an earlier pass already made neutral (the JavaScript build's, or this one's last time).
+            if crate::redact::is_neutral(m.as_str()) {
+                continue;
+            }
             next.push_str(&current[start..m.start()]);
-            // Redacting raw captures (only_credentials), a JWT goes entirely: an empty attribute, as the recorder
-            // leaves it since Scenecast 0.4.5 and as replica-kit's build did.
-            if !(only_credentials && rule.kind == "jwt") {
-                next.push_str("[REDACTED]");
+            // Personal data (an email, a tenant ID) is only reported, never changed: nothing on screen is replaced
+            // unless the presenter marked it (redact.json). A credential is replaced (and stops the build): in raw
+            // captures (only_credentials) a JWT goes entirely, an empty attribute, as the recorder leaves it since
+            // Scenecast 0.4.5; anything else becomes neutral text of the same shape, never a marker (a hover shows an
+            // href in the status bar). "Bearer" stays itself.
+            if !rule.credential {
+                next.push_str(m.as_str());
+            } else if !(only_credentials && rule.kind == "jwt") {
+                let value = m.as_str();
+                let keep = if rule.kind == "bearer-token" {
+                    value
+                        .find(char::is_whitespace)
+                        .map(|i| i + value[i..].len() - value[i..].trim_start().len())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                next.push_str(&value[..keep]);
+                next.push_str(&crate::redact::neutral(&value[keep..]));
             }
             start = m.end();
             line += current[counted..m.start()]
@@ -785,11 +806,25 @@ mod tests {
                 && out.contains("ticketbooth@1.0.0"),
             "{out}"
         );
+        // Personal data is reported, never changed: the tenant ID and the email stay as captured, no marker.
         assert!(
-            out.contains("tenantId: [REDACTED]") && out.contains("[REDACTED]</li>"),
+            out.contains(&format!("tenantId: {guid} seth@example.com</li>"))
+                && !out.contains("REDACTED"),
             "{out}"
         );
+        assert_eq!(out, html);
         assert_eq!(findings.len(), 2);
+        // A credential is replaced by neutral text of the same shape, known again by a later scan.
+        let (out, found) = scrub_text(
+            "<a href=\"?x=1&amp;access_token=q8ZtR2mVx0LkP4nYw7Hs\">",
+            &[],
+        );
+        assert!(found.iter().all(|f| f.credential) && !found.is_empty());
+        assert!(
+            out.contains(&crate::redact::neutral("q8ZtR2mVx0LkP4nYw7Hs")),
+            "{out}"
+        );
+        assert_eq!(scrub_text(&out, &[]), (out.clone(), vec![]));
     }
 
     #[test]
@@ -988,7 +1023,7 @@ mod tests {
     }
 
     #[test]
-    fn redacts_sensitive_values_without_reporting_them() {
+    fn replaces_credentials_reports_personal_data_and_shows_neither() {
         let text = concat!(
             "email: person@example.test\n",
             "client_secret=abcdefghijklmnop12345\n",
@@ -1001,9 +1036,9 @@ mod tests {
                 .iter()
                 .any(|f| f.kind == "credential" && f.credential)
         );
-        assert!(!output.contains("person@example.test"));
-        assert!(!output.contains("abcdefghijklmnop12345"));
-        assert!(!output.contains("12345678-1234"));
+        // Personal data is only reported; the credential is replaced, with no marker.
+        assert!(output.contains("person@example.test") && output.contains("12345678-1234"));
+        assert!(!output.contains("abcdefghijklmnop12345") && !output.contains("REDACTED"));
         assert!(
             !serde_json::to_string(&findings)
                 .unwrap()
@@ -1048,11 +1083,11 @@ mod tests {
     }
 
     #[test]
-    fn redacts_tenant_id_in_identity_urls_and_honors_allowlist() {
+    fn reports_a_tenant_id_in_identity_urls_and_leaves_it() {
         let id = "12345678-1234-1234-1234-123456789abc";
         let input = format!("https://login.microsoftonline.com/{id}/oauth2");
         let (output, findings) = scrub_text(&input, &[]);
-        assert!(!output.contains(id));
+        assert_eq!(output, input);
         assert!(
             findings
                 .iter()
@@ -1062,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_report_flags_credentials_and_scripts_and_redacts_pii() {
+    fn tree_report_flags_credentials_and_scripts_and_leaves_pii() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("page.html"),
@@ -1084,11 +1119,11 @@ mod tests {
                 .iter()
                 .any(|f| f.finding.kind == "credential")
         );
-        assert!(
-            !fs::read_to_string(dir.path().join("page.html"))
-                .unwrap()
-                .contains("person@example.test")
+        assert_eq!(
+            fs::read_to_string(dir.path().join("page.html")).unwrap(),
+            "<p>person@example.test</p><script>doSomething()</script>"
         );
+        assert!(report.findings.iter().any(|f| f.finding.kind == "email"));
         let json = fs::read_to_string(dir.path().join("capture.json")).unwrap();
         assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
         assert!(
@@ -1156,8 +1191,8 @@ mod tests {
         let mut report = ScrubReport::default();
         scrub_tree(dir.path(), "built", &[], true, &mut report).unwrap();
         let result: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(result["client_secret"], "[REDACTED]");
-        assert_eq!(result["person"], "[REDACTED]");
+        assert_eq!(result["client_secret"], crate::redact::neutral("synthetic"));
+        assert_eq!(result["person"], "person@example.test");
         assert!(report.has_credentials());
 
         fs::write(
@@ -1178,7 +1213,7 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.path().join("allowlisted.json")).unwrap())
                 .unwrap();
         assert_eq!(result["person"], "person@example.test");
-        assert_eq!(result["token"], "[REDACTED]");
+        assert_eq!(result["token"], crate::redact::neutral("12345"));
         assert!(report.has_credentials());
     }
 }

@@ -276,8 +276,8 @@ pub fn export_live(
     if data.is_dir() {
         let mut report = ScrubReport::default();
         scrub_tree(&data, "built", &allowlist, false, &mut report)?;
-        if !report.findings.is_empty() {
-            return Err(ExportError::Invalid("built data contains sensitive text or scripts; run scenecast build and inspect its scrub report".into()));
+        if report.has_credentials() {
+            return Err(ExportError::Invalid("built data contains credentials or scripts; run scenecast build and inspect its scrub report".into()));
         }
     }
     for (name, content) in [
@@ -444,9 +444,9 @@ pub fn export_live(
                 }
                 let mut report = ScrubReport::default();
                 scrub_tree(&file, "built", &allowlist, false, &mut report)?;
-                if !report.findings.is_empty() {
+                if report.has_credentials() {
                     return Err(ExportError::Invalid(format!(
-                        "snapshot contains sensitive text or scripts: {}",
+                        "snapshot contains credentials or scripts: {}",
                         file.display()
                     )));
                 }
@@ -495,9 +495,9 @@ pub fn export_live(
         }
         let mut report = ScrubReport::default();
         scrub_tree(&source, "built", &allowlist, false, &mut report)?;
-        if !report.findings.is_empty() {
+        if report.has_credentials() {
             return Err(ExportError::Invalid(format!(
-                "referenced asset contains sensitive text or scripts: {path}"
+                "referenced asset contains credentials or scripts: {path}"
             )));
         }
         copy_tree(&source, &destination)?;
@@ -592,6 +592,19 @@ pub fn export_live(
         OFFLINE_BOOT,
     );
     write(&output.join("index.html"), index.as_bytes())?;
+    // What the presenter marked as sensitive (the demo's redact.json, never exported) must not be anywhere in it.
+    let marks =
+        crate::redact::Marks::for_demo(bundle).map_err(|e| ExportError::Invalid(e.to_string()))?;
+    let leaks = crate::redact::find_leaks(&[output.to_path_buf()], &marks.originals())
+        .map_err(|e| ExportError::Invalid(e.to_string()))?;
+    if !leaks.is_empty() {
+        let shown: Vec<String> = leaks.iter().take(10).map(|l| l.to_string()).collect();
+        return Err(ExportError::Invalid(format!(
+            "{} place(s) in the export still have a redacted text or a redaction marker (build again: scenecast build): {}",
+            leaks.len(),
+            shown.join("; ")
+        )));
+    }
     Ok(())
 }
 

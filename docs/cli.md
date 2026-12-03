@@ -91,6 +91,7 @@ Each runs on the project you're in (or `--demo <dir>`) and passes its other argu
 | `scenecast script <file> [--matcher text\|<file.mjs>] [--no-write] [--no-pdf] [--strict] [--json\|--ndjson]` | Script to focus points (below). |
 | `scenecast edit [--port N] [--no-open] [--ndjson]` | The replica in edit mode (below). |
 | `scenecast text "<old>" "<new>"` | A wording or date tweak, live on reload. |
+| `scenecast redact add "<text>" [--block]`, `scenecast redact check [<folder or zip>…]` | Mark a text as sensitive (`redact.json`); search the build, or an export, for every marked text in every form (below). |
 | `scenecast check [--only a,b] [--skip a,b]` | The whole fidelity checklist, the presenter guide included. Flags every fallback scene first. Run it once before a release (`release` does); `quick` covers each change before that. |
 | `scenecast fidelity [--rounds 3] [--threshold 0.5] [--no-fix] [--json\|--ndjson]` | The fidelity loop: real vs replica for every captured state, each difference diagnosed and fixed in `flow.fixes.json`, built and checked again (below). |
 | `scenecast quick` | The checks for only what changed since the last pass: the screens a change touched (their controls, groups, panes, chips), the presenter keys if the beats changed, focus points if they changed, the presenter guide if its script or notes changed. No two runs, zoom, drags, reset or contact sheet: those run with `check`, once before a release. Under 3 minutes on the fixture (the selftest measures it). |
@@ -103,9 +104,11 @@ Each runs on the project you're in (or `--demo <dir>`) and passes its other argu
 | `scenecast schema [--out <file>]` | The manifest's JSON Schema (v2), generated from the Rust types. |
 
 Builds inspect raw captures before processing and write `.out/scrub.json` without including matched values.
-Detected credentials stop the build; email addresses and labeled tenant IDs in built text are redacted unless
-their exact values appear in `demo.json` as `"scrub": { "allowlist": ["value"] }`. Credentials cannot be
-allowlisted. Scripts, inline event handlers and JavaScript URLs in built captures, including SVG and JSON-embedded
+Detected credentials (tokens, keys, cookies, passwords, signed-URL signatures, bearer tokens, JWTs) stop the build.
+Email addresses and tenant IDs are reported as information and never changed: nothing shown is replaced unless the
+presenter marked it ([Redaction](#redaction)). Token values in URL queries (`sig=`, `token=`, `code=`…) are swapped
+for a value of the same shape, never a marker; `.out/replacements.json` lists every automatic replacement a build
+made (none of them in shown text). Scripts, inline event handlers and JavaScript URLs in built captures, including SVG and JSON-embedded
 markup, fail the build; malformed
 UTF-8 in text capture files is rejected rather than skipped. Binary files are not inspected for PII.
 Treat the raw capture folder as sensitive even after building.
@@ -122,7 +125,7 @@ forces capture processing even when file sizes and modification times are unchan
 The build reads each file once, on every core (`SCENECAST_THREADS` sets how many): the same pass scans it for secrets
 and hashes it for the fingerprint. What the scan found is kept by content in `.out/scrub-cache.txt` (with the
 allowlist and the scanner's own version), so a capture already scanned isn't scanned again: a raw capture's findings
-are kept and reported every build; a built file is kept only when it's clean, so one with a finding is redacted every
+are kept and reported every build; a built file is kept only when it's clean, so one with a finding is scanned every
 time. The desktop app scans each capture as it arrives while you record, so the build after Stop finds them done.
 `SCENECAST_SCRUB_CACHE=off` turns the cache off. Stylesheets shared by several pages are rewritten once per build.
 
@@ -277,6 +280,7 @@ the key **⌥⇧E** (**Ctrl+Alt+Shift+E** on Windows) turns it on and off. It's 
 | Move one | Drag its dot onto something else. |
 | Delete, reorder, box or arrow | Click its dot (or its row in the panel), then Delete; `[` `]` (or ↑ ↓) for its place in the beat; M for box or arrow. ▶ plays it as ⌥F does. |
 | Change wording or a date | Drag across the text, type the new words, Enter. It changes everywhere the text appears (every screen and answer frame; the panel says how many). |
+| Redact | Drag across the text, then **Redact**; or **Element** and click one; or **Region** and drag a box. Gone for good at the next build (below). |
 | Set where a beat starts | Go to the screen, then Start here next to the beat (⌥1–⌥9), or next to a new one. |
 | Undo | ⌘Z / Ctrl+Z, or Undo. |
 | Click the app itself | Use the app (the panel's button), then Edit again. Presenter keys work all the time. |
@@ -285,6 +289,33 @@ Every change shows at once (no rebuild, no reload) and is saved: focus points to
 starts to `flow.editor.json` (docs/engine/flow-format.md). `scenecast build` bakes the wording in. The server prints
 one `@edit {"event":"saved",…}` line per change. From Rust: `stuntdouble_build::edit::start(dir, &EditOptions)` returns
 the server with its URL; its `events()` are the saved changes, until it stops.
+
+### Redaction
+
+Something on screen nobody may see (a customer's name, an account number, a face): mark it and the build takes it out
+of the replica for good. Only what you mark is changed: nothing is redacted automatically, and with nothing marked
+the replica shows exactly what was captured. Nothing is blurred or covered up: what was there is gone, so no tool can bring it back.
+
+- **A text:** in the editor, drag across it, then **Redact**; while recording, `scenecast record redact "Contoso 4471"`
+  (or `scenecast redact add "Contoso 4471"`). Everywhere it's written (screens, answer frames, even a frame cut
+  mid-word, hovers, attributes, links, titles) it becomes neutral text of the same shape: `Contoso 4471` turns into
+  something like `Vefewof 4863`, always the same. `--block` makes it a solid bar instead.
+- **A piece of a link:** an ID in a URL path (Azure's encoded subscription id, `…/subscriptions/4l4JyRSjQx6bchkWNEKU0w/…`)
+  is a text mark like any other: `scenecast record redact "4l4JyRSjQx6bchkWNEKU0w"`. Every link, image address and
+  CSS `url()` that has it gets a segment of the same shape, so the link still looks real on hover.
+- **An element:** **Element**, then click it. It becomes a solid block of the same size, with none of its content or
+  attributes; its own text and labels go everywhere else too.
+- **A region:** **Region**, then drag a box. What's wholly inside is blocked, the text it crosses is swapped, and the
+  pixels of any image under it are painted solid in the image file itself.
+
+Marks live in the demo's `redact.json`, on this computer only (it holds the originals: new projects keep it out of git,
+and it's never in a bundle or an export). After the swap, the build searches every file it wrote for each original
+as written in any case, HTML-escaped, URL-encoded, JSON-escaped and in base64, and fails if one is there, listing
+`file:offset` and the mark as its first letter, length and a hash, never the text. Every export is searched the same
+way. A build or an export with a marker such as `[REDACTED]` anywhere in it fails too (Chrome shows an href in its
+status bar on hover), whether or not the demo marks anything. `scenecast redact check` runs that search on its own (on an export folder or zip too), and `scenecast check` and
+`quick` have it as **Redacted for good**. Text inside a picture can't be read: mark a region over it, or the image as
+an element.
 
 Environment: `SCENECAST_JS` (the `packages` folder), `SCENECAST_NODE` (the Node binary), and the engine's
 `REPLICA_RAW`, `REPLICA_PORT`, `REPLICA_RX_PORT`, `REPLICA_NO_OPEN=1`, `REPLICA_CHROME_CHANNEL` (`chrome`, or
