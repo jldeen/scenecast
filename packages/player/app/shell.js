@@ -6,7 +6,7 @@ import { morphDocument, morphNode, morphChildren, pathOf, atPath, wasInserted } 
 import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
-import { presenterSwap, presenterNow, presenterCookie } from './presenter-swap.js';
+import { presenterSwap, presenterNow, presenterCookie, swapTargets } from './presenter-swap.js';
 import { relaxSel, layoutOnlyOp, cssNotOnPage } from './select.js';
 
 const baseUrl = new URL('.', location.href);
@@ -24,6 +24,7 @@ const texts = new Map();
 // become whoever presents now, as each is loaded.
 const presenterCfg = await (offline ? Promise.resolve().then(() => JSON.parse(offline.text(local('/__replica/presenter')))) : fetch(local('/__replica/presenter'), { cache: 'no-store' }).then(r => r.ok ? r.json() : null)).catch(() => null);
 const swap = presenterCfg && presenterSwap({ recorded: presenterCfg.recorded, now: presenterNow(presenterCfg, location.search), keep: presenterCfg.keep });
+swapTargets(flow, swap);
 // Served, the server swaps (frames load by address, so it has to); offline, the export's loader does, on each capture
 // before its assets are made inline. The cookie names who presents now; a saved photo stays in presenter.json.
 const presenter = swap && presenterNow(presenterCfg, location.search);

@@ -80,7 +80,8 @@ export function presenterSwap(cfg) {
   const exact = forms.map(f => f.kind === 'email' ? null : new RegExp(`^${ws(f.from)}$`, 'u'));
   const photo = safePhoto(now.photo) || initialsAvatar(now.name);
   const photoRes = photos.map(p => new RegExp(`[^"'()\\s,]*${escRe(p.split('/').pop())}`, 'g'));
-  return (text, { json = false } = {}) => {
+  // esc: how the new words go in (default: HTML text, and JSON-escaped with json); given, no photo is swapped.
+  return (text, { json = false, esc = null } = {}) => {
     let t = text;
     if (re) t = t.replace(re, (...m) => {
       for (let i = 0; i < forms.length; i++) if (m[i + 1] !== undefined) {
@@ -88,14 +89,35 @@ export function presenterSwap(cfg) {
         // can't match a word form anyway, but "DEEN" as a heading might): only emails ignore case.
         if (forms[i].kind === 'keep' || (exact[i] && !exact[i].test(m[i + 1]))) return m[0];
         // Frames carry HTML inside JSON strings: escaped for HTML, then for JSON.
+        if (esc) return esc(forms[i].to);
         const to = escHtml(forms[i].to);
         return json ? JSON.stringify(to).slice(1, -1) : to;
       }
       return m[0];
     });
-    for (const r of photoRes) t = t.replace(r, () => photo);
+    if (!esc) for (const r of photoRes) t = t.replace(r, () => photo);
     return t;
   };
+}
+// The flow's targets hold the recorded words too (button[aria-label="Account manager for Jessica Deen"]): swapped as
+// the pages are, so a step still finds its control. Only the words a target matches by (text, name, label, their
+// starts, and the quoted values in its selector); state ids, snaps and paths stay. As whole values, so initials go too.
+const TARGET_KEYS = ['click', 'hover', 'type', 'dblclick', 'enter', 'clear'], TARGET_WORDS = ['text', 'textStarts', 'name', 'label', 'labelStarts'];
+export function swapTargets(flow, swap) {
+  if (!flow || !swap) return flow;
+  const whole = (v, esc) => swap('>' + v + '<', { esc }).slice(1, -1);
+  const inSel = sel => sel.replace(/(=\s*)(["'])((?:\\.|(?!\2)[^\\])*)\2/g, (m, eq, q, v) => eq + q + whole(v, s => s.replace(/\\/g, '\\\\').replace(new RegExp(q, 'g'), '\\' + q)) + q);
+  const fix = step => {
+    for (const k of TARGET_KEYS) {
+      const c = step && step[k]; if (!c || typeof c !== 'object') continue;
+      for (const f of TARGET_WORDS) if (typeof c[f] === 'string') c[f] = whole(c[f], s => s);
+      if (typeof c.sel === 'string') c.sel = inSel(c.sel);
+    }
+  };
+  for (const step of flow.path || []) fix(step);
+  for (const s of Object.values(flow.states || {})) for (const on of s.on || []) fix(on);
+  for (const a of flow.apps || []) for (const on of a.on || []) fix(on);
+  return flow;
 }
 // The cookie that tells the server who presents now, one per server (its port): two replicas open on one machine
 // don't overwrite each other's presenter. Two tabs of the same replica share it: a second presenter link in another

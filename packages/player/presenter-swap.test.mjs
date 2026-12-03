@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { presenterSwap, presenterForms, ambiguousForms, initialsOf, initialsAvatar } from './app/presenter-swap.js';
+import { presenterSwap, presenterForms, ambiguousForms, initialsOf, initialsAvatar, swapTargets } from './app/presenter-swap.js';
 
 const recorded = { name: 'Jessica Deen', email: 'jessica.deen@contoso.com', photos: ['ab12.jpg'] };
 const swap = now => presenterSwap({ recorded, now });
@@ -66,4 +66,17 @@ test('streamed answer frames: names, initials, email and avatar inside JSON', ()
   const html = JSON.parse(out).html;
   assert.ok(html.startsWith('<p>Anne Krupke (anne.krupke@contoso.com) told Jessica Park.</p><span title="AK">AK</span>'), html);
   assert.ok(html.includes(`src="${initialsAvatar('Anne Krupke')}"`) && html.includes('alt="Anne Krupke"'), html);
+});
+test("the flow's targets follow the swap; ids, snaps and paths stay", () => {
+  const flow = {
+    states: { 'jessica-deen-menu': { snap: 'Jessica Deen', on: [{ click: { sel: 'button[aria-label="Account manager for Jessica Deen"]', text: 'JD' }, to: 'jessica-deen-menu' }] } },
+    path: [{ hover: { label: "Jessica Deen's files", textStarts: 'Hi Jessica,' } }, { enter: { sel: 'a[title="Open \\"Jessica\\" list"]' } }],
+    apps: [{ id: 'a', on: [{ click: { name: 'Jessica Deen' } }] }],
+  };
+  swapTargets(flow, presenterSwap({ recorded, now: { name: 'Ann "AJ" Krupke' } }));
+  const st = flow.states['jessica-deen-menu'];
+  assert.equal(st.snap, 'Jessica Deen');
+  assert.deepEqual(st.on[0], { click: { sel: 'button[aria-label="Account manager for Ann \\"AJ\\" Krupke"]', text: 'AK' }, to: 'jessica-deen-menu' });
+  assert.deepEqual(flow.path, [{ hover: { label: 'Ann "AJ" Krupke\'s files', textStarts: 'Hi Ann,' } }, { enter: { sel: 'a[title="Open \\"Ann\\" list"]' } }]);
+  assert.equal(flow.apps[0].on[0].click.name, 'Ann "AJ" Krupke');
 });
