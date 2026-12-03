@@ -375,8 +375,9 @@
       // for …"; never "More actions for one" for "More actions for another").
       const n = x => norm(x).toLowerCase().replace(/\d+/g, '#'), want = n(e.name);
       if (!want) return null;
-      const name = x => x.getAttribute('aria-label') || norm(x.innerText);
-      const ctls = [...document.querySelectorAll('button,[role=button],[aria-expanded],[aria-haspopup],[role=tab],[role=treeitem]')].filter(visible);
+      // A combobox that's a text box is named by its placeholder (its type can differ between windows: text, search).
+      const name = x => x.getAttribute('aria-label') || (x.localName === 'input' ? x.getAttribute('placeholder') || '' : norm(x.innerText));
+      const ctls = [...document.querySelectorAll('button,[role=button],[aria-expanded],[aria-haspopup],[role=tab],[role=treeitem],input[role=combobox]')].filter(visible);
       const lead = (a, b) => { const x = a.split(' '), y = b.split(' '); let k = 0; while (k < x.length && k < y.length && x[k] === y[k]) k++; return k; };
       el = near(ctls.filter(x => n(name(x)) === want));
       if (!el) { const pre = ctls.filter(x => { const v = n(name(x)), k = lead(v, want); return k >= 3 && k >= 0.75 * v.split(' ').length; }); if (pre.length === 1) el = pre[0]; }

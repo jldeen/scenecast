@@ -99,7 +99,8 @@ async function open(z = 1, speed = SPEED) {
   const page = await ctx.newPage();
   page.noise = [];
   page.on('pageerror', e => page.noise.push('pageerror: ' + e.message.slice(0, 160)));
-  page.on('console', m => page.noise.push(m.type() + ': ' + m.text().slice(0, 160)));
+  // Not Chrome's own notice about the captured page's aria-hidden (the product says the same live).
+  page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
   page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
   await page.goto(withSpeed(URL, speed));
   await page.waitForFunction(() => window.d1 && window.d1.state.active);
