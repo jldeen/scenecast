@@ -113,6 +113,9 @@ function prepare(doc, app) {
   doc.addEventListener('keydown', e => { quietFocus(e, doc); escNote(e, app, doc); onKey(e, app, doc); }, true);
   doc.addEventListener('pointerdown', e => { doc.__d1ptr = performance.now(); app.pressed = e.target && e.target.closest ? e.target.closest(HV_CTL + ', [role=button]') || e.target : null; }, true);
   doc.addEventListener('focusin', e => { e.target.__d1ptr = performance.now() - (doc.__d1ptr || -1e9) < 500; }, true);
+  // A control the mouse focused lets go once the click is done (see quietFocus): apps that place the focus themselves
+  // (Word's ribbon) ring plain :focus, so the clicked tab kept a black box where its selected underline goes.
+  doc.addEventListener('pointerup', () => setTimeout(() => quietFocus({}, doc)), true);
   doc.addEventListener('input', e => onInput(e, app, doc), true);
   doc.addEventListener('change', e => { const t = e.target; if (t && t.type === 'checkbox') t.toggleAttribute('checked', t.checked); }, true);
   doc.addEventListener('mouseover', e => onOver(e, app, doc), true);
@@ -605,7 +608,8 @@ async function playFallback(app, hotspot) {
 
 // Focus rings only for keyboard focus. A control she clicked has the focus without a ring; the browser would ring it
 // at her next key, and her keys are the presenter's (⌥→, ⌥N), not the page's: the clicked control lets go of the
-// focus instead. Tab still moves the focus with its ring, and a field she types in keeps it.
+// focus instead, as soon as the click is done (a page that rings plain :focus, the way an app that moves the focus
+// itself does, would show it at once). Tab still moves the focus with its ring, and a field she types in keeps it.
 function quietFocus(e, doc) {
   const a = doc.activeElement;
   if (!a || a === doc.body || !a.__d1ptr || e.key === 'Tab' || a.isContentEditable || /^(input|textarea|select)$/.test(a.localName)) return;
