@@ -187,11 +187,24 @@ fn run_engine(sub: &str, args: &Passthrough, takes_project: bool) -> Result<i32>
 /// `scenecast build`: the engine's build (flow, captures → data/, secret scan), then the manifest from it.
 pub fn build(args: &Passthrough) -> Result<i32> {
     let dir = project_dir(&args.args)?;
+    // SCENECAST_BUILD_TIMES=1: each stage's seconds on stderr (the benchmark reads them).
+    let times = std::env::var_os("SCENECAST_BUILD_TIMES").is_some();
+    let mut stage: Option<(&'static str, std::time::Instant)> = None;
+    let mut lap = |next: Option<&'static str>| {
+        if let Some((name, at)) = stage.take() {
+            eprintln!("@stage {name} {:.2}", at.elapsed().as_secs_f64());
+        }
+        stage = next.map(|n| (n, std::time::Instant::now()));
+    };
     let result = stuntdouble_build::build::build(&dir, &args.args, |progress| match progress {
         BuildProgress::Engine(Progress::Stdout(line)) => println!("{line}"),
         BuildProgress::Engine(Progress::Stderr(line)) => eprintln!("{line}"),
+        BuildProgress::Stage(name) if times => lap(Some(name)),
         _ => {}
     })?;
+    if times {
+        lap(None);
+    }
     if let Some(source) = result.credentials_in {
         if source == "raw" {
             eprintln!("build stopped: credentials found in raw captures (see .out/scrub.json)");
