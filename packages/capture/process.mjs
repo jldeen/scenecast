@@ -13,6 +13,7 @@ import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { partOf, safeZone, carriedParts } from './hover-parts.mjs';
+import { stripHoverLeftovers } from './leftovers.mjs';
 import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles, currentTake, felaNames, isolateFela, isolateFelaValue, isolateFelaCss } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { barsOf, withBars } from './bars.mjs';
@@ -267,7 +268,10 @@ for (const f of readdirSync(snapsDir)) {
   for (const d of s.docs) {
     const name = d.key === 'main' ? `${id}.html` : `${id}.${d.key}.html`;
     // Each frame's scrollbars as its picture showed them (bars.mjs).
-    writeFileSync(join(OUT, 'snaps', name), withBars(rewriteDoc(d, id, byKey), barsOf(d.meta), d.meta.theme));
+    // What the pointer left in the capture (a tooltip, a hovered menu row) is taken out: leftovers.mjs.
+    const left = stripHoverLeftovers(rewriteDoc(d, id, byKey));
+    if (left.tooltips || left.highlighted) report.leftovers = (report.leftovers || []).concat(`${name}: ${[left.tooltips && `${left.tooltips} tooltip(s)`, left.highlighted && 'a hovered row'].filter(Boolean).join(', ')}`);
+    writeFileSync(join(OUT, 'snaps', name), withBars(left.html, barsOf(d.meta), d.meta.theme));
   }
   const main = byKey.main;
   writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: REDACT.plain(applyEdits(main.meta.title || '', EDITS)), url: REDACT.plain(applyEdits(scrub(main.meta.url).split('?')[0], EDITS)), viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
@@ -546,7 +550,10 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
   const tipOnly = recs.filter(r => r.res.portals && !(r.res.ops || []).some(o => o.kind === 'attr')).map(r => r.farMs != null ? r.farMs : r.firstMs).sort((a, b) => a - b);
   const tipMs = tipOnly.length ? tipOnly[Math.floor(tipOnly.length / 2)] : 300;
   // An anchor is kept if it picks out its element: it has text, or a data-testid/data-tid only one element has.
-  const clean = a => { const { count, ...rest } = a || {}; if (count === 1 && /\[data-(testid|tid)=/.test(rest.sel || '')) { delete rest.text; delete rest.textStarts; } return rest; };
+  // (count is of the whole matcher, text included: the test id alone has to be the page's only one, or every row
+  // carrying it, Copilot's tool-call-list-item, would take this row's hover.)
+  const idOnce = sel => { const m = /\[data-(testid|tid)="([^"]*)"\]/.exec(sel || ''); return !!m && srcHtml.split(`data-${m[1]}="${m[2]}"`).length === 2; };
+  const clean = a => { const { count, ...rest } = a || {}; if (count === 1 && idOnce(rest.sel)) { delete rest.text; delete rest.textStarts; } return rest; };
   const usable = a => a && (a.count === 1 || a.text || a.textStarts);
   // The same hover seen on two pages of an app (the sidebar on Home and on a task) is kept once: ids, React ids and
   // the per-page class prefix don't count.
@@ -575,6 +582,9 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
     // before) changes nothing on screen by itself and would replay on fixed items in a list.
     // Style ticks on SVG parts are an animation running on the page, not the hover.
     if (r.ops) r.ops = filterInteractionOps(r.ops, true);
+    // A list item given a new key is the list drawn again (Copilot grouping its tool calls while the audit waited),
+    // not a hover: replayed, it reshapes the row under the pointer, which leaves and comes back, again and again.
+    if (r.ops && r.ops.some(o => o.kind === 'attr' && Object.keys(o.set).some(k => /^data-[\w-]*key$/.test(k) && o.set[k] !== null && o.was && o.was[k] != null))) { report.dropped = (report.dropped || 0) + 1; r.ops = []; }
     // An anchor with no name of its own (a plain div around a rail button) is found by its size, next to a target
     // that has a name.
     const bySize = r.ops && r.ops.length && !usable(r.anchor) && usable(r.target) && r.anchor && r.anchor.sel;
@@ -594,7 +604,10 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
         if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: isolateFelaValue(fixClassValue(o.set.class, prefix), fela, prefix) }; op.was = { ...o.was, class: isolateFelaValue(fixClassValue(o.was.class, prefix), fela, prefix) }; used.push(`<i class="${op.set.class}">`); }
         return op;
       });
-      if (ops.length) add({ id: `${hp.page}-${rec.n}`, page: hp.page, frame: hp.frame || null, delay: ms(rec.firstMs), anchor: clean(r.anchor), anchorRect: r.anchorRect, scope, ops, bySize: bySize ? { w: r.anchorRect.w, h: r.anchorRect.h, target: clean(r.target) } : undefined }, rec);
+      // The control the pointer was on, when it's one (a menu item opening its submenu changes the whole menu): the
+      // player shows this hover only with the pointer on it, not on the menu's other items.
+      const onCtl = r.target && !bySize && /^(button|a)\b|\[role="(menuitem|menuitemradio|menuitemcheckbox|option|tab|treeitem|button|link)"\]/.test(r.target.sel || '') && JSON.stringify(r.target) !== JSON.stringify(r.anchor);
+      if (ops.length) add({ id: `${hp.page}-${rec.n}`, page: hp.page, frame: hp.frame || null, delay: ms(rec.firstMs), anchor: clean(r.anchor), anchorRect: r.anchorRect, scope, ops, bySize: bySize ? { w: r.anchorRect.w, h: r.anchorRect.h, target: clean(r.target) } : undefined, target: onCtl ? clean(r.target) : undefined }, rec);
     }
     for (const [i, q] of (r.portals || []).entries()) {
       const trig = q.trigger;
