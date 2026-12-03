@@ -159,6 +159,16 @@ export function guardVerdict({ method, url, body = null }, { hosts = null, allow
   let plain = null; if (typeof body === 'string') try { plain = JSON.stringify(JSON.parse(body)); } catch (e) {}
   return allow.some(a => entryMatches(a, m, at, body) && (plain === null || plain === body || entryMatches(a, m, at, plain))) ? 'pass' : 'hold';
 }
+// Quick record's background windows never write: a read (GET, HEAD, OPTIONS) goes, and so does a call the demo's
+// guard allows (its allow entries are the app's reads that use POST: a resolver query), checked the same way. Without
+// those a background window's page showed "couldn't be loaded: Network Error" and ids for names. Anything else fails.
+export function backgroundVerdict({ method, url, body = null }, allow = []) {
+  const m = String(method || 'GET').toUpperCase();
+  if (READS.has(m)) return 'read';
+  let u; try { u = new URL(url); } catch (e) { return 'fail'; }
+  if (!/^https?:$/.test(u.protocol) || !allow.length) return 'fail';
+  return guardVerdict({ method: m, url, body }, { allow, local: true }) === 'pass' ? 'read' : 'fail';
+}
 // A GraphQL call's operation, by name, from its body (for the record of what passed): its operationName, else the
 // name after its first keyword. null for anything else.
 export function graphqlOperation(body) {
@@ -637,10 +647,11 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   // through while fn runs (a planned write). mode 'watch' only counts. WebSocket messages don't go through Fetch:
   // a guard doesn't cover them. A new guard replaces the one on: its hook goes in before the old one comes out, so no
   // request ever goes by with neither.
-  let guarding = null;
+  let guarding = null, guardAllow = [];
   // keepBodies: entries (as allow's) whose held requests' bodies it keeps, for a person to review (local only).
   async function guard({ hosts = null, allow = [], stayHeld = [], keepBodies = [], mode: gm = 'hold', local = false } = {}) {
     const prev = guarding;
+    guardAllow = allow;
     const st = { open: [], counts: {}, held: [], passed: [], bodies: [], writeBodies: [], authFor: null, authFrom: null, auth: null };
     // What's open: a planned write's hosts, or one call (its method and exact address). Never every host.
     const passing = (u, method, body) => openFor(st.open, u, method, body);
@@ -721,12 +732,12 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   };
   async function background(opts) {
     if (!bgHold) ctx.on('response', keepAsset);
-    if (!bgHold) bgHold = await addHook({ patterns: [{ urlPattern: '*', requestStage: 'Request' }], on: async ({ method }, url, from = {}) => {
+    if (!bgHold) bgHold = await addHook({ patterns: [{ urlPattern: '*', requestStage: 'Request' }], on: async ({ method, postData }, url, from = {}) => {
       if (!from.tab || !(bgTabs.has(from.tab) || (from.opener && bgTabs.has(from.opener)))) return null;
       bgTabs.add(from.tab);
       const m = String(method || 'GET').toUpperCase();
       if (m === 'GET' && ASSET.test(from.resourceType || '') && bgCache.has(url)) { bgLog.served++; bgLog.reads++; return { respond: bgCache.get(url) }; }
-      if (READS.has(m)) { bgLog.reads++; return null; }
+      if (backgroundVerdict({ method: m, url, body: postData }, guardAllow) === 'read') { bgLog.reads++; return null; }
       let u = null; try { u = new URL(url); } catch (e) {}
       bgLog.held.push({ method: m, host: u ? u.host : '?', path: u ? pathShape(u.pathname) : '', at: new Date().toISOString() });
       return { fail: true };

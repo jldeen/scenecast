@@ -105,7 +105,20 @@ export async function openReplica(demo, url) {
   // No caret in either (the recorder hides it in the real page's pictures too).
   const shoot = async page => {
     if (!real) return page.screenshot({ animations: 'disabled', caret: 'hide' });
-    for (const f of page.frames()) await f.evaluate(() => { if (!document.querySelector('style[data-sc-clean]')) { const s = document.createElement('style'); s.setAttribute('data-sc-clean', ''); s.textContent = '*{caret-color:transparent!important}'; document.documentElement.appendChild(s); } }).catch(() => {});
+    // As the recorder took the real picture (capture/driver.js cleanFor): no caret, and on a Mac (or with overlay
+    // scrollbars) no scrollbar, by style and by the browser, so a Mac with a mouse (classic bars) compares like with like.
+    let bars = false;
+    for (const f of page.frames()) {
+      const r = await f.evaluate(() => {
+        if (document.querySelector('style[data-sc-clean]')) return null;
+        const d = document.createElement('div'); d.style.cssText = 'position:absolute;top:-999px;width:100px;height:100px;overflow:scroll';
+        (document.body || document.documentElement).appendChild(d); const overlay = d.offsetWidth - d.clientWidth === 0 || /Mac/.test(navigator.platform); d.remove();
+        const s = document.createElement('style'); s.setAttribute('data-sc-clean', ''); s.textContent = '*{caret-color:transparent!important}' + (overlay ? '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}' : '');
+        document.documentElement.appendChild(s); return overlay;
+      }).catch(() => null);
+      if (r && f === page.mainFrame()) bars = true;
+    }
+    if (bars) { await page.__cdp.send('Emulation.setScrollbarsHidden', { hidden: true }).catch(() => {}); await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {}); }
     return Buffer.from((await page.__cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
   };
   async function close() { if (real) { await real.close(); await cmpBrowser.close(); } else await browser.close(); if (server) server.kill(); }
