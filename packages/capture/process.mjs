@@ -225,9 +225,11 @@ function rewriteDoc(doc, snapId, docsByKey) {
 // Declarations Chrome warns about in the console (deprecated values the real apps still ship).
 // focusgroup (an experimental attribute): Chrome warns whenever a morph changes or removes it.
 const quiet = text => text.replace(/(-webkit-)?appearance:\s*slider-vertical\s*;?/g, '').replace(/\sfocusgroup="[^"]*"/g, '');
-const rewritePart = (html, rec) => process.env.SCENECAST_RUST_ASSETS === '1'
+// A hover's or click's part has no captured frames of its own: a frame in it (a canvas pane inside a whole-section
+// card) is left empty rather than pointing at an address the browser would try to launch.
+const rewritePart = (html, rec) => (process.env.SCENECAST_RUST_ASSETS === '1'
   ? rustAsset('fragment', JSON.stringify({ html, urls: subUrls(rec.urls), inline: rec.inline }))
-  : scrub(quiet(html.replace(/d1res:\/\/(\d+)/g, (m, n) => local(rec.urls[+n], rec.inline))));
+  : scrub(quiet(html.replace(/d1res:\/\/(\d+)/g, (m, n) => local(rec.urls[+n], rec.inline))))).replace(/d1frame:\/\/f\d+/g, 'about:blank');
 // @font-face sources that never loaded in the real page (404, dead host) are dropped, and a rule left with no
 // source goes too: the browser falls back the same way, without a failed request in the console.
 function dropMissingFonts(text) {
