@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
-import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around } from './compose.mjs';
+import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { compileEdits, applyEdits, applyEditsJson } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
@@ -184,7 +184,7 @@ const APP_PACK = Object.fromEntries(Object.entries(packsForDemo(demo.cfg, PACKS)
 const packOfUrl = url => { const p = url && packFor(url, PACKS); return p ? p.id : null; };
 const docUrl = doc => (doc.key !== 'main' && doc.frameUrl) || (doc.meta && doc.meta.url) || doc.frameUrl || '';
 const edit = (s, ctx = '', opt, pack, url) => {
-  s = applyEdits(s, EDITS); if (HOOK) s = HOOK.html(s, ctx, opt);
+  s = unscrollCells(applyEdits(s, EDITS)); if (HOOK) s = HOOK.html(s, ctx, opt);
   return pack ? PACK_RULES.apply(s, pack, { url, ctx }) : s;
 };
 
@@ -295,7 +295,7 @@ const scopedFiles = (id, root = OUT) => id.startsWith('stream:') ? (existsSync(j
 for (const e of (flow.edits || []).filter(e => e.in)) for (const id of e.in) for (const f of scopedFiles(id)) {
   if (!existsSync(f)) continue;
   let html = readFileSync(f, 'utf8');
-  if (e.replace || e.remove) html = applyEdits(html, compileEdits([e]), id);
+  if (e.replace || e.remove || e.dropRow) html = applyEdits(html, compileEdits([e]), id);
   if (e.dropTooltip) {
     const at = html.indexOf(`>${e.dropTooltip}</div>`);
     if (at >= 0) { const st = html.lastIndexOf('<div', at); const s0 = html.slice(st, at); if (/role="tooltip"/.test(s0)) html = html.slice(0, st) + html.slice(elementEnd(html, st)); }
@@ -895,7 +895,7 @@ for (const file of files) {
   // State ids are made from what was clicked and never shown: an edit's old words in one aren't a leftover.
   // Nor is a capture's own address (its meta url: fidelity reopens it in the real product).
   const shown = STATE_IDS.reduce((s, id) => s.split(id).join(''), /\.json$/.test(f) ? t.replace(/"url": ?"[^"]*"/g, '') : t);
-  for (const e of EDITS) { if (e.to && new RegExp(e.re.source).test(e.to)) continue; e.re.lastIndex = 0; if (e.re.test(shown)) leaks.push(f + ' still has: ' + e.what.slice(0, 40)); e.re.lastIndex = 0; }
+  for (const e of EDITS) { if (e.dropRow || (e.to && new RegExp(e.re.source).test(e.to))) continue; e.re.lastIndex = 0; if (e.re.test(shown)) leaks.push(f + ' still has: ' + e.what.slice(0, 40)); e.re.lastIndex = 0; }
   if (HOOK) {
     const ctx = f.startsWith('streams/') || /^[^/]+\/\d{3}\.html$/.test(f) ? 'stream:' + f.split('/').slice(-2)[0] : /hovers-/.test(f) ? 'hover:' + f.replace(/.*hovers-|\.json$/g, '') : f.split('/').pop().replace(/(\.f\d+)?\.(html|json)$/, '');
     if (!/\.json$/.test(f) || /hovers-/.test(f)) for (const left of HOOK.leftovers(t, ctx)) leaks.push(f + ' still has: ' + left);

@@ -91,3 +91,11 @@ export function ancestorsAt(html, at) {
   }
   return stack.map(s => s.start);
 }
+// A table or grid cell's scroll isn't kept: only a script or focus scrolls a cell (a person can't), and a capture's
+// automated click scrolls the clicked link's cell to show all of it (Playwright's scroll into view), where the
+// presenter's click doesn't: the replica's link then jumped left past its padding on the click.
+const CELL_TAG = /<(?:td|th)(?=[\s>])[^>]*>|<[a-z][\w-]*\s[^>]*?\brole="(?:gridcell|cell|columnheader|rowheader)"[^>]*>/gi;
+export function unscrollCells(html) {
+  if (!html.includes('data-d1-scroll')) return html;
+  return html.replace(CELL_TAG, t => t.includes('data-d1-scroll') ? t.replace(/\sdata-d1-scroll="[^"]*"/, '') : t);
+}

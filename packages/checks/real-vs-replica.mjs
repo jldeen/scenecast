@@ -53,7 +53,7 @@ if (ONLY.has('click')) for (const cp of flow.clickPages || []) {
   const state = (Object.entries(S).find(([, s]) => s.snap === cp.base) || [])[0];
   for (const d of defs.filter(x => x.page === cp.page)) {
     const n = +String(d.id).split('-').pop();
-    items.push({ id: `${state || cp.base}+click:${d.name}`, kind: 'click', state, app: cp.app, snap: cp.base, z: 100, click: { name: d.name, id: d.id, ctl: d.ctl, frame: d.frame || undefined }, real: shot('hovers', 'click-' + cp.page, String(n).padStart(4, '0') + '.png') });
+    items.push({ id: `${state || cp.base}+click:${d.name}`, kind: 'click', state, app: cp.app, snap: cp.base, z: 100, click: { name: d.name, id: d.id, ctl: d.ctl, frame: d.frame || undefined, near: d.ctlRect || undefined }, real: shot('hovers', 'click-' + cp.page, String(n).padStart(4, '0') + '.png') });
   }
 }
 
@@ -148,12 +148,38 @@ let reused = 0;
 
 const LANES = Math.max(1, Math.min(items.length || 1, +arg(args, '--lanes', process.env.SCENECAST_COMPARE_LANES || Math.min(4, Math.max(1, Math.floor(availableParallelism() / 3))))));
 const cmps = await Promise.all(Array.from({ length: LANES }, async () => (await R.cmpBrowser.newContext({ viewport: { width: 800, height: 600 } })).newPage()));
+// The demo's renames (flow.edits replace): the real screenshot has the old words, the replica the new ones, by design.
+// Their boxes on the replica's screen (each line the new words are on, from them to the end of their element's line,
+// wide enough for the old words) are left out of the comparison on both sides.
+const RENAMES = (flow.edits || []).filter(e => Array.isArray(e.replace) && typeof e.replace[1] === 'string' && e.replace[1].trim() && e.replace[0] !== e.replace[1]).map(e => ({ from: e.replace[0], to: e.replace[1] }));
+const renameBoxes = ([app, renames]) => {
+  const out = [], docs = [];
+  const walk = (d, ox, oy) => { docs.push([d, ox, oy]); for (const f of d.querySelectorAll('iframe')) { try { const r = f.getBoundingClientRect(); if (f.contentDocument) walk(f.contentDocument, ox + r.x, oy + r.y); } catch (e) {} } };
+  walk(window.d1.doc(app), 0, 0);
+  for (const [d, ox, oy] of docs) {
+    const tw = d.createTreeWalker(d.body || d.documentElement, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) for (const { from, to } of renames) {
+      for (let i = n.data.indexOf(to); i >= 0; i = n.data.indexOf(to, i + to.length)) {
+        const rg = d.createRange(); rg.setStart(n, i); rg.setEnd(n, i + to.length);
+        const par = n.parentElement, pr = par && par.getBoundingClientRect();
+        for (const r of rg.getClientRects()) {
+          if (r.width < 1 || r.height < 1) continue;
+          const extra = Math.max(0, r.width * (from.length / to.length - 1)) + 6;
+          const right = pr && pr.height < r.height * 3 ? Math.max(r.right + extra, pr.right) : r.right + extra;
+          out.push({ x: ox + r.left - 6, y: oy + r.top - 2, w: right - r.left + 12, h: r.height + 4 });
+        }
+      }
+    }
+  }
+  return { boxes: out, width: innerWidth };
+};
 async function render(it, lane) {
   const r = await R.show(it, lane);
   if (r.error) return r;
   const png = await R.shoot(r.page);
   const fonts = it.kind === 'state' ? await r.page.evaluate(replicaFontsIn, it.app) : null;
-  return { png, fonts };
+  const masks = RENAMES.length ? await r.page.evaluate(renameBoxes, [it.app, RENAMES]) : null;
+  return { png, fonts, masks: masks && masks.boxes.length ? masks : null };
 }
 
 const file = (id, what) => `${id.replace(/[^\w@.+-]+/g, '_')}.${what}.png`;
@@ -178,17 +204,18 @@ async function compareOne(it, lane) {
   try { r = await render({ ...it, viewport: viewportOf(it) }, lane); } catch (e) { r = { error: String(e.message || e).slice(0, 300) }; }
   if (r.error) return Object.assign(row, { pct: null, pass: false, error: r.error });
   const real = readFileSync(it.real);
-  const key = sha256(`${DIFF_CODE}\n${it.id}\n${sha256(real)}\n${sha256(r.png)}`);
+  const key = sha256(`${DIFF_CODE}\n${it.id}\n${sha256(real)}\n${sha256(r.png)}\n${JSON.stringify(r.masks)}`);
   writeFileSync(join(OUT, file(it.id, 'replica')), r.png);
   let d = cached(key, it.id);
   if (!d) {
-    [d] = await diffDetail(cmps[lane], [{ real: real.toString('base64'), replica: r.png.toString('base64') }], { label: [it.id] });
+    [d] = await diffDetail(cmps[lane], [{ real: real.toString('base64'), replica: r.png.toString('base64'), masks: r.masks }], { label: [it.id] });
     writeFileSync(join(OUT, file(it.id, 'side-by-side')), Buffer.from(d.sideBySide, 'base64'));
     writeFileSync(join(OUT, file(it.id, 'diff')), Buffer.from(d.diff, 'base64'));
     keep(key, it.id, d);
   }
   // Within a pixel or two: a window's height in CSS pixels isn't always whole (806.5 at 2×), the replica's is.
   const sizeOk = Math.abs(d.size.real[0] - d.size.replica[0]) <= 2 && Math.abs(d.size.real[1] - d.size.replica[1]) <= 2;
+  if (r.masks) row.renamesMasked = r.masks.boxes.length;
   Object.assign(row, { pct: d.pct, box: d.box, regions: d.regions, size: d.size, replica: join(OUT, file(it.id, 'replica')), sideBySide: join(OUT, file(it.id, 'side-by-side')), diff: join(OUT, file(it.id, 'diff')) });
   if (!sizeOk) row.sizeMismatch = true;
   if (r.fonts) row.fonts = fontVerdicts(realFonts(it.snap), r.fonts);

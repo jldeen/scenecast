@@ -92,7 +92,7 @@ export async function openReplica(demo, url) {
     await page.evaluate(a => window.d1.activate(a), it.app);
     await page.mouse.move(vp.width - 1, 2); await idle(page); await sleep(120);
     if (it.click) {
-      const m = { ...it.click.ctl, frame: it.click.frame };
+      const m = { ...it.click.ctl, frame: it.click.frame, near: it.click.near };
       await page.evaluate(([m, a]) => window.d1.reveal(m, a), [m, it.app]); await sleep(150);
       const ctl = await page.evaluate(([m, a]) => window.d1.locate(m, a), [m, it.app]);
       if (!ctl || !ctl.w) return { error: `the control "${it.click.name}" isn't on ${it.state}` };
