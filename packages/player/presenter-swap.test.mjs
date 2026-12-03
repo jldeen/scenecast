@@ -20,7 +20,17 @@ test("a new name that holds the old one isn't swapped twice", () => {
 });
 test('JSON text stays valid', () => {
   const out = swap({ name: 'Anne "AJ" Krupke' })(JSON.stringify({ html: '<p>Hi Jessica Deen</p>' }), { json: true });
-  assert.equal(JSON.parse(out).html, '<p>Hi Anne "AJ" Krupke</p>');
+  assert.equal(JSON.parse(out).html, '<p>Hi Anne &#34;AJ&#34; Krupke</p>');
+});
+test('a name or photo from a link stays text: quotes, markup and $ sequences are literal', () => {
+  const name = `Ann" onmouseover="x" <script>alert(1)</script> $& O'Neil`;
+  const out = swap({ name, photo: 'javascript:alert(1)' })('<p title="Jessica Deen">Jessica Deen</p><img src="/assets/ab12.jpg">');
+  assert.ok(!/<script|" onmouseover|javascript:/.test(out) && !out.includes('Jessica'), out);
+  assert.ok(out.includes('$&#38;') && out.includes('O&#39;Neil') && out.includes(`src="${initialsAvatar(name)}"`), out);
+  const frame = swap({ name, photo: 'data:image/png;base64,AAAA$&' })(JSON.stringify({ html: '<p>Jessica Deen</p><img src="/assets/ab12.jpg">' }), { json: true });
+  const html = JSON.parse(frame).html;
+  assert.ok(!html.includes('<script') && html.includes('src="data:image/png;base64,AAAA$&"'), html);
+  assert.equal(swap({ name: 'Anne', photo: 'assets/x".jpg' })('<img src="/assets/ab12.jpg">'), `<img src="${initialsAvatar('Anne')}">`);
 });
 test('the photo becomes the new one, or a circle with the initials', () => {
   assert.equal(swap({ name: 'Anne Krupke', photo: 'assets/anne.jpg' })('<img src="/assets/ab12.jpg">'), '<img src="assets/anne.jpg">');

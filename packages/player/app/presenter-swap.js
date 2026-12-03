@@ -12,12 +12,18 @@ const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ws = s => escRe(s).replace(/\s+/g, '\\s+');
 export const parts = name => { const w = String(name || '').trim().split(/\s+/).filter(Boolean); return { full: w.join(' '), first: w[0] || '', last: w.length > 1 ? w[w.length - 1] : '' }; };
 export const initialsOf = name => { const p = parts(name); return ((p.first[0] || '') + (p.last[0] || '')).toUpperCase(); };
+// The new name comes from a link (?presenter=): it goes into captured HTML as text, never as markup.
+const escHtml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+// A photo from a link or presenter.json: an image data URL, the demo's own assets, or https. Nothing that could close
+// an attribute, a url() or a JSON string. Anything else becomes the initials circle.
+export const safePhoto = u => typeof u === 'string' && !u.includes('..')
+  && /^(?:data:image\/[\w.+-]+[;,]|https:\/\/|\/?assets\/)[^"'<>\\\s()]*$/i.test(u) ? u : null;
 const emailFor = (name, domain) => { const p = parts(name); return [p.first, p.last].filter(Boolean).join('.').toLowerCase().normalize('NFD').replace(/[^\w.]/g, '') + '@' + domain; };
 // The circle a missing photo becomes: the initials on a color from the name, so the same name looks the same.
 export function initialsAvatar(name) {
   let h = 0; for (const c of String(name)) h = (h * 31 + c.codePointAt(0)) % 360;
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='hsl(${h},45%,42%)'/><text x='32' y='41' font-family='Segoe UI,Helvetica,Arial,sans-serif' font-size='26' font-weight='600' fill='white' text-anchor='middle'>${initialsOf(name)}</text></svg>`;
-  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='hsl(${h},45%,42%)'/><text x='32' y='41' font-family='Segoe UI,Helvetica,Arial,sans-serif' font-size='26' font-weight='600' fill='white' text-anchor='middle'>${escHtml(initialsOf(name))}</text></svg>`;
+  return 'data:image/svg+xml,' + encodeURIComponent(svg).replace(/'/g, '%27');
 }
 // Story characters (presenter.json `keep`): names that are never swapped, even when they share a first or last name
 // or initials with the presenter ("Jessica Park", the story's boss, when "Jessica Deen" presents). Each is matched
@@ -71,7 +77,7 @@ export function presenterSwap(cfg) {
   const forms = own.length ? [...keepForms(keep), ...own] : [];
   const re = forms.length ? new RegExp(forms.map(f => f.kind === 'keep' ? `(?<![\\p{L}\\p{N}_@.])(${ws(f.from)})(?![\\p{L}\\p{N}_])` : formSource(f)).join('|'), 'giu') : null;
   const exact = forms.map(f => f.kind === 'email' ? null : new RegExp(`^${ws(f.from)}$`, 'u'));
-  const photo = now.photo || initialsAvatar(now.name);
+  const photo = safePhoto(now.photo) || initialsAvatar(now.name);
   const photoRes = photos.map(p => new RegExp(`[^"'()\\s,]*${escRe(p.split('/').pop())}`, 'g'));
   return (text, { json = false } = {}) => {
     let t = text;
@@ -80,11 +86,13 @@ export function presenterSwap(cfg) {
         // Names keep their case: a match that isn't the exact form (other case) is something else ("pat" in "pattern"
         // can't match a word form anyway, but "DEEN" as a heading might): only emails ignore case.
         if (forms[i].kind === 'keep' || (exact[i] && !exact[i].test(m[i + 1]))) return m[0];
-        return json ? JSON.stringify(forms[i].to).slice(1, -1) : forms[i].to;
+        // Frames carry HTML inside JSON strings: escaped for HTML, then for JSON.
+        const to = escHtml(forms[i].to);
+        return json ? JSON.stringify(to).slice(1, -1) : to;
       }
       return m[0];
     });
-    for (const r of photoRes) t = t.replace(r, photo);
+    for (const r of photoRes) t = t.replace(r, () => photo);
     return t;
   };
 }
