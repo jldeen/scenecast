@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
-import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells } from './compose.mjs';
+import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { compileEdits, applyEdits, applyEditsJson, editWords } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
@@ -492,6 +492,18 @@ const filterInteractionOps = (ops, hover) => process.env.SCENECAST_RUST_ASSETS =
   : ops.filter(o => !(o.kind === 'remove' && o.restTag !== '#text' && !o.restText)
     && !(o.kind === 'attr' && Object.keys(o.set).every(k => k === 'style') && styleBookkeeping(o))
     && !(o.kind === 'attr' && (hover ? /^(g|svg|path|circle|rect|ellipse|line|polygon|polyline|stop|lineargradient|radialgradient)$/i : /^(g|svg|path|circle|rect)$/i).test(o.tag || '') && Object.keys(o.set).every(k => k === 'style')));
+// What every screen of an app has (in a frame, or the page): the target for its hovers' and clicks' CSS, which the
+// replica puts into each of its screens, so a rule one screen has and another lacks is still added.
+const appCss = new Map();
+const appStyles = (app, frame) => {
+  const k = app + '|' + (frame || '');
+  if (!appCss.has(k)) {
+    const snaps = new Set([...Object.values(flow.states || {}).filter(st => st.app === app && !st.fallback).map(st => st.snap), ...(flow.zoomRefs || []).filter(z => z.app === app).map(z => z.snap)]);
+    const files = [...snaps].map(id => join(OUT, 'snaps', id + (frame ? '.' + frame : '') + '.html')).filter(f => existsSync(f));
+    appCss.set(k, commonStyles(files.map(f => readFileSync(f, 'utf8'))));
+  }
+  return appCss.get(k);
+};
 report.hovers = {};
 const hoverOut = Object.fromEntries(flow.apps.map(a => [a.id, { css: {}, defs: [] }]));
 const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
@@ -581,7 +593,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
         portals: [{ html, shells, trigger: clean(trig), triggerRect: q.triggerRect, pos: q.pos, rect: q.rect, text: q.text, vp: rec.viewport }] }, rec);
     }
   }
-  hoverOut[hp.app].css[hp.page] = srcHtml ? cssFor(used.join('\n'), srcHtml, readFileSync(join(OUT, 'snaps', (hp.base || '') + (hp.frame ? '.' + hp.frame : '') + '.html'), 'utf8')) : '';
+  hoverOut[hp.app].css[hp.page] = srcHtml ? cssFor(used.join('\n'), srcHtml, appStyles(hp.app, hp.frame)) : '';
   report.hovers[hp.page] = `${n} hovers from ${recs.length} records, css ${Math.round(hoverOut[hp.app].css[hp.page].length / 1024)}KB`;
 });
 // Workspace chip cards for chips the audit couldn't hover (SharePoint, Skill Management are only on other tasks).
@@ -702,7 +714,7 @@ report.clicks = {};
   }
   srcHtml += lazy;
   const baseFile = join(OUT, 'snaps', cp.base + (cp.frame ? '.' + cp.frame : '') + '.html');
-  if (srcHtml && used.length) out.css['click-' + cp.page] = cssFor(used.join('\n'), srcHtml, readFileSync(baseFile, 'utf8'));
+  if (srcHtml && used.length) out.css['click-' + cp.page] = cssFor(used.join('\n'), srcHtml, appStyles(cp.app, cp.frame));
   // Griffel names each atomic and reset class after its declarations, so a class whose component mounts only after
   // the click (and was never on this page) has the same rules wherever another capture loaded it.
   if (used.length) {
