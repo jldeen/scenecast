@@ -48,12 +48,16 @@ export async function diffDetail(page, pairs, { label = [] } = {}) {
     const load = b64 => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = 'data:image/png;base64,' + b64; });
     const b64Of = async c => { const b = await c.convertToBlob({ type: 'image/png' }); const buf = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000)); return btoa(s); };
     const out = [];
-    for (const [k, { real, replica }] of pairs.entries()) {
+    for (const [k, { real, replica, masks }] of pairs.entries()) {
       const [A, B] = await Promise.all([load(real), load(replica)]);
       const w = Math.min(A.width, B.width), h = Math.min(A.height, B.height);
       const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true });
-      g.drawImage(A, 0, 0); const da = g.getImageData(0, 0, w, h).data;
-      g.clearRect(0, 0, w, h); g.drawImage(B, 0, 0); const db = g.getImageData(0, 0, w, h).data;
+      // masks: { boxes: [{ x, y, w, h }], width } in the replica's CSS pixels: painted the same on both sides, so
+      // what's in them (a rename's words) doesn't count.
+      const sc = masks ? B.width / masks.width : 1;
+      const mask = () => { if (!masks) return; g.fillStyle = '#808080'; for (const m of masks.boxes) g.fillRect(m.x * sc, m.y * sc, m.w * sc, m.h * sc); };
+      g.drawImage(A, 0, 0); mask(); const da = g.getImageData(0, 0, w, h).data;
+      g.clearRect(0, 0, w, h); g.drawImage(B, 0, 0); mask(); const db = g.getImageData(0, 0, w, h).data;
       const C = 16, cw = Math.ceil(w / C), ch = Math.ceil(h / C), cells = new Uint32Array(cw * ch), soft = new Uint32Array(cw * ch);
       const dd = new ImageData(w, h); const dp = dd.data;
       let bad = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
@@ -109,6 +113,7 @@ export async function diffDetail(page, pairs, { label = [] } = {}) {
       sg.drawImage(A, 0, top); sg.drawImage(B, w + gap, top);
       sg.strokeStyle = 'rgb(230,20,20)'; sg.lineWidth = 3;
       for (const r of regions.slice(0, 20)) { sg.strokeRect(r.x, r.y + top, r.w, r.h); sg.strokeRect(r.x + w + gap, r.y + top, r.w, r.h); }
+      if (masks) { sg.strokeStyle = 'rgb(120,120,120)'; sg.lineWidth = 2; sg.setLineDash([6, 4]); for (const m of masks.boxes) { sg.strokeRect(m.x * sc, m.y * sc + top, m.w * sc, m.h * sc); sg.strokeRect(m.x * sc + w + gap, m.y * sc + top, m.w * sc, m.h * sc); } sg.setLineDash([]); }
       const dc = new OffscreenCanvas(w, h); dc.getContext('2d').putImageData(dd, 0, 0);
       out.push({
         pct: +(100 * bad / (w * h)).toFixed(3), box: bad ? [x0, y0, x1, y1] : null,

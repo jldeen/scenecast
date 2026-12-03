@@ -48,6 +48,7 @@ impl ScrubCache {
     pub fn at(path: Option<PathBuf>, allowlist: &[String]) -> Self {
         let mut salt = Sha256::new();
         salt.update(include_bytes!("scrub.rs"));
+        salt.update(include_bytes!("redact.rs"));
         for a in allowlist {
             salt.update((a.len() as u64).to_le_bytes());
             salt.update(a.as_bytes());
@@ -371,30 +372,6 @@ fn scan_file(
     }
     // Raw is only reported on, so its findings are kept; a built file only when clean (else it's redacted again).
     out.keep = findings.is_empty() || !redact;
-    // A built file is only ever rewritten to take out credentials (tokens, keys, signatures). Names, emails and tenant
-    // IDs on screen are the presenter's to keep or change with her own text rules: they're reported, never replaced.
-    if redact {
-        let decoded_creds = if ext.eq_ignore_ascii_case("json") {
-            serde_json::from_str::<serde_json::Value>(text)
-                .ok()
-                .map(|mut json| {
-                    scrub_json_strings_with(&mut json, None, allowlist, &mut Vec::new(), true);
-                    serde_json::to_string(&json).expect("JSON value serializes")
-                })
-        } else {
-            None
-        };
-        let (only_creds, found) = scrub_credentials(decoded_creds.as_deref().unwrap_or(text));
-        let replaced = !found.is_empty()
-            || decoded_creds
-                .as_deref()
-                .is_some_and(|d| d.contains("[REDACTED]"));
-        scrubbed = if replaced {
-            only_creds
-        } else {
-            text.to_owned()
-        };
-    }
     if redact && scrubbed != text {
         fs::write(path, &scrubbed).map_err(|e| io_error(path, e))?;
         hash.len = scrubbed.len() as u64;
@@ -488,17 +465,6 @@ fn scrub_json_strings(
     allowlist: &[String],
     findings: &mut Vec<Finding>,
 ) {
-    scrub_json_strings_with(value, key, allowlist, findings, false)
-}
-
-/// `only_credentials`: replace credentials only (a built file); else every sensitive value.
-fn scrub_json_strings_with(
-    value: &mut serde_json::Value,
-    key: Option<&str>,
-    allowlist: &[String],
-    findings: &mut Vec<Finding>,
-    only_credentials: bool,
-) {
     match value {
         serde_json::Value::String(text) => {
             let prefix = key
@@ -506,7 +472,7 @@ fn scrub_json_strings_with(
                 .map(|key| format!("{key}="))
                 .unwrap_or_default();
             let input = format!("{prefix}{text}");
-            let (output, mut found) = scrub_text_with(&input, allowlist, only_credentials);
+            let (output, mut found) = scrub_text(&input, allowlist);
             for finding in &mut found {
                 finding.line = 0;
             }
@@ -517,12 +483,12 @@ fn scrub_json_strings_with(
         }
         serde_json::Value::Array(values) => {
             for item in values {
-                scrub_json_strings_with(item, None, allowlist, findings, only_credentials);
+                scrub_json_strings(item, None, allowlist, findings);
             }
         }
         serde_json::Value::Object(values) => {
             for (key, item) in values {
-                scrub_json_strings_with(item, Some(key), allowlist, findings, only_credentials);
+                scrub_json_strings(item, Some(key), allowlist, findings);
             }
         }
         serde_json::Value::Number(_) | serde_json::Value::Bool(_) => {
@@ -533,7 +499,7 @@ fn scrub_json_strings_with(
                         finding.line = 0;
                     }
                     findings.extend(found);
-                    *value = serde_json::Value::String("[REDACTED]".to_owned());
+                    *value = serde_json::Value::String(crate::redact::neutral(&value.to_string()));
                 }
             }
         }
@@ -683,7 +649,8 @@ fn not_a_secret(text: &str, end: usize, value: &str) -> bool {
             .starts_with(['$', '<', '{', '%'])
 }
 
-/// Redacts detected text. Allowlisted values apply to PII only, never credentials.
+/// Finds sensitive text: credentials are replaced (neutral text of the same shape), personal data is only reported and
+/// left as it is. Allowlisted values apply to PII only, never credentials.
 /// Findings deliberately contain neither the matched value nor a preview.
 pub fn scrub_text(text: &str, allowlist: &[String]) -> (String, Vec<Finding>) {
     scrub_text_with(text, allowlist, false)
@@ -718,7 +685,64 @@ pub fn redact_credentials(root: &Path) -> Result<(usize, usize), ScrubError> {
             found += findings.len();
         }
     }
+    if files > 0 {
+        save_made(root)?;
+    }
     Ok((files, found))
+}
+
+/// The values the scrubs made in this process (the JavaScript build's, read from `.out/replacements-js.json`, a raw
+/// tree's `MADE_FILE`, the asset scrub's and this scan's), each neutral text that took a secret's place. A credential match is passed over only
+/// when it's one of these: a value that merely looks neutral (`password=1002` has a valid check) is reported.
+static MADE: std::sync::RwLock<Option<HashSet<String>>> = std::sync::RwLock::new(None);
+
+/// A neutral value a scrub put in place of a secret (only when it changed it).
+pub fn remember_made(original: &str, made: &str) {
+    if !made.is_empty() && made != original {
+        let mut set = MADE.write().unwrap_or_else(|e| e.into_inner());
+        set.get_or_insert_with(HashSet::new).insert(made.to_owned());
+    }
+}
+
+/// Where a tree keeps the values the scrubs made in it (raw captures and data/ are scanned again, by later builds,
+/// exports and other processes).
+pub const MADE_FILE: &str = ".scrub-made.json";
+
+/// Adds the values a tree's own record says the scrub made there.
+pub fn load_made(root: &Path) {
+    let values: Vec<String> = fs::read(root.join(MADE_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    for v in values {
+        remember_made("", &v);
+    }
+}
+
+/// Writes the record into a tree, with what it had.
+pub fn save_made(root: &Path) -> Result<(), ScrubError> {
+    load_made(root);
+    let mut values: Vec<String> = MADE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .flatten()
+        .cloned()
+        .collect();
+    if values.is_empty() {
+        return Ok(());
+    }
+    values.sort();
+    let path = root.join(MADE_FILE);
+    let text = serde_json::to_string_pretty(&values).expect("values serialize");
+    fs::write(&path, format!("{text}\n")).map_err(|e| io_error(&path, e))
+}
+
+fn made(value: &str) -> bool {
+    MADE.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|s| s.contains(value))
 }
 
 fn scrub_text_with(
@@ -756,11 +780,32 @@ fn scrub_text_with(
             {
                 continue;
             }
+            // A value this build's own scrub put there (never one that only looks neutral).
+            if rule.credential && made(m.as_str()) {
+                continue;
+            }
             next.push_str(&current[start..m.start()]);
-            // Redacting raw captures (only_credentials), a JWT goes entirely: an empty attribute, as the recorder
-            // leaves it since Scenecast 0.4.5 and as replica-kit's build did.
-            if !(only_credentials && rule.kind == "jwt") {
-                next.push_str("[REDACTED]");
+            // Personal data (an email, a tenant ID) is only reported, never changed: nothing on screen is replaced
+            // unless the presenter marked it (redact.json). A credential is replaced (and stops the build): in raw
+            // captures (only_credentials) a JWT goes entirely, an empty attribute, as the recorder leaves it since
+            // Scenecast 0.4.5; anything else becomes neutral text of the same shape, never a marker (a hover shows an
+            // href in the status bar). "Bearer" stays itself.
+            if !rule.credential {
+                next.push_str(m.as_str());
+            } else if !(only_credentials && rule.kind == "jwt") {
+                let value = m.as_str();
+                let keep = if rule.kind == "bearer-token" {
+                    value
+                        .find(char::is_whitespace)
+                        .map(|i| i + value[i..].len() - value[i..].trim_start().len())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                next.push_str(&value[..keep]);
+                let n = crate::redact::neutral(&value[keep..]);
+                remember_made(&value[keep..], &n);
+                next.push_str(&n);
             }
             start = m.end();
             line += current[counted..m.start()]
@@ -783,6 +828,37 @@ fn scrub_text_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credential_that_only_looks_neutral_is_reported() {
+        assert!(crate::redact::is_neutral("1002"));
+        let (_, found) = scrub_text("password=1002", &[]);
+        assert!(found.iter().any(|f| f.credential), "{found:?}");
+    }
+
+    #[test]
+    fn raw_values_the_scrub_made_are_passed_over_by_their_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = "4f8a2c9e7b1d3a6f5e0c";
+        fs::write(
+            dir.path().join("a.html"),
+            format!("<a href=\"?token={token}\">"),
+        )
+        .unwrap();
+        assert_eq!(redact_credentials(dir.path()).unwrap().0, 1);
+        let made: Vec<String> =
+            serde_json::from_slice(&fs::read(dir.path().join(MADE_FILE)).unwrap()).unwrap();
+        // The tree keeps its own record (a later build, another process, reads it): what's in the file now.
+        let now = fs::read_to_string(dir.path().join("a.html")).unwrap();
+        assert!(
+            !now.contains(token) && made.iter().any(|v| now.contains(&format!("token={v}"))),
+            "{now} {made:?}"
+        );
+        load_made(dir.path());
+        let mut r = ScrubReport::default();
+        scrub_tree(dir.path(), "raw", &[], false, &mut r).unwrap();
+        assert!(!r.has_credentials(), "{made:?} {:?}", r.findings);
+    }
 
     #[test]
     fn css_selectors_and_placeholders_are_not_credentials() {
@@ -820,11 +896,25 @@ mod tests {
                 && out.contains("ticketbooth@1.0.0"),
             "{out}"
         );
+        // Personal data is reported, never changed: the tenant ID and the email stay as captured, no marker.
         assert!(
-            out.contains("tenantId: [REDACTED]") && out.contains("[REDACTED]</li>"),
+            out.contains(&format!("tenantId: {guid} seth@example.com</li>"))
+                && !out.contains("REDACTED"),
             "{out}"
         );
+        assert_eq!(out, html);
         assert_eq!(findings.len(), 2);
+        // A credential is replaced by neutral text of the same shape, known again by a later scan.
+        let (out, found) = scrub_text(
+            "<a href=\"?x=1&amp;access_token=q8ZtR2mVx0LkP4nYw7Hs\">",
+            &[],
+        );
+        assert!(found.iter().all(|f| f.credential) && !found.is_empty());
+        assert!(
+            out.contains(&crate::redact::neutral("q8ZtR2mVx0LkP4nYw7Hs")),
+            "{out}"
+        );
+        assert_eq!(scrub_text(&out, &[]), (out.clone(), vec![]));
     }
 
     #[test]
@@ -1023,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn redacts_sensitive_values_without_reporting_them() {
+    fn replaces_credentials_reports_personal_data_and_shows_neither() {
         let text = concat!(
             "email: person@example.test\n",
             "client_secret=abcdefghijklmnop12345\n",
@@ -1036,9 +1126,9 @@ mod tests {
                 .iter()
                 .any(|f| f.kind == "credential" && f.credential)
         );
-        assert!(!output.contains("person@example.test"));
-        assert!(!output.contains("abcdefghijklmnop12345"));
-        assert!(!output.contains("12345678-1234"));
+        // Personal data is only reported; the credential is replaced, with no marker.
+        assert!(output.contains("person@example.test") && output.contains("12345678-1234"));
+        assert!(!output.contains("abcdefghijklmnop12345") && !output.contains("REDACTED"));
         assert!(
             !serde_json::to_string(&findings)
                 .unwrap()
@@ -1083,11 +1173,11 @@ mod tests {
     }
 
     #[test]
-    fn redacts_tenant_id_in_identity_urls_and_honors_allowlist() {
+    fn reports_a_tenant_id_in_identity_urls_and_leaves_it() {
         let id = "12345678-1234-1234-1234-123456789abc";
         let input = format!("https://login.microsoftonline.com/{id}/oauth2");
         let (output, findings) = scrub_text(&input, &[]);
-        assert!(!output.contains(id));
+        assert_eq!(output, input);
         assert!(
             findings
                 .iter()
@@ -1097,7 +1187,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_report_flags_credentials_and_scripts_and_keeps_shown_text() {
+    fn tree_report_flags_credentials_and_scripts_and_leaves_pii() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("page.html"),
@@ -1119,11 +1209,9 @@ mod tests {
                 .iter()
                 .any(|f| f.finding.kind == "credential")
         );
-        // Shown text that isn't a credential (an email) is reported, never rewritten.
-        assert!(
-            fs::read_to_string(dir.path().join("page.html"))
-                .unwrap()
-                .contains("person@example.test")
+        assert_eq!(
+            fs::read_to_string(dir.path().join("page.html")).unwrap(),
+            "<p>person@example.test</p><script>doSomething()</script>"
         );
         assert!(report.findings.iter().any(|f| f.finding.kind == "email"));
         let json = fs::read_to_string(dir.path().join("capture.json")).unwrap();
@@ -1193,7 +1281,7 @@ mod tests {
         let mut report = ScrubReport::default();
         scrub_tree(dir.path(), "built", &[], true, &mut report).unwrap();
         let result: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(result["client_secret"], "[REDACTED]");
+        assert_eq!(result["client_secret"], crate::redact::neutral("synthetic"));
         assert_eq!(result["person"], "person@example.test");
         assert!(report.has_credentials());
 
@@ -1215,7 +1303,7 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.path().join("allowlisted.json")).unwrap())
                 .unwrap();
         assert_eq!(result["person"], "person@example.test");
-        assert_eq!(result["token"], "[REDACTED]");
+        assert_eq!(result["token"], crate::redact::neutral("12345"));
         assert!(report.has_credentials());
     }
 }

@@ -8,7 +8,7 @@
 // Env: SCENECAST_APP_BIN (the app built with --features webdriver), SCENECAST_UI_SHOTS (a folder: screenshots of each
 // screen), SCENECAST_UI_KEEP=1 (keep the temp folder).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -136,6 +136,13 @@ async function shot(name) {
   await sleep(400);
   await b.saveScreenshot(join(SHOTS, `${name}.png`));
 }
+// Review's thumbnails, each loaded and drawn in the window (on the app's own protocol: scenecast:// on the Mac,
+// http://scenecast.localhost on Windows). 0.5.4 to 0.5.7 handed the filmstrip a path on disk: every one was broken.
+const thumbsDrawn = () => b.execute(async () => Promise.all([...document.querySelectorAll('[data-test="screen"] img')].map(async i => {
+  i.loading = 'eager';
+  try { await i.decode(); } catch (e) { /* counted below */ }
+  return { src: i.src, ok: i.complete && i.naturalWidth > 0 };
+})));
 // The app's own state: whether a demo's job (the quick checks it starts after a build, a script or an edit) runs.
 const checksAfter = (since, id = 'fixture-demo') => b.execute((since, id) => { const j = window.__scenecast?.jobs?.[id]?.checks; return j && j.startedAt > since && !window.__scenecast.jobs[id].running.checks && (j.outcome || j.error) ? (j.outcome || { error: j.error, lines: (j.lines || []).slice(-30) }) : null; }, since, id);
 // Why a checks run didn't pass: its failing items, or its error with the end of its output and the app's log.
@@ -339,6 +346,8 @@ try {
   const differ = +(await attr('review', 'data-differ'));
   check('Review: the one next step (Fix it for me, or Next: rehearse)', differ ? await exists('review-fix') : await exists('review-next'), differ);
   check('Review says where the time went: recorded in, finished in, built in', +(await attr('times', 'data-record')) > 0 && (await attr('times', 'data-build')) !== '' && /Recorded in .* built in/.test(await text('times')), await exists('times') ? await text('times') : 'no times line');
+  const drawn = await thumbsDrawn();
+  check('Review: every thumbnail is drawn', drawn.length >= 3 && drawn.every(x => x.ok), JSON.stringify(drawn.filter(x => !x.ok)));
   await shot('06b-review');
   // Its build and checks, in full, a tab away.
   await click('tab-build');
@@ -660,6 +669,27 @@ try {
   await shot('18-record-for-me-done');
   check('Record for me: script.md and focus points', /Kestrel moved the ship date/.test(readFileSync(join(FM, 'script.md'), 'utf8')) && JSON.parse(readFileSync(join(FM, 'focus.json'), 'utf8')).points.length > 0);
   lap('record for me');
+
+  // ---- A demo from an older Scenecast: its pictures on Review, as it was left, no re-record -------------------------
+  // crates/scenecast-app/tests/fixtures/demo-0-5-2: the recording in ~/.scenecast/<id>/raw (outside the library), no
+  // filmstrip copies yet, picture names with a `+` and a space, two beats that start on the same screen.
+  const OLD = join(ROOT, 'crates', 'scenecast-app', 'tests', 'fixtures', 'demo-0-5-2');
+  cpSync(join(OLD, 'demo'), join(LIB, 'old-demo'), { recursive: true });
+  cpSync(join(OLD, 'raw'), join(tmp, 'home', '.scenecast', 'old-demo', 'raw'), { recursive: true });
+  await click('nav-library');
+  await click('demo-old-demo', 30000);
+  await click('tab-review');
+  await click('subtab-review');
+  await waitFor('the older demo on Review', async () => (await attr('review', 'data-screens')) === '3' && (await exists('screen')), 60000);
+  const old = await thumbsDrawn();
+  check('an older demo: every thumbnail on Review is drawn', old.length === 3 && old.every(x => x.ok), JSON.stringify(old));
+  const beats = await b.execute(() => [...document.querySelectorAll('[data-test="review-beat"]')].map(r => [+r.dataset.screens, r.dataset.state]));
+  check('an older demo: a beat with no screens says so, never "Matches"', beats.some(([n, st]) => n === 0 && st === 'No screens') && !beats.some(([n, st]) => n === 0 && st === 'Matches'), JSON.stringify(beats));
+  await b.$('[data-test="screen"][data-pick="chat-01-message"]').then(e => e.click());
+  const sbs = await waitFor('its side by side', () => b.execute(() => { const i = document.querySelector('[data-test="review-pick"] img'); return !!i && i.complete && i.naturalWidth > 0; }), 20000).catch(e => e.message);
+  check('an older demo: the picked screen\'s side by side is drawn', sbs === true, sbs);
+  await shot('12b-older-demo-review');
+  lap('older demo');
 
   // ---- The library shows where it stands ----------------------------------------------------------------------
   await click('nav-library');

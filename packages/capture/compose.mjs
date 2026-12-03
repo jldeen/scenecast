@@ -159,3 +159,13 @@ export function isolateFelaCss(sourceHtml, names, prefix) {
   if (!names.fela.size) return sourceHtml;
   return sourceHtml.replace(FELA_STYLE, (m, a, css, b) => a + css.replace(/([^{}]*)\{/g, (s, sel) => sel.replace(/\.((?:[A-Za-z0-9_-]|\\.)+)/g, (x, n) => names.fela.has(n.replace(/\\(.)/g, '$1')) ? '.' + prefix + n : x) + '{') + b);
 }
+
+// A side state's folder after another take: this take wrote its records over the first ones, numbered from 0000, and
+// any the last take had past them are still there (a screen that took a menu or two fewer), from that take's page
+// (Nov–Dec 2026, 7410: a background window's "Network Error" picture left in after a clean take). When the folder has
+// records from this take (startedMs: the take's start), those from before it are left out; a folder this take didn't
+// touch (a side state recorded on its own) keeps them all. files: [{ name, mtimeMs }] → the names to read.
+export function currentTake(files, startedMs) {
+  if (!startedMs || !files.some(f => f.mtimeMs >= startedMs)) return files.map(f => f.name);
+  return files.filter(f => f.mtimeMs >= startedMs).map(f => f.name);
+}

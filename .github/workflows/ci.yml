@@ -123,6 +123,12 @@ jobs:
         env:
           SCENECAST_BIN: ${{ runner.os == 'Windows' && 'target/debug/scenecast.exe' || 'target/debug/scenecast' }}
           SELFTEST_PART: ${{ matrix.part }}
+      - name: The skill installs and its frontmatter is strict YAML (as Copilot CLI reads it)
+        if: matrix.part != 'capture-run'
+        shell: bash
+        run: |
+          target/debug/scenecast install-skill --dest "$RUNNER_TEMP/skill"
+          ruby scripts/check-skill-frontmatter.rb skill/SKILL.md "$RUNNER_TEMP/skill/SKILL.md"
 
   desktop-ui:
     # The desktop app end to end, in its real window through its embedded WebDriver server: a scripted new user creates

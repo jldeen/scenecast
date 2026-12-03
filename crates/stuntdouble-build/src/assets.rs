@@ -621,12 +621,46 @@ fn quiet(text: &str) -> String {
         .into_owned()
 }
 
+/// How many secret values (URL signatures and tokens, bearer tokens, JWTs) the asset scrub has swapped in this process:
+/// the build reports them (`.out/replacements.json`).
+pub static SECRET_VALUES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A value the scrub swaps: neutral text of the same shape (`redact::neutral`), known again by its check; one too
+/// short to be known again later (under 4 letters and digits) is emptied. Never a marker: a hover shows an href.
+fn neutral_or_empty(v: &str) -> String {
+    if !v.is_empty() {
+        SECRET_VALUES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let n = crate::redact::neutral(v);
+    if crate::redact::is_neutral(&n) {
+        crate::scrub::remember_made(v, &n);
+        n
+    } else {
+        String::new()
+    }
+}
+
 fn scrub(text: String) -> String {
     let text = re!(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,})?")
-        .replace_all(&text, "");
-    let text = re!(r#"(?i)([?&;](?:access_token|id_token|token|sig|signature|code|skypetoken|authorization|auth|session_state|client_info|sv|se|sp|spr|srt|ss|st|skoid|sktid|skt|ske|sks|skv)=)[^&"'\s<>]*"#)
-        .replace_all(&text, "$1");
-    let text = re!(r"Bearer\s+[A-Za-z0-9._-]{20,}").replace_all(&text, "Bearer");
+        .replace_all(&text, |c: &Captures<'_>| neutral_or_empty(&c[0]));
+    let text = re!(r#"(?i)([?&;](?:access_token|id_token|token|sig|signature|code|skypetoken|authorization|auth|session_state|client_info|sv|se|sp|spr|srt|ss|st|skoid|sktid|skt|ske|sks|skv)=)([^&"'\s<>]*)"#)
+        .replace_all(&text, |c: &Captures<'_>| {
+            // The part a later scan reads as the value, known again by its check; the rest neutral too.
+            let v = &c[2];
+            let head = v
+                .find(|ch: char| !(ch.is_ascii_alphanumeric() || "%._~+/=-".contains(ch)))
+                .unwrap_or(v.len());
+            let rest = if head < v.len() {
+                crate::redact::neutral(&v[head..])
+            } else {
+                String::new()
+            };
+            format!("{}{}{rest}", &c[1], neutral_or_empty(&v[..head]))
+        });
+    let text = re!(r"(Bearer\s+)([A-Za-z0-9._~+/-]{20,})")
+        .replace_all(&text, |c: &Captures<'_>| {
+            format!("{}{}", &c[1], neutral_or_empty(&c[2]))
+        });
     // A do-nothing link the product writes as href="javascript:void(0)" (the admin center's account menu) is script
     // to the built-replica scan, which stops the build: it does nothing in the replica either, as "#".
     re!(r#"(?i)(\s(?:href|src|action|formaction|xlink:href)\s*=\s*)(["'])\s*javascript:[^"']*(["'])"#)
@@ -675,7 +709,17 @@ mod tests {
     fn removes_signed_parameters_and_bearer_values_from_capture_text() {
         let token = format!("?{}=value&x=1", "sig");
         let bearer = format!("Bearer {}", "a".repeat(20));
-        assert_eq!(scrub(format!("{token} {bearer}")), "?sig=&x=1 Bearer");
+        // Same shape, never a marker; a value too short to know again later is emptied.
+        let long = "q8ZtR2mVx0LkP4nYw7Hs3JcB";
+        assert_eq!(
+            scrub(format!("{token} {bearer} ?sig={long} ?code=ab")),
+            format!(
+                "?sig={}&x=1 Bearer {} ?sig={} ?code=",
+                crate::redact::neutral("value"),
+                crate::redact::neutral(&"a".repeat(20)),
+                crate::redact::neutral(long)
+            )
+        );
     }
 
     #[test]

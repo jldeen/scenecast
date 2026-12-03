@@ -1,0 +1,118 @@
+{
+ "schema_version": "scenecast.bundle.v2",
+ "title": "Old demo",
+ "apps": [
+  {
+   "id": "chat",
+   "title": "Chat",
+   "key": "C",
+   "url": "http://127.0.0.1:47801/"
+  },
+  {
+   "id": "admin",
+   "title": "Admin",
+   "key": "A",
+   "url": "http://127.0.0.1:47802/"
+  }
+ ],
+ "viewport": {
+  "width": 1374,
+  "height": 732,
+  "dpr": 2
+ },
+ "sections": [
+  {
+   "id": "chat",
+   "title": "Chat",
+   "scenes": [
+    "chat-start",
+    "chat-01-message"
+   ]
+  },
+  {
+   "id": "admin",
+   "title": "Admin",
+   "scenes": [
+    "admin-start"
+   ]
+  }
+ ],
+ "graph": {
+  "start_scene": "chat-start",
+  "scenes": [
+   {
+    "id": "chat-start",
+    "title": "chat-start",
+    "kind": "live-page",
+    "assets": {},
+    "hotspots": [],
+    "live": {
+     "app": "chat",
+     "snapshot": "data/snaps/chat-start.html",
+     "title": "chat-start"
+    },
+    "transitions": []
+   },
+   {
+    "id": "chat-01-message",
+    "title": "chat-01-message",
+    "kind": "live-page",
+    "assets": {},
+    "hotspots": [],
+    "live": {
+     "app": "chat",
+     "snapshot": "data/snaps/chat-01-message.html",
+     "title": "chat-01-message"
+    },
+    "transitions": []
+   },
+   {
+    "id": "admin-start",
+    "title": "admin-start",
+    "kind": "live-page",
+    "assets": {},
+    "hotspots": [],
+    "live": {
+     "app": "admin",
+     "snapshot": "data/snaps/admin-start.html",
+     "title": "admin-start"
+    },
+    "transitions": []
+   }
+  ]
+ },
+ "beats": [
+  {
+   "label": "0 Reset",
+   "active": "chat",
+   "scenes": {
+    "chat": "chat-start",
+    "admin": "admin-start"
+   }
+  },
+  {
+   "label": "1 Chat: start",
+   "active": "chat",
+   "scenes": {
+    "chat": "chat-start",
+    "admin": "admin-start"
+   }
+  },
+  {
+   "label": "2 Chat: ask",
+   "active": "chat",
+   "scenes": {
+    "chat": "chat-start",
+    "admin": "admin-start"
+   }
+  },
+  {
+   "label": "3 Admin: start",
+   "active": "admin",
+   "scenes": {
+    "chat": "chat-01-message",
+    "admin": "admin-start"
+   }
+  }
+ ]
+}

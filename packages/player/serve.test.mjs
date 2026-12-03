@@ -18,6 +18,8 @@ test('a capture request immediately sees a changed live override', async t => {
     beats: [{ active: 'a', states: { a: 'start' } }],
   }));
   writeFileSync(join(dir, 'data', 'snaps', 'start.html'), '<p>before</p>');
+  writeFileSync(join(dir, 'data', 'snaps', 'who.html'), '<p>Jessica Deen</p>');
+  writeFileSync(join(dir, 'presenter.json'), JSON.stringify({ recorded: { name: 'Jessica Deen' } }));
   writeFileSync(join(dir, 'custom', 'start.html'), '<p>custom</p>');
   writeFileSync(join(dir, 'custom', 'private.txt'), 'private');
   writeFileSync(join(dir, 'custom', 'fallback.png'), 'fallback');
@@ -76,6 +78,10 @@ test('a capture request immediately sees a changed live override', async t => {
   assert.equal(await (await fetch(base + '/bundle/custom/fallback.png')).text(), 'fallback');
   assert.equal(await (await fetch(base + '/bundle/custom/frame.png')).text(), 'frame');
   assert.equal((await fetch(base + '/bundle/custom/private.txt')).status, 404);
+  // Who presents: this server's own cookie, not another replica's on the same machine.
+  const who = async name => (await fetch(base + '/snaps/who.html', { headers: { cookie: `${name}=${encodeURIComponent(JSON.stringify({ name: 'Anne Krupke' }))}` } })).text();
+  assert.equal(await who(`d1-presenter-${port + 1}`), '<p>Jessica Deen</p>');
+  assert.equal(await who(`d1-presenter-${port}`), '<p>Anne Krupke</p>');
 });
 
 test('demo.json static: a folder of the demo served as is, with byte ranges and its service worker allowed', async t => {

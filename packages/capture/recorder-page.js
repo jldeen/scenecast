@@ -41,6 +41,9 @@
     if (t.isContentEditable) { let e = t; while (e.parentElement && e.parentElement.isContentEditable) e = e.parentElement; return e; }
     return t.closest('[role=textbox],[role=searchbox],[role=combobox]');
   };
+  // A text box that opens a listbox (Fluent's fui-Combobox: <input role=combobox>): a click on it is a step (it opens
+  // the list the next click picks from), not only the cursor put in a field.
+  const opensList = e => !!e && e.localName === 'input' && (e.getAttribute('role') === 'combobox' || /^(listbox|true)$/.test(e.getAttribute('aria-haspopup') || ''));
   const isField = e => !!e && (e.localName === 'input' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(e.type) || e.localName === 'textarea' || e.isContentEditable);
   const valueOf = e => !e ? '' : (e.localName === 'input' || e.localName === 'textarea') ? e.value : norm(e.innerText);
   const landmarkOf = el => {
@@ -65,7 +68,7 @@
     if (STABLE(a('aria-label'))) out.push({ sel: `${tag}[aria-label="${q(a('aria-label'))}"]` });
     if (isField(el)) {
       let s = tag + (role ? `[role=${role}]` : '') + (el.isContentEditable && el.hasAttribute('contenteditable') ? '[contenteditable=true]' : '');
-      if (tag === 'input' && a('type')) s += `[type=${a('type')}]`;
+      if (tag === 'input' && a('type') && !/^(text|search)$/i.test(a('type'))) s += `[type=${a('type')}]`;
       for (const n of ['placeholder', 'aria-placeholder', 'name', 'data-placeholder']) if (STABLE(a(n))) out.push({ sel: `${s}[${n}="${q(a(n))}"]` });
       out.push({ sel: s });
     }
@@ -99,7 +102,7 @@
   }
   const ownerOf = t => { if (!t || t.nodeType !== 1) t = t && t.parentElement; if (!t) return null; const f = fieldOf(t); if (f && isField(f)) return f; return t.closest(OWNER) || t; };
   R.specOf = el => specOf(el);
-  R.specAt = (x, y) => { const e = document.elementFromPoint(x, y); const o = e && ownerOf(e); return o ? { ...specOf(o), field: isField(o) } : null; };
+  R.specAt = (x, y) => { const e = document.elementFromPoint(x, y); const o = e && ownerOf(e); return o ? { ...specOf(o), field: isField(o) && !opensList(o), opens: opensList(o) || undefined } : null; };
 
   // ---- what the page looks like, for "is this a state we already have" -----------------------------------------
   // opts.ignore: selectors whose text changes on its own (a clock, presence, a typing indicator) and isn't a step.
@@ -165,7 +168,7 @@
     if (R.busy) { hold(e); push({ kind: 'blocked', what: 'click' }); down = null; return; }
     if (R.dirty) { hold(e); held = { x: e.clientX, y: e.clientY }; down = null; return; }
     const o = ownerOf(e.target);
-    down = { x: e.clientX, y: e.clientY, spec: o ? specOf(o) : null, field: isField(o), moved: 0 };
+    down = { x: e.clientX, y: e.clientY, spec: o ? specOf(o) : null, field: isField(o) && !opensList(o), opens: opensList(o), moved: 0 };
   }, true);
   // Where the pointer is (the capture parks it in a corner, and puts it back if that changed the screen).
   on('pointermove', e => { R.pointer = [e.clientX, e.clientY]; }, true);
@@ -178,11 +181,11 @@
   on('click', e => {
     if (R.pass > 0) { R.pass--; return; }
     if (R.busy) { hold(e); return; }
-    if (held) { hold(e); const s = R.specAt(held.x, held.y); if (s) push({ kind: 'click', spec: s, x: held.x, y: held.y, held: true, field: s.field }); held = null; return; }
+    if (held) { hold(e); const s = R.specAt(held.x, held.y); if (s) push({ kind: 'click', spec: s, x: held.x, y: held.y, held: true, field: s.field, opens: s.opens }); held = null; return; }
     if (down && down.dragged) { down = null; return; }
     const o = ownerOf(e.target);
     const spec = (down && down.spec) || (o ? specOf(o) : null);
-    if (spec) push({ kind: 'click', spec, x: e.clientX, y: e.clientY, field: down ? down.field : isField(o) });
+    if (spec) push({ kind: 'click', spec, x: e.clientX, y: e.clientY, field: down ? down.field : isField(o) && !opensList(o), opens: (down ? down.opens : opensList(o)) || undefined });
     down = null;
   }, true);
   on('input', e => {

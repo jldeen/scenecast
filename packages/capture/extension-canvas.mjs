@@ -29,6 +29,8 @@ export function canvasInjector(canvases, { elementEnd }) {
       // The placeholder over it: the next sibling holding the "requires the desktop app" line.
       const ph = s.indexOf(PLACEHOLDER, st + frame.length);
       if (ph >= 0 && ph - (st + frame.length) < 600) { const pst = s.lastIndexOf('<div', s.lastIndexOf('<p', ph)); if (pst >= st + frame.length) s = s.slice(0, pst) + s.slice(elementEnd(s, pst)); }
+      // The iframe carries the marker too: the next search starts after it, not inside it.
+      at = st + frame.length - 1;
       n++;
     }
     return s;

@@ -1,0 +1,57 @@
+{
+ "pass": false,
+ "fonts": [
+  {
+   "status": "match"
+  }
+ ],
+ "items": [
+  {
+   "id": "chat-start",
+   "state": "chat-start",
+   "kind": "state",
+   "z": 100,
+   "pass": true,
+   "pct": 0.0,
+   "sideBySide": "round-1/compare/chat-start.side-by-side.png"
+  },
+  {
+   "id": "chat-01-message",
+   "state": "chat-01-message",
+   "kind": "state",
+   "z": 100,
+   "pass": true,
+   "pct": 0.01,
+   "sideBySide": "round-1/compare/chat-01-message.side-by-side.png"
+  },
+  {
+   "id": "chat-01-message+click_ai project",
+   "state": "chat-01-message",
+   "kind": "click",
+   "click": {
+    "name": "AI project"
+   },
+   "z": 100,
+   "pass": false,
+   "pct": 1.6,
+   "sideBySide": "round-1/compare/chat-01-message+click_ai project.side-by-side.png"
+  },
+  {
+   "id": "admin-start",
+   "state": "admin-start",
+   "kind": "state",
+   "z": 100,
+   "pass": false,
+   "pct": 2.1,
+   "sideBySide": "round-1/compare/admin-start.side-by-side.png"
+  }
+ ],
+ "residual": [
+  {
+   "id": "admin-start",
+   "why": [
+    "not diagnosed (compare only, or the round limit)"
+   ]
+  }
+ ]
+}

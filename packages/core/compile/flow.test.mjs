@@ -50,6 +50,8 @@ test('focus points follow wording and date edits', async () => {
   assert.equal(only[0].find, 'The earliest is due Friday.');
   assert.equal(only[1].union[0], 'due Monday');
   assert.equal(points[0].find, 'The earliest is due Friday.');
+  // A dropRow takes rows out of pages; it leaves a point's words alone.
+  assert.equal(focusAfterEdits([{ id: 'p', states: ['a'], find: 'Expert' }], [{ dropRow: 'Expert' }], states)[0].find, 'Expert');
 });
 
 test('a newer take (Record again) replaces the demo\'s copy of the recording', async t => {
@@ -111,4 +113,36 @@ test('a take recorded in a narrower window: compared at its size, zoom bands bel
   const { flow } = await compileFlow(demo);
   // The same numbers as the Rust compiler's test (flow.rs): no band at or above the 1374 window.
   assert.deepEqual(flow.apps[0].layout.responsive[0].bands.map(b => b.below), [1008, 802]);
+});
+
+test('a renamed control is clicked by its new name, in the path and in each state', async () => {
+  const { targetsAfterEdits } = await import('./flow.mjs');
+  const flow = {
+    edits: [{ replace: ['Contract Policy Analyst', 'Contract Policy Expert'] }, { replace: ['Run 5', 'Run five'], in: ['other'] }],
+    states: { start: { app: 'a', snap: 'start', on: [{ click: { sel: 'a', text: 'Contract Policy Analyst - 1 Baseline' } }, { hover: { role: 'link', name: 'Run 5' } }] } },
+    path: [{ app: 'a', checkpoint: 'start' }, { click: { sel: 'a', text: 'Contract Policy Analyst - 1 Baseline' } }],
+  };
+  targetsAfterEdits(flow);
+  assert.equal(flow.states.start.on[0].click.text, 'Contract Policy Expert - 1 Baseline');
+  assert.equal(flow.path[1].click.text, 'Contract Policy Expert - 1 Baseline');
+  assert.equal(flow.states.start.on[1].hover.name, 'Run 5', 'an edit for another screen leaves it');
+  const words = { edits: [{ replace: ['Old name', 'New name'] }], states: {}, path: [
+    { click: { sel: 'button[aria-label="Old name"]', label: 'Old name' } }, { hover: { textStarts: 'Old name is' } },
+    { enter: { sel: "[title='Old name']", text: 'Old name' } }, { clear: { name: 'Old name' } }] };
+  targetsAfterEdits(words);
+  assert.deepEqual(words.path, [
+    { click: { sel: 'button[aria-label="New name"]', label: 'New name' } }, { hover: { textStarts: 'New name is' } },
+    { enter: { sel: "[title='New name']", text: 'New name' } }, { clear: { name: 'New name' } }]);
+  // A step's checkpoint is where it lands: its target is on the screen before (an edit for that screen applies).
+  const hop = { edits: [{ replace: ['Open', 'Launch'], in: ['a'] }, { replace: ['Open', 'Start'], in: ['b'] }], states: { a: { snap: 'a' }, b: { snap: 'b' } },
+    path: [{ checkpoint: 'a' }, { click: { text: 'Open' }, checkpoint: 'b' }, { click: { text: 'Open' } }] };
+  targetsAfterEdits(hop);
+  assert.deepEqual(hop.path.slice(1).map(s => s.click.text), ['Launch', 'Start']);
+  // Escapes already in a selector stay as they are; only new words are escaped.
+  const esc = { edits: [{ replace: ['Old', 'New "one"'] }], states: {}, path: [{ click: { sel: 'a[aria-label="Open \\"quoted\\" item"]' } }, { click: { sel: 'b[title="Old"]' } }] };
+  targetsAfterEdits(esc);
+  assert.deepEqual(esc.path.map(s => s.click.sel), ['a[aria-label="Open \\"quoted\\" item"]', 'b[title="New \\"one\\""]']);
+  const dropped = { edits: [{ dropRow: 'Expert' }], states: { s: { snap: 's', on: [{ click: { text: 'Expert' } }] } }, path: [] };
+  targetsAfterEdits(dropped);
+  assert.equal(dropped.states.s.on[0].click.text, 'Expert', 'a dropRow leaves a target\'s words');
 });

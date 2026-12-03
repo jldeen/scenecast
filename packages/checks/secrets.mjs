@@ -3,6 +3,7 @@
 //   node checks/secrets.mjs <dir> [<dir> …] [--json]
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, extname } from 'node:path';
+import { isNeutral } from '@stuntdouble/core/lib/redact.mjs';
 
 const RULES = [
   ['JWT', /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/g],
@@ -35,6 +36,9 @@ export function scan(dirs) {
         re.lastIndex = 0;
         let m;
         while ((m = re.exec(text))) {
+          // A value the build already made neutral (same shape, known by its check): not a secret.
+          const value = m[0].replace(/^[?&;][^=]*=|^Bearer\s+/i, '');
+          if (isNeutral(value)) continue;
           const line = text.slice(0, m.index).split('\n').length;
           findings.push({ file: rel, line, rule: name, preview: m[0].slice(0, 12) + '…' });
           if (findings.filter(x => x.file === rel).length > 20) break;

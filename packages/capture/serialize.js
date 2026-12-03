@@ -53,6 +53,8 @@ async (opts) => {
     }
     return out;
   };
+  // A declaration the CSSOM left empty ("padding-top: ;"), not a custom property set to nothing.
+  const droppedDecl = t => /(?:^|[{;])\s*(?!--)[a-z][a-z-]*\s*:\s*;/.test(t);
   const sheetCss = (sheet) => {
     let rules;
     try { rules = sheet.cssRules; } catch (e) { return null; }
@@ -148,7 +150,10 @@ async (opts) => {
       const rel = (el.getAttribute('rel') || '').toLowerCase();
       if (/stylesheet/.test(rel)) {
         if (el.sheet && el.sheet.disabled) return '';
-        const t = el.sheet ? sheetCss(el.sheet) : null;
+        let t = el.sheet ? sheetCss(el.sheet) : null;
+        // Chrome's CSSOM writes a shorthand with var() whose longhand a later declaration sets (padding: var(--s) …;
+        // padding-right: 0) as empty longhands ("padding-top: ;"): the rule's padding is lost. The file itself then.
+        if (t !== null && el.href && droppedDecl(t)) t = null;
         const media = el.getAttribute('media');
         const m = media && media !== 'all' ? ' media="' + escAttr(pin(media)) + '"' : '';
         if (t !== null) return '<style data-d1-href=""' + m + '>' + (opts.css === false ? '' : rawCss(t)) + '</style>';

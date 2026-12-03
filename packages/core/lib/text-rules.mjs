@@ -11,7 +11,7 @@
 //   css:   'rules'                <style>rules</style> before </head> (whole pages only: a part has no head)
 // Each may say `in: ['cop-*', 'stream:payoff', ...]` (captures it applies to: a snap id, "stream:<name>",
 // "hover:<app>", "click:<app>"; default all), `url` (the document's URL holds one of these, or matches /regex/), `has`
-// (the markup holds one of these), `pages: true` (captured pages and their frames only, not hover, click or stream
+// (the markup holds one of these), `word: true` (whole words only), `pages: true` (captured pages and their frames only, not hover, click or stream
 // parts), `check: false` (another rule puts the same text back elsewhere, so its leftovers aren't counted) and
 // `optional: true` (a rule that may match nothing, as an app pack's rules do). Matching ignores the difference between
 // straight and curly quotes, hyphen forms and non-breaking spaces.
@@ -60,6 +60,11 @@ function textOf(html) {
   return { T: T.join(''), at, to, segEnd };
 }
 const pattern = s => new RegExp(esc(norm(s)).replace(/ /g, '\\s+'), 'g');
+// word: true (a redaction): whole words only, no letter or digit against an edge that is one ("Max" isn't in
+// "Maximize"); a tag between counts as a break (text of two elements isn't one word).
+const WORD = /[\p{L}\p{N}]/u;
+const wordOk = (map, a, b) => !(WORD.test(map.T[a] || '') && a > 0 && WORD.test(map.T[a - 1]) && !map.segEnd.has(a))
+  && !(WORD.test(map.T[b - 1] || '') && WORD.test(map.T[b] || '') && !map.segEnd.has(b));
 
 export { overrides as textRules };
 export function overrides(list, { elementEnd, skip = [] }) {
@@ -124,7 +129,8 @@ export function overrides(list, { elementEnd, skip = [] }) {
       const map = mapOf(st);
       if (map.T.search(op.re) < 0) break;
       op.re.lastIndex = 0;
-      const hits = [...map.T.matchAll(op.re)];
+      const hits = [...map.T.matchAll(op.re)].filter(h => !op.word || wordOk(map, h.index, h.index + h[0].length));
+      if (!hits.length) break;
       const h = hits[hits.length - 1]; let a = h.index, b = a + h[0].length;
       op.n++;
       if (op.kind === 'block') {

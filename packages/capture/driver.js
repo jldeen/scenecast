@@ -40,9 +40,11 @@ const exposeShadow = typeof EXPOSE_SHADOW === 'function' ? EXPOSE_SHADOW : async
 async function pageFor(spec) {
   if (!spec) return (ctx.activePage && await ctx.activePage()) || page0;
   const markOf = p => Promise.race([p.evaluate(() => sessionStorage.getItem('d1tab')), poll(3000).then(() => null)]).catch(() => null);
-  for (const p of ctx.pages()) { if (p.attached === false) continue; if ((await markOf(p)) === spec) return p; }
+  // Never a quick record's background window (the capture browser's: it only sweeps side states).
+  const pages = ctx.pages().filter(p => !p.__sdBg);
+  for (const p of pages) { if (p.attached === false) continue; if ((await markOf(p)) === spec) return p; }
   // A marked tab among the ones whose address matches wins even if it isn't attached yet (after the recorder reloads).
-  const hits = ctx.pages().filter(p => p.url().includes(spec));
+  const hits = pages.filter(p => p.url().includes(spec));
   for (const p of hits) if (p.attached === false && hits.length > 1) { if (p.attach) await p.attach().catch(() => {}); if ((await markOf(p)) === spec) return p; }
   for (const p of hits) { if (p.attach) await p.attach(); return p; }
   throw new Error('no tab ' + spec);

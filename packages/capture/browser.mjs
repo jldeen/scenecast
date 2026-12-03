@@ -24,6 +24,9 @@
 //   cb.probe(page) → { raf, timer250, fonts, dark, hidden, size, screen, dpr }
 //   cb.signedIn(apps) → { apps: [{ id, at: 'app' | 'signin' | 'blocked', host, secs }], cookies }
 //   cb.guard({ hosts, allow, stayHeld, mode }) → { pass(fn, { hosts, method?, url? }), counts(), held(), stop() }
+//   cb.background(opts) → Page   a window that may never write (quick record): every request from it, or from a window
+//                                 it opens, that isn't a read is failed before it leaves; a WebSocket's send does nothing
+//   cb.backgroundLog() → { held: [{ method, host, path }], reads, served (assets from memory), cached, tabs }
 //   cb.pinAccount({ loginHint, domainHint }) → { pinned(), stop() }   no account picker at Entra's sign-in
 //   cb.tenantsOf({ id: page }) → { id: [tenant ids] }                 what each page is signed in to
 //   cb.info(), cb.cpu(), cb.close()
@@ -155,6 +158,16 @@ export function guardVerdict({ method, url, body = null }, { hosts = null, allow
   // a rule's words.
   let plain = null; if (typeof body === 'string') try { plain = JSON.stringify(JSON.parse(body)); } catch (e) {}
   return allow.some(a => entryMatches(a, m, at, body) && (plain === null || plain === body || entryMatches(a, m, at, plain))) ? 'pass' : 'hold';
+}
+// Quick record's background windows never write: a read (GET, HEAD, OPTIONS) goes, and so does a call the demo's
+// guard allows (its allow entries are the app's reads that use POST: a resolver query), checked the same way. Without
+// those a background window's page showed "couldn't be loaded: Network Error" and ids for names. Anything else fails.
+export function backgroundVerdict({ method, url, body = null }, allow = []) {
+  const m = String(method || 'GET').toUpperCase();
+  if (READS.has(m)) return 'read';
+  let u; try { u = new URL(url); } catch (e) { return 'fail'; }
+  if (!/^https?:$/.test(u.protocol) || !allow.length) return 'fail';
+  return guardVerdict({ method: m, url, body }, { allow, local: true }) === 'pass' ? 'read' : 'fail';
 }
 // A GraphQL call's operation, by name, from its body (for the record of what passed): its operationName, else the
 // name after its first keyword. null for anything else.
@@ -313,6 +326,9 @@ export const probe = page => page.evaluate(async () => {
   return r;
 });
 
+// In a background window (and its workers): a WebSocket's and a data channel's send do nothing (Fetch never sees
+// them), counted.
+export const MUTE_SENDS = `(() => { const g = globalThis; try { for (const C of [g.WebSocket, g.RTCDataChannel]) { if (!C || C.prototype.__sdMuted) continue; C.prototype.send = function () { g.__sdSendsDropped = (g.__sdSendsDropped || 0) + 1; }; C.prototype.__sdMuted = true; } } catch (e) {} })()`;
 const urlOf = t => typeof t === 'string' ? t : t && t.url || 'about:blank';
 const PROBE_URL = 'data:text/html,<title>capture probe</title><body style="margin:0;background:%23fff">';
 
@@ -604,12 +620,14 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     let url = e.request.url;
     for (const h of hooks) {
       if (h.response) continue;
-      const r = await h.on(e.request, url, from).catch(() => null);
+      const r = await h.on(e.request, url, { ...from, resourceType: e.resourceType }).catch(() => null);
       if (r && r.fail) return { fail: true };
+      if (r && r.respond) return { respond: r.respond };
       if (r && r.url) url = r.url;
     }
     return url !== e.request.url ? { url } : null;
   };
+  let onWorker = null;
   const onResponse = async (e, from = {}) => {
     for (const h of hooks) {
       if (!h.response) continue;
@@ -621,7 +639,7 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   const refetch = async () => {
     const req = [...hooks].filter(h => !h.response).flatMap(h => h.patterns), res = [...hooks].filter(h => h.response).flatMap(h => h.patterns);
     if (!req.length && !res.length) { if (everyTarget) await everyTarget.set(null); return; }
-    if (!everyTarget) everyTarget = await fetchEveryTarget(at, { onPaused, onResponse, log });
+    if (!everyTarget) everyTarget = await fetchEveryTarget(at, { onPaused, onResponse, onAttach: (t, exec) => onWorker ? onWorker(t, exec) : null, log });
     // A request that matches both is paused twice: before it goes (the guard), and at its response (Leave out).
     await everyTarget.set([...(req.some(p => p.urlPattern === '*' && !p.resourceType) ? [{ urlPattern: '*', requestStage: 'Request' }] : req), ...res]);
   };
@@ -631,10 +649,11 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   // through while fn runs (a planned write). mode 'watch' only counts. WebSocket messages don't go through Fetch:
   // a guard doesn't cover them. A new guard replaces the one on: its hook goes in before the old one comes out, so no
   // request ever goes by with neither.
-  let guarding = null;
+  let guarding = null, guardAllow = [];
   // keepBodies: entries (as allow's) whose held requests' bodies it keeps, for a person to review (local only).
   async function guard({ hosts = null, allow = [], stayHeld = [], keepBodies = [], mode: gm = 'hold', local = false } = {}) {
     const prev = guarding;
+    guardAllow = allow;
     const st = { open: [], counts: {}, held: [], passed: [], bodies: [], writeBodies: [], authFor: null, authFrom: null, auth: null };
     // What's open: a planned write's hosts, or one call (its method and exact address). Never every host.
     const passing = (u, method, body) => openFor(st.open, u, method, body);
@@ -693,6 +712,79 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     if (prev) await prev.stop();
     return me;
   }
+
+  // Quick record's background windows: a window of its own like any other here (off the screen, drawing, at the
+  // demo's viewport, the same profile and sign-in), that may never write. Every request from it, its frames and
+  // workers, or a window it opens, that isn't a read is failed before it leaves: no allow-list, no pass(). Its requests
+  // skip the service worker (each is then seen as its own), a WebSocket's (or a data channel's) send does nothing, and
+  // its dialogs are dismissed and its popups closed.
+  // Its stylesheets, scripts, fonts and images come from what the browser already fetched while it's been up (any
+  // window's 200s, kept in memory up to 256 MB): fetched once, not again from the tenant for each window.
+  // Its workers too: a dedicated one's requests come from its tab; a service or shared worker is the browser's (no
+  // tab), and a background page can post it a message that makes it write. So while a background window is open,
+  // every non-read from a service or shared worker of a background window's site, or from nothing anyone can name,
+  // is failed as well (one of hers through that worker would be too, while the sweep runs; logged, by: its kind). A
+  // socket's handshake doesn't reach Fetch (measured: it opens), so a worker of a background window, or of its site,
+  // has its send muted as it starts, as the page's is; a handshake that does reach Fetch is failed. One that started
+  // before (attached already, not starting) is muted as a background window's page heads for its site.
+  const bgTabs = new Set(), bgOrigins = new Map(), bgPages = new Set(), bgLog = { held: [], reads: 0, served: 0 }, bgCache = new Map();
+  const originOf = x => { try { const u = new URL(x); return /^https?:$/.test(u.protocol) ? u.origin : null; } catch (e) { return null; } };
+  const bgOpen = () => [...bgPages].some(p => !p.isClosed());
+  const bgSites = () => { const s = new Set(); for (const p of bgPages) if (!p.isClosed()) { const o = originOf(p.url()); if (o) s.add(o); } for (const o of bgOrigins.keys()) s.add(o); return s; };
+  const ofBg = from => !!from.tab && (bgTabs.has(from.tab) || (!!from.opener && bgTabs.has(from.opener)));
+  const sharedOfBg = from => !from.tab && bgOpen() && (!from.target || (/^(service_worker|shared_worker)$/.test(from.target.type) && bgSites().has(originOf(from.target.url))) || !/worker$/.test(from.target.type));
+  onWorker = async (t, exec) => {
+    if (!bgOpen()) return;
+    if (t.tab ? bgTabs.has(t.tab) || (t.opener && bgTabs.has(t.opener)) : bgSites().has(originOf(t.url))) await exec(MUTE_SENDS);
+  };
+  // The service and shared workers of a site a background page is about to load, running from before: muted now (the
+  // page's request waits), since onWorker only sees new ones.
+  const muteWorkersOf = async o => {
+    if (!o || !everyTarget) return;
+    bgOrigins.set(o, true);
+    await Promise.all(everyTarget.workers().filter(w => originOf(w.url) === o).map(w => w.exec(MUTE_SENDS).catch(() => {})));
+  };
+  let bgHold = null, bgCacheBytes = 0;
+  const ASSET = /^(stylesheet|script|font|image)$/i, DROP = /^(content-encoding|content-length|transfer-encoding|set-cookie)$/i;
+  const keepAsset = async r => {
+    try {
+      const q = r.request();
+      if (q.method() !== 'GET' || r.status() !== 200 || !ASSET.test(q.resourceType()) || bgCache.has(r.url()) || bgCacheBytes > 256e6) return;
+      const body = await r.body();
+      bgCacheBytes += body.length;
+      bgCache.set(r.url(), { status: 200, headers: Object.entries(r.headers()).filter(([k]) => !DROP.test(k)).map(([name, value]) => ({ name, value })), body: body.toString('base64') });
+    } catch (e) {}
+  };
+  async function background(opts) {
+    if (!bgHold) ctx.on('response', keepAsset);
+    if (!bgHold) bgHold = await addHook({ patterns: [{ urlPattern: '*', requestStage: 'Request' }], on: async ({ method, postData }, url, from = {}) => {
+      const mine = ofBg(from), shared = !mine && sharedOfBg(from);
+      if (!mine && !shared) return null;
+      if (mine && /^document$/i.test(from.resourceType || '')) await muteWorkersOf(originOf(url));
+      const m = String(method || 'GET').toUpperCase();
+      const socket = /^websocket$/i.test(from.resourceType || '') || /^wss?:/i.test(url);
+      if (shared && !socket && READS.has(m)) return null;
+      if (mine) { bgTabs.add(from.tab); const o = originOf(from.page); if (o) bgOrigins.set(o, true); }
+      if (m === 'GET' && ASSET.test(from.resourceType || '') && bgCache.has(url)) { bgLog.served++; bgLog.reads++; return { respond: bgCache.get(url) }; }
+      if (!socket && backgroundVerdict({ method: m, url, body: postData }, guardAllow) === 'read') { bgLog.reads++; return null; }
+      let u = null; try { u = new URL(url); } catch (e) {}
+      bgLog.held.push({ method: socket ? 'WEBSOCKET' : m, host: u ? u.host : '?', path: u ? pathShape(u.pathname) : '', at: new Date().toISOString(), by: mine ? (from.target && /worker$/.test(from.target.type) ? from.target.type : 'page') : from.target ? from.target.type : 'unknown' });
+      return { fail: true };
+    } });
+    const p = await open('about:blank', opts);
+    bgTabs.add(p.__sdTarget);
+    bgPages.add(p);
+    p.on('close', () => bgPages.delete(p));
+    p.__sdBg = true;
+    const s = await raw(p);
+    await s.send('Network.enable').catch(() => {});
+    await s.send('Network.setBypassServiceWorker', { bypass: true }).catch(() => {});
+    await p.addInitScript(MUTE_SENDS);
+    p.on('popup', q => { q.close().catch(() => {}); });
+    p.on('dialog', d => { d.dismiss().catch(() => {}); });
+    return p;
+  }
+  const backgroundLog = () => ({ held: bgLog.held.slice(), reads: bgLog.reads, served: bgLog.served, cached: bgCache.size, tabs: bgTabs.size });
 
   // Notifications "denied" for these sites, never "granted" (one granted would pop up on her screen): a fresh profile's
   // "ask" makes an app nag for it (Teams' "Turn on desktop notifications" banner), and no recording had that banner.
@@ -805,7 +897,7 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     killAll('SIGKILL');
     for (let i = 0; i < 20; i++) { cleanup(); if (!throwaway || !existsSync(dir)) break; await sleep(150); }
   }
-  return { browser, ctx, top, mode, port: at, open, twins, probe, signedIn, guard, leaveOut, presence, selfIdsOf, pinAccount, denyNotifications, tenantsOf, info, cpu, close, dir };
+  return { browser, ctx, top, mode, port: at, open, twins, background, backgroundLog, probe, signedIn, guard, leaveOut, presence, selfIdsOf, pinAccount, denyNotifications, tenantsOf, info, cpu, close, dir };
 }
 
 // The one window that shows on her screen: the capture profile, visible, on the first app that needs a sign-in. She

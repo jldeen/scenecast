@@ -6,6 +6,7 @@ import { loadDemo, arg, KIT } from './demo.mjs';
 import { buildInputs, buildDiff } from './buildkey.mjs';
 import { scan } from '@stuntdouble/checks/secrets.mjs';
 import { compileFlow } from '../compile/flow.mjs';
+import { ignoreRedact, REDACT_JSON } from './redact.mjs';
 
 const TRAILER = 'Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>';
 const git = (dir, ...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' });
@@ -93,7 +94,10 @@ export function save(args) {
     // No git identity set for everyone: the demo repository uses the kit checkout's.
     for (const k of ['user.name', 'user.email']) if (!git(demo.dir, 'config', k).stdout.trim() && !process.env[k === 'user.name' ? 'GIT_AUTHOR_NAME' : 'GIT_AUTHOR_EMAIL']) { const v = git(KIT, 'config', k).stdout.trim(); if (v) git(demo.dir, 'config', k, v); }
   }
-  git(demo.dir, 'add', '-A');
+  // What was redacted never goes in a commit: refused if an older save put it in, left out of every add.
+  if (!git(demo.dir, 'ls-files', '--error-unmatch', '--', REDACT_JSON).status) { console.log(`not saved: ${REDACT_JSON} (it holds what was redacted) is in the repository. Take it out, then save again:\n  git -C "${demo.dir}" rm --cached ${REDACT_JSON}\nAn earlier commit still has it: remove it from the history before pushing.`); return 1; }
+  if (existsSync(join(demo.dir, REDACT_JSON))) ignoreRedact(demo.dir);
+  git(demo.dir, 'add', '-A', '--', '.', `:(exclude)${REDACT_JSON}`);
   if (!git(demo.dir, 'status', '--porcelain').stdout.trim()) { console.log('nothing to save'); return 0; }
   const c = git(demo.dir, 'commit', '-q', '-m', msg, '-m', TRAILER);
   if (c.status) { console.log((c.stderr || c.stdout) + (/identity|email/i.test(c.stderr || '') ? '\nset one for this demo: git -C ' + demo.dir + ' config user.name "…" && git -C ' + demo.dir + ' config user.email "…"' : '')); return 1; }

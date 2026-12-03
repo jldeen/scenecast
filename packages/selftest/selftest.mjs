@@ -4,7 +4,7 @@
 // agent watches), side paths are captured (hovers, clicks with a menu whose styles load on open, a resize handle,
 // step groups, a "+N" chip list, zoom, a virtualized grid), the replica is built, served, and the fidelity checklist
 // runs on it, including two identical runs of the recorded path; then script to focus points and the editor
-// (script-focus.mjs), and the presenter guide (presenter-walk.mjs).
+// (script-focus.mjs), the presenter guide (presenter-walk.mjs) and who's presenting (presenter-swap.mjs).
 //   node test/selftest.mjs [--keep]        (--keep leaves the temp demo folder and prints where it is)
 import './reap.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -23,6 +23,7 @@ import { loadDemo } from '@stuntdouble/core/lib/demo.mjs';
 import { flowParts } from '@stuntdouble/core/lib/buildkey.mjs';
 import { scriptAndEditor } from './script-focus.mjs';
 import { presenterWalk } from './presenter-walk.mjs';
+import { presenterSwapTest } from './presenter-swap.mjs';
 import { selftestGuard, edgeHere } from './guard.mjs';
 import { has } from '@stuntdouble/core/lib/at.mjs';
 
@@ -35,7 +36,12 @@ const keep = process.argv.includes('--keep') || !!process.env.SCENECAST_SELFTEST
 // the capture browser (the installed Chrome, its own profile, off the screen, the recorder over CDP).
 const MODE = process.argv.includes('--agent') || process.env.SCENECAST_RECORDER === 'agent' ? 'agent'
   : process.argv.includes('--capture') || process.env.SCENECAST_RECORDER === 'capture' ? 'capture' : 'extension';
-const RX_PORT = 47691, REPLICA_PORT = 4699;
+// Quick record (capture browser only, SCENECAST_CAPTURE_QUICK=1): each screen's side states swept in a background
+// window while the steps go on (quick-record.mjs compares it with the usual take).
+const QUICK = MODE === 'capture' && process.env.SCENECAST_CAPTURE_QUICK === '1';
+// SCENECAST_SELFTEST_PORT_SHIFT: every port this test opens moved by that much (quick-record.mjs, beside another run).
+const SHIFT = +(process.env.SCENECAST_SELFTEST_PORT_SHIFT || 0);
+const RX_PORT = 47691 + SHIFT, REPLICA_PORT = 4699 + SHIFT, FX_PORTS = [47801 + SHIFT, 47802 + SHIFT];
 const tmp = mkdtempSync(join(tmpdir(), 'replica-selftest-'));
 await selftestGuard({ tmp, receivers: [RX_PORT], extensions: [RX_PORT] });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -54,7 +60,7 @@ const bg = (args) => { const p = spawn(BIN, args, { cwd: tmp, env: { ...process.
 const json = s => { const i = s.indexOf('{'); return JSON.parse(s.slice(i)); };
 
 // Ports in use mean a server from another run is still up: its data would be read instead of this run's.
-for (const port of [RX_PORT, REPLICA_PORT, 47801, 47802]) {
+for (const port of [RX_PORT, REPLICA_PORT, ...FX_PORTS]) {
   const busy = await new Promise(res => { const s = createServer().once('error', () => res(true)).once('listening', () => s.close(() => res(false))).listen(port, '127.0.0.1'); });
   if (busy) { console.log(`port ${port} is in use: stop whatever is on it and run again`); process.exit(1); }
 }
@@ -97,7 +103,7 @@ async function stopWorker(ctx, sw) {
   await sleep(1500);
 }
 const RECORD_ONLY = new Error('record only');
-const fx = startFixture();
+const fx = startFixture({ chatPort: FX_PORTS[0], adminPort: FX_PORTS[1] });
 let browser, ctx;
 try {
   // 1 · A new demo folder from the template, pointed at the fixture.
@@ -114,7 +120,7 @@ try {
   // The agent recorder runs this very build (no version to check), in a browser preflight doesn't look for.
   if (MODE === 'agent') cfg.recorder = 'agent';
   // The capture browser's profile: a folder of its own in this run's temp (a real one lives in ~/.stuntdouble/capture).
-  if (MODE === 'capture') Object.assign(cfg, { recorder: 'capture', capture: { profile: join(tmp, 'capture-profile'), window: process.env.SCENECAST_CAPTURE_WINDOW || 'auto', ...(process.env.CI ? { mockKeychain: true } : {}) } });
+  if (MODE === 'capture') Object.assign(cfg, { recorder: 'capture', capture: { profile: join(tmp, 'capture-profile'), window: process.env.SCENECAST_CAPTURE_WINDOW || 'auto', ...(process.env.CI ? { mockKeychain: true } : {}), ...(QUICK ? { quick: true } : {}) } });
   Object.assign(cfg.record, { settleMs: 1200, typeIdleMs: 700, everyMs: 250, streamMinMs: 1200 });
   writeFileSync(join(DEMO, 'demo.json'), JSON.stringify(cfg, null, 2));
   const at = { cwd: DEMO };
@@ -203,7 +209,7 @@ export default flow => {
   const settled = async () => { await sleep(450); for (let i = 0, ok = 0; i < 1200; i++) { const s = await cmd('record', 'status'); if (!s.busy && !(s.typing || []).length) { if (++ok >= 2) return s; } else ok = 0; await sleep(250); } throw new Error('recorder never settled'); };
   const tRec = Date.now();
   let s = await cmd('record', 'start', ...(MODE === 'agent' ? ['--no-check'] : []));
-  check('record start, automatic side paths on', s.recording === true && s.auto === true, JSON.stringify(s));
+  check('record start, automatic side paths on', s.recording === true && s.auto === true && !!s.quick === QUICK, JSON.stringify(s));
   await settled();
   // Chat: prompt 1 typed and sent with Enter at once (the recorder holds Enter, captures the typed screen first).
   await chat.click('[aria-label="Message"]'); await chat.keyboard.type('Summarize the supplier delay on PO-450101', { delay: 15 });
@@ -240,10 +246,19 @@ export default flow => {
   await chat.click('[aria-label="Message"]'); await chat.keyboard.type('What will it cost us?', { delay: 15 });
   await settled();
   await chat.click('[aria-label="Send"]'); await settled();
+  times.steps = Math.round((Date.now() - tRec) / 1000);
   s = await cmd('record', 'stop');
   times.recording = Math.round((Date.now() - tRec) / 1000);
+  if (QUICK) {
+    const q = s.quick || {};
+    console.log(`TIME quick: the steps took ${times.steps} s, record stop ${times.recording - times.steps} s more; background sweep ${(s.timing || {}).quickSecs} s; ${q.done} of ${q.total} screens swept in the background (${q.byAddress} by address, ${q.bySteps} by steps)\n  fallbacks: ${JSON.stringify(q.fallbacks)}`);
+    check('quick: every screen queued was swept in the background or listed', q.total > 0 && q.done + (q.fallbacks || []).length === q.total && !q.queued, JSON.stringify(q));
+    check('quick: the background windows held every write and sent nothing', Array.isArray(q.held) && q.heldWrites === q.held.length, JSON.stringify(q));
+    check('quick: the presenter waited on no side-state sweep', (s.timing || {}).startSweepSecs === 0 && (s.timing || {}).screenSweepSecs === 0, JSON.stringify(s.timing));
+  }
   check('record stop', s.states >= 10 && s.streams === 2, JSON.stringify(s).slice(0, 600));
-  check('side states captured on the way', (s.autos || []).length >= 8, JSON.stringify(s.autos));
+  // Quick record skips the chat's screens after its prompt (reaching them needs a write): 4 of them.
+  check('side states captured on the way', (s.autos || []).length >= (QUICK ? 4 : 8), JSON.stringify(s.autos));
   console.log(`TIME recording, one Chrome pass with every side state: ${times.recording} s (side paths ${s.autoSecs} s)\n  ` + (s.autos || []).join('\n  '));
   {
     // The recorder's own time, apart from the product's, and what it comes to at Demo 1's shape (4 apps, 38 screens)
@@ -274,7 +289,7 @@ export default flow => {
   if (MODE === 'extension') { await ctx.close(); ctx = null; } else { await browser.close(); browser = null; }
   if (MODE === 'capture') { const r = await cmd('capture', 'stop'); check('the capture browser stops', r.ok === true, JSON.stringify(r)); }
   // --record-only: stop here (for timing the recorder while working on it).
-  if (process.argv.includes('--record-only')) throw RECORD_ONLY;
+  if (process.argv.includes('--record-only')) { writeFileSync(join(tmp, 'times.json'), JSON.stringify(times)); throw RECORD_ONLY; }
 
   // A demo the app made says 1920 × 1080 @2 in demo.json, whatever window it's recorded in: from here on everything
   // (the build's zoom bands, the manifest, the compare) takes the window it was recorded in (1600 × 900 here). Nov
@@ -651,6 +666,8 @@ export default flow => {
   else console.log('SKIP script to focus points and the editor: @scenecast/script and @scenecast/editor aren\'t installed');
   // 10 · The presenter guide (presenter-walk.mjs): notes, pictures, and the walk as a Mac and as Edge on Windows.
   Object.assign(times, Object.fromEntries(Object.entries(await presenterWalk({ DEMO, BIN, check })).map(([k, v]) => [k === 'secs' ? 'presenter' : 'presenter' + k[0].toUpperCase() + k.slice(1), v])));
+  // 11 · Who's presenting (presenter-swap.mjs): found at build, swapped by ?presenter= and `presenter`, no rebuild.
+  times.presenterSwap = (await presenterSwapTest({ DEMO, BIN, check })).secs;
   console.log('TIMES ' + JSON.stringify(times));
   writeFileSync(join(tmp, 'times.json'), JSON.stringify(times));
 } catch (e) {
