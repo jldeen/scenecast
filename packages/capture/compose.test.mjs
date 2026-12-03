@@ -14,3 +14,14 @@ test('a selector\'s escaped quotes don\'t hide the rules after it', () => {
   const source = '<style>@layer utilities {.before\\:content-\\[\\"\\"\\]::before { content: ""; }\n.x-gap-4 { gap: 1rem; }}</style>';
   assert.equal(cssFor('<div class="x-gap-4"></div>', source, ''), '@layer utilities {.x-gap-4 { gap: 1rem; }}');
 });
+
+test('escaped class names match their rules; comments open and close nothing', () => {
+  const source = '<style>/* } { */ .hover\\:bg-muted:hover { background: gray; }\n.px-2\\.5 { padding-inline: 10px; } /* \' */ .other { color: red; }</style>';
+  assert.equal(cssFor('<i class="hover:bg-muted px-2.5"></i>', source, ''), '.hover\\:bg-muted:hover { background: gray; }\n.px-2\\.5 { padding-inline: 10px; }');
+});
+
+test('a rule the page has in the same layer isn\'t added again; an isolated copy is', () => {
+  const source = '<style>@layer utilities { .px-2 { padding: 8px; } .d1c0-gap-4 { gap: 1rem; } }</style>';
+  const target = '<style>@layer utilities { .px-2 { padding: 8px; } .gap-4 { gap: 1rem; } .md\\:px-4 { padding: 16px; } }</style>';
+  assert.equal(cssFor('<i class="px-2 d1c0-gap-4"></i>', source, target), '@layer utilities {.d1c0-gap-4 { gap: 1rem; }}');
+});
