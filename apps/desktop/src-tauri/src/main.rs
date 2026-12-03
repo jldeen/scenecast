@@ -745,35 +745,7 @@ async fn review_get(state: State<'_, Shared>, id: String) -> Res<Value> {
     blocking(move || {
         let r =
             scenecast_app::review::read(&state.library.dir(&id)?, scenecast_app::keys::this_os());
-        for dir in &r.pictures {
-            state.files.allow(dir);
-        }
-        let url = |p: &Option<PathBuf>| {
-            p.as_deref()
-                .and_then(|p| state.files.url_path(p))
-                .map(|u| format!("{FILES_BASE}{u}"))
-        };
-        let screen = |s: &scenecast_app::review::Screen| {
-            let mut v = json!(s);
-            v["shot"] = json!(url(&s.shot));
-            v["sideBySide"] = json!(url(&s.side_by_side));
-            v
-        };
-        let mut v = json!(&r);
-        v["beats"] = Value::from(
-            r.beats
-                .iter()
-                .map(|b| {
-                    let mut bv = json!(b);
-                    bv["screens"] = Value::from(b.screens.iter().map(screen).collect::<Vec<_>>());
-                    bv
-                })
-                .collect::<Vec<_>>(),
-        );
-        v["others"] = Value::from(r.others.iter().map(screen).collect::<Vec<_>>());
-        v["report"] = json!(url(&r.report));
-        v.as_object_mut().map(|o| o.remove("pictures"));
-        Ok(v)
+        Ok(r.for_window(&state.files, FILES_BASE))
     })
     .await
 }
