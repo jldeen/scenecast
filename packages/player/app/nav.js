@@ -1,0 +1,41 @@
+// Where an app has been, and which region of the page a control sits in (shell.js): Back goes to the screen before,
+// an overlay closes back to the screen it was opened from, and a control shared from another screen
+// (flow.apps[].shared) works only in the same region it was recorded in.
+
+// Landmarks and labelled regions: the nearest one up the tree names a control's region ("New" in the sidebar's nav
+// isn't "New" in the Issues list's toolbar).
+export const LANDMARK = 'nav, aside, header, footer, main, form[aria-label], section[aria-label], [role="navigation"], [role="banner"], [role="main"], [role="complementary"], [role="contentinfo"], [role="search"], [role="region"][aria-label], [role="tablist"], [role="toolbar"], [role="menubar"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="grid"], [role="tree"]';
+export function regionKey(el) {
+  for (let e = el && el.parentElement; e; e = e.parentElement) {
+    if (e.matches && e.matches(LANDMARK)) return (e.getAttribute('role') || e.localName) + '|' + (e.getAttribute('aria-label') || '');
+  }
+  return '';
+}
+
+// trail: [{ state, overlay }], oldest first. After landing on stateId (how: 'fresh' a jump or reset, 'back' Back or
+// an exit that already cut the trail, 'transient' a hover's screen): the new trail, and whether it's a new step (for
+// the browser's history). Landing on the screen an overlay was opened from (its recorded Escape or Close) closes it:
+// the trail goes back to that screen instead of growing [A, dialog, A], so Back doesn't reopen the dialog.
+export function trailAfter(trail, stateId, how) {
+  if (how === 'fresh') return { trail: [{ state: stateId }], step: false };
+  const tr = trail.slice();
+  if (how === 'back' || how === 'transient' || (tr[tr.length - 1] || {}).state === stateId) return { trail: tr, step: false };
+  if ((tr[tr.length - 1] || {}).overlay) {
+    for (let j = tr.length - 2; j >= 0; j--) {
+      if (!tr[j + 1].overlay) break;
+      if (tr[j].state === stateId) return { trail: tr.slice(0, j + 1), step: false };
+    }
+  }
+  tr.push({ state: stateId });
+  return { trail: tr.slice(-40), step: true };
+}
+// The screen an overlay was opened from: the last one before it without an overlay.
+export function openerOf(trail, current) {
+  for (let i = trail.length - 2; i >= 0; i--) if (!trail[i].overlay && trail[i].state !== current) return { to: trail[i].state, back: i };
+  return null;
+}
+// The screen before (Back).
+export function backOf(trail, current) {
+  for (let i = trail.length - 2; i >= 0; i--) if (trail[i].state !== current) return { to: trail[i].state, back: i };
+  return null;
+}

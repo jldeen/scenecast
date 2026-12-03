@@ -10,7 +10,8 @@
 
 const SEND = { sel: 'button[aria-label="Send message"], button[aria-label="Send"], button[aria-label^="Send "], button[type="submit"]' };
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"], [popover]';
-export const CLOSE = { sel: 'button[aria-label="Close"], button[aria-label^="Close "], button[aria-label="Dismiss"], button[aria-label^="Dismiss "]', in: OVERLAY };
+// Only an overlay's own close: "Close issue" or "Dismiss notification" does something else.
+export const CLOSE = { sel: 'button[aria-label="Close"], button[aria-label="Dismiss"], button[aria-label="Close dialog"]', in: OVERLAY };
 // Controls that change the screen they're on (a sidebar, a section, a window): their recorded target is that
 // screen's other half, never another screen's.
 const IN_PLACE = /^(toggle|collapse|expand|show|hide|close|dismiss|minimi[sz]e|maximi[sz]e|enter full ?screen|exit full ?screen|more|copy)\b/i;
@@ -36,7 +37,7 @@ export function controlKey(kind, m) {
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const isSend = m => /send/i.test(nameOf(m)) || /type="submit"/.test(m.sel || '');
-const isClose = m => /^(close|dismiss)\b/i.test(nameOf(m));
+const isClose = m => /^(close|dismiss|close dialog)$/i.test(nameOf(m));
 const goes = t => !!(t.to || t.stream || t.query);
 
 // 1. Enter ↔ Send, Escape ↔ Close, on each screen.
@@ -58,9 +59,11 @@ export function pairEquivalents(flow) {
       const { click, typedFrom, ...rest } = t;
       on.push({ ...rest, enter: field, paired: 'click' }); added.push(`${id}: Enter → like Send`);
     }
+    // Escape → Close: CLOSE matches only inside an overlay. Close → Escape (escClose): the player presses it on
+    // Escape only when that Close is inside the screen's open overlay (the capture has to say; the compiler can't).
     if (st.esc && !has('click', isClose)) { on.push({ click: CLOSE, to: st.esc, scroll: 'keep', paired: 'esc' }); added.push(`${id}: Close → like Escape`); }
     const close = !st.esc && on.find(t => t.click && isClose(t.click) && t.to && !t.scope);
-    if (close) { st.esc = close.to; added.push(`${id}: Escape → like Close`); }
+    if (close) { st.escClose = { click: close.click, to: close.to }; added.push(`${id}: Escape → like Close`); }
     if (on.length) st.on = on;
   }
   return added;
@@ -103,14 +106,20 @@ export function shareControls(flow) {
     const shared = [];
     for (const [key, g] of groups) {
       const targets = [...new Set(g.sources.map(s => s.target))];
+      // Typing only goes forward in the story (a follow-up typed on an answer doesn't jump back to the first prompt);
+      // clicks (nav, tabs) go wherever they were recorded to.
+      const forward = g.kind === 'type';
       const by = new Map();
       for (const id of mine) {
         if (g.sources.some(s => s.id === id)) continue;
         // A screen's own transition for the control wins.
         if ((S[id].on || []).some(t => t[g.kind] && controlKey(g.kind, t[g.kind]) === key)) continue;
         let src;
-        if (targets.length === 1) src = g.sources[0];
-        else {
+        if (targets.length === 1) {
+          src = g.sources[0];
+          const to = land(src.t);
+          if (forward && to && at(to) < at(id)) continue;
+        } else {
           // Recorded to different places: the nearest recording before this screen (else the first after it), and
           // only forward in the story (the composer on an earlier New page, never back to a finished section).
           const i = at(id), before = g.sources.filter(s => at(s.id) <= i).sort((a, b) => at(b.id) - at(a.id));

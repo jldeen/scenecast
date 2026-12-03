@@ -8,6 +8,7 @@ import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
 import { createPanZoom } from './pan-zoom.js';
+import { regionKey, trailAfter, openerOf, backOf as trailBack } from './nav.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -249,10 +250,26 @@ function findShared(app, kind, target, doc) {
       if ((m.frame || null) !== fk) continue;
       const el = matchUp(target, m);
       if (el && m.nth !== undefined && findEl(doc, m) !== el) continue;
+      // A click only in the region it was recorded in (the sidebar's New, not a list's own New).
+      if (el && kind === 'click' && typeof sharedRegion.get(t) === 'string' && regionKey(el) !== sharedRegion.get(t)) continue;
       if (el) return { t, el, shared: true };
     }
   }
   return null;
+}
+// Each shared click's region on the screen it was recorded on (nav.js regionKey), learned from that capture as a
+// screen that shares it opens.
+const sharedRegion = new Map();
+async function learnRegions(app) {
+  for (const t of (flow.apps.find(a => a.id === app.id) || {}).shared || []) {
+    if (!t.click || sharedRegion.has(t) || !(t.when || []).includes(app.state) || !S[t.from] || S[t.from].fallback) continue;
+    sharedRegion.set(t, undefined);
+    try {
+      const d = parse(await getText(snapUrl(S[t.from].snap)));
+      const el = t.click.frame ? null : [...d.querySelectorAll(t.click.sel || '*')].filter(e => matches(e, t.click))[t.click.nth || 0];
+      sharedRegion.set(t, el ? regionKey(el) : null);
+    } catch (e) { sharedRegion.delete(t); }
+  }
 }
 
 // ---- overlays and exits -------------------------------------------------------------------------------------
@@ -275,24 +292,16 @@ const staticOverlay = doc => !!doc.querySelector('[aria-modal="true"], dialog[op
 // Where each app has been since its last fresh start: Back goes to the screen before, and an overlay closes back to
 // the screen it was opened from.
 function trailLand(app, stateId, how) {
-  app.trail = app.trail || [];
-  if (how === 'fresh') app.trail = [];
-  if (how !== 'back' && how !== 'transient' && (app.trail[app.trail.length - 1] || {}).state !== stateId) {
-    app.trail.push({ state: stateId });
-    if (how !== 'fresh' && app.id === active) { try { history.pushState({ d1: ++histN }, ''); histAt = histN; } catch (e) {} }
-  }
+  const { trail, step } = trailAfter(app.trail || [], stateId, how);
+  app.trail = trail;
+  if (step && app.id === active) { try { history.pushState({ d1: ++histN }, ''); histAt = histN; } catch (e) {} }
   const top = app.trail[app.trail.length - 1];
   if (top && top.state === stateId) top.overlay = !!overlayOf(app, app.iframe.contentDocument);
-  if (app.trail.length > 40) app.trail.splice(0, app.trail.length - 40);
   app.opener = null;
-  if (top && top.overlay && !trailOpener(app)) guessOpener(app, stateId).catch(note);
+  if (top && top.overlay && !openerOf(app.trail, stateId)) guessOpener(app, stateId).catch(note);
+  learnRegions(app).catch(note);
 }
 let histN = 0, histAt = 0;
-function trailOpener(app) {
-  const tr = app.trail || [];
-  for (let i = tr.length - 2; i >= 0; i--) if (!tr[i].overlay && tr[i].state !== app.state) return { state: tr[i].state, i };
-  return null;
-}
 // Opened by a jump (no trail): the nearest screen before it, in the recorded transitions, without an overlay.
 async function guessOpener(app, stateId) {
   const preds = id => Object.entries(S).filter(([, st]) => st.app === app.id && (st.on || []).some(t => t.to === id || (t.stream && (flow.streams[t.stream] || {}).to === id))).map(([k]) => k);
@@ -309,21 +318,15 @@ async function guessOpener(app, stateId) {
 function exitOf(app) {
   const st = S[app.state] || {};
   if (st.esc) return { to: st.esc };
-  const o = trailOpener(app);
-  if (o) return { to: o.state, back: o.i };
-  return app.opener ? { to: app.opener } : null;
+  return openerOf(app.trail || [], app.state) || (app.opener ? { to: app.opener } : null);
 }
-function backOf(app) {
-  const tr = app.trail || [];
-  for (let i = tr.length - 2; i >= 0; i--) if (tr[i].state !== app.state) return { to: tr[i].state, back: i };
-  return null;
-}
+const backOf = app => trailBack(app.trail || [], app.state);
 async function leave(app, x) {
   if (x.back !== undefined) app.trail.length = x.back + 1;
   await run(app, { to: x.to, scroll: 'keep', back: x.back !== undefined }, {});
 }
 const BACK = '[aria-label="Back"], [aria-label^="Back,"], [aria-label="Go back"], [aria-label^="Go back,"]';
-const CLOSE_CTL = 'button[aria-label="Close"], button[aria-label^="Close "], button[aria-label="Dismiss"], button[aria-label^="Dismiss "]';
+const CLOSE_CTL = 'button[aria-label="Close"], button[aria-label="Dismiss"], button[aria-label="Close dialog"]';
 const INTERACTIVE = 'button, a[href], [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=treeitem], [role=gridcell], [role=row], [role=switch], [role=checkbox], input, select';
 // What a click does, for a real click (onClick) and the dry run (d1.clickAt) alike: the screen's own transition,
 // a recorded click on this screen, the same control recorded on another screen, a recorded click from another
@@ -505,8 +508,12 @@ function onKey(e, app, doc) {
   // Escape closes what's open (a menu, a flyout, a pane that closes that way), or goes to the screen's esc state.
   if (e.key === 'Escape' && !busy && app) {
     if (clkEscape(app) || ((S[app.state] || {}).esc && (run(app, { to: S[app.state].esc, scroll: 'keep' }, {}), true))) { e.preventDefault(); e.stopPropagation(); return; }
-    // An overlay with no Escape recorded closes back to where it was opened from.
-    const ex = overlayOf(app, app.iframe.contentDocument) && exitOf(app);
+    // An overlay with no Escape recorded: its recorded Close (compile/controls.mjs escClose) when that's in the open
+    // overlay, else back to where it was opened from.
+    const ov = overlayOf(app, app.iframe.contentDocument), ec = ov && (S[app.state] || {}).escClose;
+    const cel = ec && findEl(app.iframe.contentDocument, ec.click);
+    if (cel && ov.el.contains(cel)) { e.preventDefault(); e.stopPropagation(); run(app, { to: ec.to, scroll: 'keep' }, {}); return; }
+    const ex = ov && exitOf(app);
     if (ex) { e.preventDefault(); e.stopPropagation(); leave(app, ex); return; }
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !busy && app) {

@@ -318,6 +318,10 @@ pub fn export_live(
             include_bytes!("../../../packages/player/app/presenter-key.js").as_slice(),
         ),
         (
+            "app/nav.js",
+            include_bytes!("../../../packages/player/app/nav.js").as_slice(),
+        ),
+        (
             "app/focus-module.js",
             include_bytes!("../../../packages/player/app/focus-module.js").as_slice(),
         ),

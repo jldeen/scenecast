@@ -291,17 +291,25 @@ every screen that shows them. After the hand edits, the compiler (`compile/contr
 
 - **pairs equivalent controls** on each screen: a recorded Enter in a field gets the form's Send button (`click`,
   with `typedFrom` the field), a recorded Send click gets Enter in its field; a recorded `esc` gets the overlay's
-  Close (X) button, a recorded Close click gets `esc`. Each added transition has `paired: 'enter' | 'click' | 'esc'`.
+  own Close (X) button (`aria-label` exactly Close, Dismiss or Close dialog, inside a dialog, menu or popover); a
+  recorded click on such a Close gets `escClose: { click, to }`, which Escape presses only while that Close is inside
+  the screen's open overlay ("Close issue" is never paired). Each added transition has
+  `paired: 'enter' | 'click' | 'esc'`.
 - **shares each recorded click and typing** with the app's other screens: `apps[].shared`, transitions with
   `from` (the screen it was recorded on), `when` (the screens it's shared with) and `alt` (the same control's other
   matchers). The same control is the same matcher, or the same role and name (a link "Agents" by its label or its
   text). A screen's own transition for the control wins (it isn't in `when`), and so does a recorded click on that
   screen (`clickPages`). Not shared: in-place controls (Toggle, Collapse, Expand, Show, Hide, Close, More, Copy …),
   scoped and flag transitions, and sending (Enter, Send): typing on another screen goes to a typed screen, which
-  sends. A control recorded to different places takes the nearest recording before the screen (else the first
-  after it), and only forward in the story.
+  sends. Typing is shared only forward in the story (a follow-up typed on an answer doesn't jump back to the first
+  prompt's typed screen); clicks go where they were recorded to. A control recorded to different places takes the
+  nearest recording before the screen (else the first after it), and only forward in the story.
 
-The player fires a shared transition only where its control is on screen and not outside an open overlay. It adds
+The player fires a shared transition only where its control is on screen and not outside an open overlay, and a
+shared click only in the region it was recorded in: the nearest landmark or labelled region (`nav`, `aside`, `main`,
+a labelled `section` or `region`, a `tablist`, `toolbar`, `dialog` …, `player/app/nav.js`), read from the capture it
+was recorded on. A recorded exit (Escape, Close) back to the screen an overlay was opened from shortens the trail
+there, so Back doesn't reopen it. It adds
 the **default exits** at run time, from the page as it is: on a screen with an open dialog, drawer or menu that has
 no `esc`, Escape, its Close (X) and a click outside it go back to the screen it was opened from (the last screen
 before it without one; after a jump, the nearest recorded screen before it without one); a click outside a dialog on
@@ -393,7 +401,7 @@ the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms ou
 ## Changes
 
 - **1** (frontier-7382-nav): added, optional: `shareControls`, `apps[].shared` (`from`, `when`, `alt`),
-  transitions' `paired`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`) and
+  transitions' `paired`, states' `escClose`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`) and
   `to`; `d1.dead`, `d1.trail`.
 - **1** (after scenecast 0.5.7): added, optional: `panZoom` (maps that pan and zoom: Caldova's agent map).
 - **1**: added, optional: focus points' `via` (from replica-kit's LTG1189/LTG1194 replicas); `source: "plan"` points

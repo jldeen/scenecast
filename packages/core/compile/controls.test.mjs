@@ -29,7 +29,7 @@ test('Enter and Send do the same; Escape and Close do the same', () => {
   assert.equal(enter.stream, 's2'); assert.deepEqual(enter.enter, MSG);
   assert.deepEqual(f.states.menu.on.find(t => t.click).click, CLOSE);
   assert.equal(f.states.menu.on.find(t => t.click).to, 'pr');
-  assert.equal(f.states.dialog.esc, 'pr');
+  assert.equal(f.states.dialog.escClose.to, 'pr');
 });
 
 test('a recorded control works on every other screen, its own transitions winning', () => {
@@ -67,4 +67,34 @@ test('off by demo.json engine.shareControls or the hand edits', () => {
     assert.equal(f.apps[0].shared, undefined);
     assert.equal(f.states.dialog.esc, undefined);
   }
+});
+
+test('only an overlay\'s own Close pairs with Escape', () => {
+  const f = flow();
+  f.states.pr.on.push({ click: { sel: 'button[aria-label="Close issue"]' }, to: 'start' });
+  f.states.answer.on.push({ click: { sel: 'button[aria-label="Dismiss notification"]' }, to: 'start' });
+  controlsStep(f);
+  assert.equal(f.states.pr.esc, undefined); assert.equal(f.states.pr.escClose, undefined);
+  assert.equal(f.states.answer.escClose, undefined);
+  assert.deepEqual(f.states.dialog.escClose, { click: { sel: 'button[aria-label="Close"]' }, to: 'pr' });
+  assert.equal(f.states.dialog.esc, undefined);
+  assert.ok(CLOSE.in && !/\^=/.test(CLOSE.sel));
+});
+
+test('typing recorded to one place is never shared backwards', () => {
+  const f = {
+    apps: [{ id: 'c' }], streams: { s1: { to: 'answer' } },
+    states: {
+      new: { app: 'c', snap: 'new', on: [{ type: MSG, to: 'typed' }] },
+      typed: { app: 'c', snap: 'typed', on: [{ enter: MSG, stream: 's1' }] },
+      answer: { app: 'c', snap: 'answer', on: [] },
+      trace: { app: 'c', snap: 'trace', on: [] },
+    },
+  };
+  controlsStep(f);
+  assert.deepEqual(f.apps[0].shared || [], []);
+  // a click (nav) still goes back
+  f.states.trace.on.push({ click: { sel: 'a', text: 'Home' }, to: 'new' }); delete f.shareControls; f.apps[0].shared = undefined;
+  controlsStep(f);
+  assert.deepEqual(f.apps[0].shared.find(t => t.click).when, ['typed', 'answer']);
 });
