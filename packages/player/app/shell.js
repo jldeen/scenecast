@@ -1541,6 +1541,7 @@ async function jump(n) {
   const b = flow.beats[n];
   if (!b) return;
   const my = ++gen;
+  { const st = b.states[b.active], i = (flow.path || []).findIndex(s => s.checkpoint === st); pathAt = n === 0 || i < 0 ? 0 : i; }
   for (const h of hooks.jump) h(n);
   busy++;
   try {
@@ -1580,14 +1581,30 @@ async function fill(app) {
 }
 
 // ⌥N does the screen's next scripted step (a click, a fill + Enter, or a switch to the next app).
+// The recorded path's step after the screen showing (⌥N on a screen without a `next` of its own), as in frontier-7382's
+// pathNext; a screen the path visits more than once takes the visit at or after the last step ⌥N took.
+let pathAt = 0;
+function pathNext(app) {
+  const p = flow.path || [], at = from => p.findIndex((s, k) => k >= from && s.checkpoint === app.state);
+  let i = at(pathAt); if (i < 0) i = at(0);
+  if (i < 0 || i + 1 >= p.length) return null;
+  const s = p[i + 1];
+  pathAt = i + 1;
+  if (s.app && s.app !== app.id) return { app: s.app };
+  if (s.click) return { click: s.click };
+  if (s.enter) return { enter: s.enter };
+  if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
+  return null;
+}
 async function next(app) {
   if (busy) return;
   const st = S[app.state] || {};
-  const n = st.next;
+  const n = st.next || pathNext(app);
   if (!n) return;
   const doc = app.iframe.contentDocument;
   if (n.app) return activate(n.app);
   if (n.click) { const el = findEl(doc, n.click); if (el) el.click(); return; }
+  if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
 }
 
@@ -1615,7 +1632,7 @@ const moduleApi = {
   // A step to another of an app's screens, as a transition there would (a focus point's `via`).
   morph: async (id, st) => { busy++; try { await go(apps[id], st, { scroll: 'target' }); } finally { busy--; } },
   // The screen's next scripted step (⌥N), and whether it has one (the presenter guide's clicker).
-  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && a.state && (S[a.state] || {}).next); },
+  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && a.state && ((S[a.state] || {}).next || (flow.path || []).some((s, i, p) => s.checkpoint === a.state && i + 1 < p.length))); },
   // The editor's changes: forget fetched captures (the server serves them with the new edits), and load each app's
   // screen again as it is now.
   invalidate: () => { texts.clear(); parsedSnaps.clear(); },
