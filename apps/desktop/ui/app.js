@@ -1494,7 +1494,7 @@ function screenState(sc) {
 const thumbBtn = (d, sc, label) => {
   const [st, says] = screenState(sc);
   return `<button class="thumb ${st === 'hold' ? 'differs' : ''}" data-pick="${esc(sc.id)}" aria-pressed="${J(d.id).pick === sc.id}" aria-label="${esc(label)}: ${says.toLowerCase()}" data-test="screen">
-    ${sc.shot ? `<img src="${esc(sc.thumb || sc.shot)}" alt="" loading="lazy" decoding="async">` : '<span class="noshot"></span>'}${st === 'hold' ? `<span class="badge">${svg('<path d="M12 6.5v7M12 17v.5"/>', '')}</span>` : ''}</button>`;
+    ${sc.shot ? `<img src="${esc(sc.thumb || sc.shot)}" alt="" loading="lazy" decoding="async">` : '<span class="noshot" data-test="noshot">No picture</span>'}${st === 'hold' ? `<span class="badge">${svg('<path d="M12 6.5v7M12 17v.5"/>', '')}</span>` : ''}</button>`;
 };
 Object.assign(REGIONS, {
   review(d) {
@@ -1519,9 +1519,10 @@ Object.assign(REGIONS, {
     let k = 0;
     const row = (b, label, screens) => {
       const bad = screens.filter(x => x.pass === false).length, todo = screens.some(x => x.pass == null);
-      const state = bad ? ['hold', `${bad} to look at`, 'warn'] : todo ? ['todo', 'Not compared', 'idle'] : ['ok', 'Matches', 'ok'];
+      // No screens in it (two beats start on the same screen): nothing was compared, so never "Matches".
+      const state = !screens.length ? ['todo', 'No screens', 'idle'] : bad ? ['hold', `${bad} to look at`, 'warn'] : todo ? ['todo', 'Not compared', 'idle'] : ['ok', 'Matches', 'ok'];
       const meta = [b?.app ? appLabel({ id: b.app }) : '', b?.start != null && b?.end != null ? `${clock(b.start)}\u2013${clock(b.end)}` : '', plural(screens.length, 'screen')].filter(Boolean).join(' \u00b7 ');
-      return `<div class="rd-row" data-test="review-beat" data-differ="${bad}">${mk(state[0], state[1])}<span class="t"><b>${label}</b><small>${esc(meta)}</small></span><span class="state ${state[2]}">${state[1]}</span>
+      return `<div class="rd-row" data-test="review-beat" data-differ="${bad}" data-screens="${screens.length}" data-state="${esc(state[1])}">${mk(state[0], state[1])}<span class="t"><b>${label}</b><small>${esc(meta)}</small></span><span class="state ${state[2]}">${state[1]}</span>
         <div class="film">${screens.map((sc, i) => thumbBtn(d, sc, `${label}, screen ${i + 1}`)).join('')}</div></div>`;
     };
     const rows = r.beats.map(b => row(b, b.n === 0 || (r.beats.length === 1 && b.title === 'The show') ? esc(b.title) : `Beat ${b.n} \u00b7 ${esc(b.title)}`, b.screens)).join('')
