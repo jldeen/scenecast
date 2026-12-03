@@ -18,6 +18,7 @@ import { deflateSync, crc32 } from 'node:zlib';
 import { chromium } from 'playwright-core';
 import { selftestGuard } from './guard.mjs';
 import { shape, neutral } from '@stuntdouble/core/lib/redact.mjs';
+import { has } from '@stuntdouble/core/lib/at.mjs';
 
 const temp = mkdtempSync(join(tmpdir(), 'scenecast-redact-'));
 await selftestGuard({ tmp: temp });
@@ -98,31 +99,47 @@ try {
   const rec = run(['record', 'redact', SEG, '--demo', demo]);
   assert.match(rec.stdout, /"added":\s*true/, rec.stdout);
 
-  // ---- marked in the editor ---------------------------------------------------------------------------------------
+  // ---- marked in the editor (Scenecast's), or as the editor writes them (StuntDouble on its own) -------------------
   browser = await chromium.launch({ headless: true });
-  let url = await serve(['edit', '--no-open']);
-  let page = await open(url + '?edit=1');
-  await page.waitForFunction(() => window.d1.editor && window.d1.editor.on);
-  const button = await boxOf(page, 'button[aria-label="Projects"]'), img = await boxOf(page, '.brand img');
-  assert.ok(button && button.w > 20 && img && img.w === 40, JSON.stringify({ button, img }));
-  const d1 = (fn, arg) => page.evaluate(fn, arg);
-  const r1 = await d1(t => window.d1.editor.redactText(t), TEXT);
-  assert.equal(r1 && r1.shape, shape(TEXT));
-  const r2 = await d1(([x, y]) => window.d1.editor.redactElementAt(x, y), [button.x + button.w / 2, button.y + button.h / 2]);
-  assert.ok(r2 && r2.ok, 'element marked');
-  // The region: the logo's top-left quarter (the image stays; its pixels under the box are painted).
-  const r3 = await d1(b => window.d1.editor.redactRegion(b), { x: img.x - 4, y: img.y - 4, w: 24, h: 24 });
-  assert.ok(r3 && r3.ok, 'region marked');
-  const marks = JSON.parse(readFileSync(join(demo, 'redact.json'), 'utf8'));
-  assert.deepEqual(marks.text.map(t => t.from), [SEG, TEXT]);
-  assert.equal(marks.elements[0].snap, 'chat');
-  assert.equal(marks.elements[0].selector, 'button[aria-label="Projects"]');
-  assert.deepEqual(marks.elements[0].texts, [LABEL]);
-  assert.equal(marks.regions[0].images.length, 1);
-  assert.ok(Math.abs(marks.regions[0].images[0].w - 20) < 0.5 && Math.abs(marks.regions[0].images[0].x) < 0.5, JSON.stringify(marks.regions[0]));
-  assert.equal(await d1(() => window.d1.doc('app').querySelectorAll('[data-sc-redacted]').length), 1, 'the element is blocked at once');
-  PASS('a text, an element and a region marked in the editor, saved to redact.json');
-  await page.close(); stop();
+  let url, page, button, img;
+  if (has('editor')) {
+    url = await serve(['edit', '--no-open']);
+    page = await open(url + '?edit=1');
+    await page.waitForFunction(() => window.d1.editor && window.d1.editor.on);
+    button = await boxOf(page, 'button[aria-label="Projects"]'); img = await boxOf(page, '.brand img');
+    assert.ok(button && button.w > 20 && img && img.w === 40, JSON.stringify({ button, img }));
+    const d1 = (fn, arg) => page.evaluate(fn, arg);
+    const r1 = await d1(t => window.d1.editor.redactText(t), TEXT);
+    assert.equal(r1 && r1.shape, shape(TEXT));
+    const r2 = await d1(([x, y]) => window.d1.editor.redactElementAt(x, y), [button.x + button.w / 2, button.y + button.h / 2]);
+    assert.ok(r2 && r2.ok, 'element marked');
+    // The region: the logo's top-left quarter (the image stays; its pixels under the box are painted).
+    const r3 = await d1(b => window.d1.editor.redactRegion(b), { x: img.x - 4, y: img.y - 4, w: 24, h: 24 });
+    assert.ok(r3 && r3.ok, 'region marked');
+    const marks = JSON.parse(readFileSync(join(demo, 'redact.json'), 'utf8'));
+    assert.deepEqual(marks.text.map(t => t.from), [SEG, TEXT]);
+    assert.equal(marks.elements[0].snap, 'chat');
+    assert.equal(marks.elements[0].selector, 'button[aria-label="Projects"]');
+    assert.deepEqual(marks.elements[0].texts, [LABEL]);
+    assert.equal(marks.regions[0].images.length, 1);
+    assert.ok(Math.abs(marks.regions[0].images[0].w - 20) < 0.5 && Math.abs(marks.regions[0].images[0].x) < 0.5, JSON.stringify(marks.regions[0]));
+    assert.equal(await d1(() => window.d1.doc('app').querySelectorAll('[data-sc-redacted]').length), 1, 'the element is blocked at once');
+    PASS('a text, an element and a region marked in the editor, saved to redact.json');
+    await page.close(); stop();
+  } else {
+    url = await serve(['serve']);
+    page = await open(url);
+    button = await boxOf(page, 'button[aria-label="Projects"]'); img = await boxOf(page, '.brand img');
+    const src = await page.evaluate(() => window.d1.doc('app').querySelector('.brand img').getAttribute('src'));
+    const v = JSON.parse(readFileSync(join(demo, 'redact.json'), 'utf8'));
+    v.text.push({ from: TEXT });
+    const d = await page.evaluate(() => getComputedStyle(window.d1.doc('app').querySelector('button[aria-label="Projects"]')).display);
+    v.elements = [{ snap: 'chat', selector: 'button[aria-label="Projects"]', nth: 0, w: button.w, h: button.h, d, texts: [LABEL] }];
+    v.regions = [{ snap: 'chat', rect: { x: img.x - 4, y: img.y - 4, w: 24, h: 24 }, elements: [], texts: [], images: [{ src: new URL(src, url).pathname, x: 0, y: 0, w: 20, h: 20 }] }];
+    writeFileSync(join(demo, 'redact.json'), JSON.stringify(v, null, 2));
+    console.log('SKIP the editor\'s Redact (@scenecast/editor isn\'t installed): marks written as it writes them');
+    await page.close(); stop();
+  }
 
   // ---- built ------------------------------------------------------------------------------------------------------
   const built = run(['build', '--demo', demo]);
