@@ -165,8 +165,11 @@ const SECRET_PARAMS = /([?&;](?:access_token|id_token|token|sig|signature|code|s
 // Each becomes neutral text of the same shape (lib/redact.mjs neutral(): a token stays a token-shaped value, a GUID a
 // GUID), never a marker or a gap a hover would show in the status bar; a value too short to be known again later
 // (under 4 letters and digits) is emptied.
+// Each value made is recorded (.out/replacements-js.json madeValues): the Rust scan passes over only those, never a
+// value that merely looks neutral.
 let SECRET_VALUES = 0;
-const neutralOr = v => { if (v) SECRET_VALUES++; const n = neutral(v); return isNeutral(n) ? n : ''; };
+const MADE_VALUES = new Set();
+const neutralOr = v => { if (v) SECRET_VALUES++; const n = neutral(v); if (!isNeutral(n)) return ''; if (n !== v) MADE_VALUES.add(n); return n; };
 // A parameter's value: the part a later scan reads as the value (letters, digits, %._~+/=-) known again by its check,
 // the rest (a value that runs on past it) neutral too.
 const neutralValue = v => { const head = /^[A-Za-z0-9%._~+/=-]*/.exec(v)[0]; return neutralOr(head) + (v.length > head.length ? neutral(v.slice(head.length)) : ''); };
@@ -964,6 +967,9 @@ for (const u of PACK_RULES.unused()) leaks.push('app pack rule matched nothing: 
 report.packs = { used: flow.packs || [], rules: PACK_RULES.report() };
 // Who presented it (presenter.json): their name, email and photo, so the replica can show whoever presents now.
 if (!args.some(a => a.startsWith('--only'))) { const who = updateRecordedPresenter(demo); if (who) report.presenter = { name: who.name, email: who.email || null, photos: who.photos.length, found: who.found }; }
+// Secret values this process swapped itself (the Rust half counts its own), and what it put in their place: for the
+// build's replacements report and its credential scan. Written before any exit.
+try { mkdirSync(demo.out, { recursive: true }); writeFileSync(join(demo.out, 'replacements-js.json'), JSON.stringify({ secretValues: SECRET_VALUES, madeValues: [...MADE_VALUES] })); } catch (e) {}
 const ms = Date.now() - T0;
 console.log(JSON.stringify({ ...report, edits: EDITS.map(e => `${e.n}× ${e.what.slice(0, 50)}`), assets: used.size, missing: [...missing].slice(0, 40), missingCount: missing.size, leaks, ms }, null, 1));
 // The build's reason, in one line the app shows: a take whose answers aren't the ones the demo's story was written for.
@@ -971,6 +977,4 @@ if (leaks.length && story.length) console.log(`error: ${story.length} story rule
 if (leaks.length) process.exit(1);
 // The manifest: what this build read (so an unchanged build is skipped and the server knows what's built in), and
 // what changed (for the quick check). Not written when --only built part of it.
-// Secret values this process swapped itself (the Rust half counts its own): for the build's replacements report.
-try { mkdirSync(demo.out, { recursive: true }); writeFileSync(join(demo.out, 'replacements-js.json'), JSON.stringify({ secretValues: SECRET_VALUES })); } catch (e) {}
 if (!args.some(a => a.startsWith('--only'))) writeFileSync(MANIFEST, JSON.stringify({ kit: KIT_VERSION, at: new Date().toISOString(), key: KEY, inputs: INPUTS, ms, changed, files: files0 }, null, 1));

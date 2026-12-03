@@ -311,6 +311,8 @@ fn export_into(bundle: &Path, output: &Path, manifest: &BundleManifest) -> Resul
         Vec::new()
     };
     let data = bundle.join("data");
+    // The values the build's scrubs made (data/'s record): passed over, as the build did.
+    crate::scrub::load_made(&data);
     if data.is_dir() {
         let mut report = ScrubReport::default();
         scrub_tree(&data, "built", &allowlist, false, &mut report)?;

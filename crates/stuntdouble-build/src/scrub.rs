@@ -685,7 +685,64 @@ pub fn redact_credentials(root: &Path) -> Result<(usize, usize), ScrubError> {
             found += findings.len();
         }
     }
+    if files > 0 {
+        save_made(root)?;
+    }
     Ok((files, found))
+}
+
+/// The values the scrubs made in this process (the JavaScript build's, read from `.out/replacements-js.json`, a raw
+/// tree's `MADE_FILE`, the asset scrub's and this scan's), each neutral text that took a secret's place. A credential match is passed over only
+/// when it's one of these: a value that merely looks neutral (`password=1002` has a valid check) is reported.
+static MADE: std::sync::RwLock<Option<HashSet<String>>> = std::sync::RwLock::new(None);
+
+/// A neutral value a scrub put in place of a secret (only when it changed it).
+pub fn remember_made(original: &str, made: &str) {
+    if !made.is_empty() && made != original {
+        let mut set = MADE.write().unwrap_or_else(|e| e.into_inner());
+        set.get_or_insert_with(HashSet::new).insert(made.to_owned());
+    }
+}
+
+/// Where a tree keeps the values the scrubs made in it (raw captures and data/ are scanned again, by later builds,
+/// exports and other processes).
+pub const MADE_FILE: &str = ".scrub-made.json";
+
+/// Adds the values a tree's own record says the scrub made there.
+pub fn load_made(root: &Path) {
+    let values: Vec<String> = fs::read(root.join(MADE_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    for v in values {
+        remember_made("", &v);
+    }
+}
+
+/// Writes the record into a tree, with what it had.
+pub fn save_made(root: &Path) -> Result<(), ScrubError> {
+    load_made(root);
+    let mut values: Vec<String> = MADE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .flatten()
+        .cloned()
+        .collect();
+    if values.is_empty() {
+        return Ok(());
+    }
+    values.sort();
+    let path = root.join(MADE_FILE);
+    let text = serde_json::to_string_pretty(&values).expect("values serialize");
+    fs::write(&path, format!("{text}\n")).map_err(|e| io_error(&path, e))
+}
+
+fn made(value: &str) -> bool {
+    MADE.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|s| s.contains(value))
 }
 
 fn scrub_text_with(
@@ -723,8 +780,8 @@ fn scrub_text_with(
             {
                 continue;
             }
-            // A value an earlier pass already made neutral (the JavaScript build's, or this one's last time).
-            if crate::redact::is_neutral(m.as_str()) {
+            // A value this build's own scrub put there (never one that only looks neutral).
+            if rule.credential && made(m.as_str()) {
                 continue;
             }
             next.push_str(&current[start..m.start()]);
@@ -746,7 +803,9 @@ fn scrub_text_with(
                     0
                 };
                 next.push_str(&value[..keep]);
-                next.push_str(&crate::redact::neutral(&value[keep..]));
+                let n = crate::redact::neutral(&value[keep..]);
+                remember_made(&value[keep..], &n);
+                next.push_str(&n);
             }
             start = m.end();
             line += current[counted..m.start()]
@@ -769,6 +828,37 @@ fn scrub_text_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credential_that_only_looks_neutral_is_reported() {
+        assert!(crate::redact::is_neutral("1002"));
+        let (_, found) = scrub_text("password=1002", &[]);
+        assert!(found.iter().any(|f| f.credential), "{found:?}");
+    }
+
+    #[test]
+    fn raw_values_the_scrub_made_are_passed_over_by_their_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = "4f8a2c9e7b1d3a6f5e0c";
+        fs::write(
+            dir.path().join("a.html"),
+            format!("<a href=\"?token={token}\">"),
+        )
+        .unwrap();
+        assert_eq!(redact_credentials(dir.path()).unwrap().0, 1);
+        let made: Vec<String> =
+            serde_json::from_slice(&fs::read(dir.path().join(MADE_FILE)).unwrap()).unwrap();
+        // The tree keeps its own record (a later build, another process, reads it): what's in the file now.
+        let now = fs::read_to_string(dir.path().join("a.html")).unwrap();
+        assert!(
+            !now.contains(token) && made.iter().any(|v| now.contains(&format!("token={v}"))),
+            "{now} {made:?}"
+        );
+        load_made(dir.path());
+        let mut r = ScrubReport::default();
+        scrub_tree(dir.path(), "raw", &[], false, &mut r).unwrap();
+        assert!(!r.has_credentials(), "{made:?} {:?}", r.findings);
+    }
 
     #[test]
     fn css_selectors_and_placeholders_are_not_credentials() {

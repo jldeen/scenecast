@@ -297,6 +297,9 @@ fn build_with_raw(
     // Captures already scanned (while recording, or by an earlier build) aren't scanned again: see ScrubCache.
     let mut cache = ScrubCache::for_demo(dir, &allowlist);
     on(BuildProgress::Stage("scrub-raw"));
+    // A credential-shaped value is passed over only when this build's scrubs made it (crate::scrub::remember_made):
+    // in raw captures, what `stunt scrub --redact` recorded there.
+    crate::scrub::load_made(&raw);
     let raw_files = if raw.exists() {
         Some(scrub_tree_cached(
             &raw,
@@ -472,6 +475,20 @@ fn build_with_raw(
         crate::redact::redact_tree(&data, &marks.originals())?;
     }
     on(BuildProgress::Stage("scrub-built"));
+    // What the JavaScript build swapped secrets for: the only neutral-looking values the scan may pass over.
+    let js: serde_json::Value = fs::read(dir.join(".out").join("replacements-js.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    for v in js["madeValues"].as_array().into_iter().flatten() {
+        if let Some(v) = v.as_str() {
+            crate::scrub::remember_made("", v);
+        }
+    }
+    // Kept with data/, so a later export or another computer's scan passes over the same values.
+    if data.is_dir() {
+        crate::scrub::save_made(&data)?;
+    }
     // data/ as it is after the scrub (its files' hashes, redactions included): the output fingerprint, with no
     // second read.
     let mut data_files = None;

@@ -633,6 +633,7 @@ fn neutral_or_empty(v: &str) -> String {
     }
     let n = crate::redact::neutral(v);
     if crate::redact::is_neutral(&n) {
+        crate::scrub::remember_made(v, &n);
         n
     } else {
         String::new()
