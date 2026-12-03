@@ -110,6 +110,18 @@ check('bg.png fetched', idx['http://127.0.0.1:47701/bg.png'] && idx['http://127.
 check('frame font fetched', idx['http://127.0.0.1:47702/font.woff2'] && idx['http://127.0.0.1:47702/font.woff2'].file);
 check('favicon fetched', idx['http://127.0.0.1:47701/fav.png'] && idx['http://127.0.0.1:47701/fav.png'].file);
 check('shot written', existsSync(join(raw, 'shots', 'fixture.png')));
+// { css: false } (stream frames, page reads) reads no stylesheet, and writes the same markup as a full snapshot with
+// its <style> bodies left empty: insertRule CSS, adopted sheets, shadow roots, an unreadable cross-origin sheet.
+{
+  const SER = readFileSync(join(here, '../capture/serialize.js'), 'utf8');
+  const ser = async o => { const r = await page.evaluate(`(${SER})(${JSON.stringify(o)})`); return r.html.replace(/d1res:\/\/(\d+)/g, (m, n) => r.urls[+n]); };
+  const full = (await ser({})).replace(/(<style[^>]*>)[\s\S]*?(<\/style>)/g, '$1$2');
+  // Rules read (each rule's cssText), counted while the bare one runs.
+  await page.evaluate(() => { const d = Object.getOwnPropertyDescriptor(CSSRule.prototype, 'cssText'); window.__cssReads = 0; Object.defineProperty(CSSRule.prototype, 'cssText', { configurable: true, get() { window.__cssReads++; return d.get.call(this); } }); window.__cssUndo = () => Object.defineProperty(CSSRule.prototype, 'cssText', d); });
+  const bare = await ser({ css: false });
+  const reads = await page.evaluate(() => { window.__cssUndo(); return window.__cssReads; });
+  check('css: false writes the same markup, and reads no CSS', bare === full && /data-d1-adopted/.test(bare) && /data-d1-fetch/.test(bare) && reads === 0);
+}
 await (browser || ctx).close(); rx.kill(); a.close(); b.close(); x.close();
 console.log(fails.length ? `${fails.length} FAILED` : 'ALL PASS', raw);
 process.exit(fails.length ? 1 : 0);

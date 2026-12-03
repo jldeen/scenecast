@@ -70,6 +70,9 @@ async (opts) => {
     }
     return out;
   };
+  // { css: false }: no stylesheet is read, only whether it can be (as sheetCss would find), so the markup is the same.
+  const NO_CSS = opts.css === false;
+  const readable = sheet => { try { return sheet.cssRules ? '' : null; } catch (e) { return null; } };
   const escText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\u00a0/g, '&nbsp;');
   const escAttr = s => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/\u00a0/g, '&nbsp;');
   const rawCss = s => s.replace(/<\/(style)/gi, '<\\/$1');
@@ -81,7 +84,7 @@ async (opts) => {
 
   const adopted = root => {
     let s = '';
-    for (const sh of (root.adoptedStyleSheets || [])) { const t = sheetCss(sh); if (t !== null) s += '<style data-d1-adopted="">' + (opts.css === false ? '' : rawCss(t)) + '</style>'; }
+    for (const sh of (root.adoptedStyleSheets || [])) { const t = NO_CSS ? readable(sh) : sheetCss(sh); if (t !== null) s += '<style data-d1-adopted="">' + (NO_CSS ? '' : rawCss(t)) + '</style>'; }
     return s;
   };
 
@@ -146,10 +149,10 @@ async (opts) => {
       const rel = (el.getAttribute('rel') || '').toLowerCase();
       if (/stylesheet/.test(rel)) {
         if (el.sheet && el.sheet.disabled) return '';
-        const t = el.sheet ? sheetCss(el.sheet) : null;
+        const t = el.sheet ? (NO_CSS ? readable(el.sheet) : sheetCss(el.sheet)) : null;
         const media = el.getAttribute('media');
         const m = media && media !== 'all' ? ' media="' + escAttr(pin(media)) + '"' : '';
-        if (t !== null) return '<style data-d1-href=""' + m + '>' + (opts.css === false ? '' : rawCss(t)) + '</style>';
+        if (t !== null) return '<style data-d1-href=""' + m + '>' + (NO_CSS ? '' : rawCss(t)) + '</style>';
         if (!el.href) return '';
         const r = tok(el.href);
         pending.push(r);
@@ -161,8 +164,9 @@ async (opts) => {
     if (tag === 'meta' && el.getAttribute('http-equiv')) return '';
     if (tag === 'style') {
       if (el.sheet && el.sheet.disabled) return '';
+      if (NO_CSS) return '<style' + attrs(el) + '></style>';
       const t = el.sheet ? sheetCss(el.sheet) : pin(el.textContent);
-      return '<style' + attrs(el) + '>' + (opts.css === false ? '' : rawCss(t || '')) + '</style>';
+      return '<style' + attrs(el) + '>' + rawCss(t || '') + '</style>';
     }
     let s = '<' + tag + attrs(el) + '>';
     if (VOID.has(tag) && !inSvg) return s;
