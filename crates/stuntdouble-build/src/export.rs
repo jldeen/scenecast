@@ -298,6 +298,10 @@ pub fn export_live(
             include_bytes!("../../../packages/player/app/bundle-flow.js").as_slice(),
         ),
         (
+            "app/select.js",
+            include_bytes!("../../../packages/player/app/select.js").as_slice(),
+        ),
+        (
             "app/morph.js",
             include_bytes!("../../../packages/player/app/morph.js").as_slice(),
         ),

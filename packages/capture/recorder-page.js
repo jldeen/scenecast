@@ -68,7 +68,7 @@
     if (STABLE(a('aria-label'))) out.push({ sel: `${tag}[aria-label="${q(a('aria-label'))}"]` });
     if (isField(el)) {
       let s = tag + (role ? `[role=${role}]` : '') + (el.isContentEditable && el.hasAttribute('contenteditable') ? '[contenteditable=true]' : '');
-      if (tag === 'input' && a('type')) s += `[type=${a('type')}]`;
+      if (tag === 'input' && a('type') && !/^(text|search)$/i.test(a('type'))) s += `[type=${a('type')}]`;
       for (const n of ['placeholder', 'aria-placeholder', 'name', 'data-placeholder']) if (STABLE(a(n))) out.push({ sel: `${s}[${n}="${q(a(n))}"]` });
       out.push({ sel: s });
     }

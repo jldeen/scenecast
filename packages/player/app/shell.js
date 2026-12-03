@@ -7,6 +7,7 @@ import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
+import { relaxSel } from './select.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -182,7 +183,7 @@ function post(doc, scroll, before) {
 const norm = s => (s || '').replace(/\s+/g, ' ').trim();
 function matches(el, m) {
   if (!el || el.nodeType !== 1) return false;
-  if (m.sel && !el.matches(m.sel)) return false;
+  if (m.sel && !el.matches(relaxSel(m.sel))) return false;
   if (m.in && !el.closest(m.in)) return false;
   if (m.label !== undefined && el.getAttribute('aria-label') !== m.label) return false;
   if (m.labelStarts !== undefined && !(el.getAttribute('aria-label') || '').startsWith(m.labelStarts)) return false;
@@ -200,14 +201,29 @@ function matchUp(target, m) {
   }
   return null;
 }
+// Where a recorded control was (its rect then): the same place now, by its corner or its centre. A control's words
+// can differ between the windows the recorder used (a subscription shown by its id before its name loaded).
+function nearRect(el, rc) {
+  const r = el.getBoundingClientRect();
+  return (Math.abs(r.x - rc.x) <= 4 && Math.abs(r.y - rc.y) <= 4) || Math.hypot(r.x + r.width / 2 - rc.x - rc.w / 2, r.y + r.height / 2 - rc.y - rc.h / 2) <= 24;
+}
 function findEl(doc, m) {
   for (const d of docsOf(doc)) {
     if (m.frame !== undefined && frameKeyOf(d) !== m.frame) continue;
-    const els = [...d.querySelectorAll(m.sel || '*')].filter(e => matches(e, m));
+    const els = [...d.querySelectorAll(relaxSel(m.sel) || '*')].filter(e => matches(e, m));
     els.sort((a, b) => { const A = a.getBoundingClientRect(), B = b.getBoundingClientRect(); return (A.width * A.height) - (B.width * B.height); });
     const vis = els.filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
     const e = vis[m.nth || 0] || els[m.nth || 0];
     if (e) return e;
+  }
+  // m.near (a recorded control's rect): not by its words, the one of its kind in its place.
+  if (m.near && (m.text !== undefined || m.textStarts !== undefined)) {
+    const loose = { ...m, text: undefined, textStarts: undefined, near: undefined };
+    for (const d of docsOf(doc)) {
+      if (m.frame !== undefined && frameKeyOf(d) !== m.frame) continue;
+      const els = [...d.querySelectorAll(relaxSel(m.sel) || '*')].filter(e => matches(e, loose) && nearRect(e, m.near));
+      if (els.length === 1) return els[0];
+    }
   }
   return null;
 }
@@ -249,13 +265,16 @@ function onClick(e, app, doc) {
   }
   if (busy) { if (!isBox) { e.preventDefault(); e.stopPropagation(); } return; }
   if (clkOnOpen(app, doc, e.target)) { e.preventDefault(); e.stopPropagation(); return; }
-  const hit = findTransition(app, 'click', e.target, doc);
+  // The control pressed: a click's target is what the press and release share, and a text box's focus styles can
+  // move what's under the pointer between them (the header search: the release lands on its box, not on it).
+  const down = app.downAt && app.downAt.isConnected && e.target.contains && e.target !== app.downAt && e.target.contains(app.downAt) ? app.downAt : e.target;
+  const hit = findTransition(app, 'click', down, doc);
   if (!hit) {
     // Not on the recorded path: a pane, menu or expander the click audit recorded opens and closes in place.
     // Recorded clicks fit the page as it rests, so the control's own hover changes come off first (they can move
     // what the click changes), and go back if the click does nothing.
     hvClear(app);
-    const c = clkFind(app, doc, e.target);
+    const c = clkFind(app, doc, down);
     if (c) { e.preventDefault(); e.stopPropagation(); clkApply(app, doc, c.d, c.el, c.anc, c.ops); }
     else hvRehover(app);
     return;
@@ -611,7 +630,7 @@ function hvRehover(app) {
 }
 function hvTrigger(anchor, spec) {
   if (!spec || matches(anchor, spec)) return anchor;
-  for (const e of anchor.querySelectorAll(spec.sel || '*')) if (matches(e, spec)) return e;
+  for (const e of anchor.querySelectorAll(relaxSel(spec.sel) || '*')) if (matches(e, spec)) return e;
   return matchUp(anchor, { ...spec, up: 6 }) || anchor;
 }
 // A portal goes where the real page put it: the same side of the element, the same gap and alignment, kept inside
@@ -697,16 +716,21 @@ function clkFind(app, doc, target) {
   // The click recorded on this screen first: another screen's "Reasoned for 35s" is the same button with other changes.
   const snap = (S[app.state] || {}).snap;
   const here = new Set((flow.clickPages || []).filter(cp => cp.app === app.id && cp.base === snap).map(cp => cp.page));
-  const defs = clickDefs(app);
-  for (const d of [...defs.filter(x => here.has(x.page)), ...defs.filter(x => !here.has(x.page))]) {
-    if ((d.frame || null) !== fk) continue;
-    const el = matchUp(target, { ...d.ctl, up: 10 });
-    if (!el) continue;
+  const defs = clickDefs(app), mine = defs.filter(x => here.has(x.page)), others = defs.filter(x => !here.has(x.page));
+  const fit = (d, m, place) => {
+    if ((d.frame || null) !== fk) return null;
+    const el = matchUp(target, m);
+    if (!el || (place && !nearRect(el, d.ctlRect))) return null;
     const a = clkAnchor(el, d);
     // A menu whose control has a different shape here still opens (its control just doesn't show it's open).
-    if (d.ops && !a && !d.portals) continue;
+    if (d.ops && !a && !d.portals) return null;
     return { d, el, anc: a && a.anc, ops: a ? a.ops : [] };
-  }
+  };
+  for (const d of mine) { const f = fit(d, { ...d.ctl, up: 10 }); if (f) return f; }
+  // This screen's own, recorded with other words on its control (in another window: a subscription by its id before
+  // its name loaded): the control in its place, before another screen's.
+  for (const d of mine.filter(x => x.ctlRect && x.ctl && (x.ctl.text !== undefined || x.ctl.textStarts !== undefined))) { const f = fit(d, { ...d.ctl, text: undefined, textStarts: undefined, up: 10 }, true); if (f) return f; }
+  for (const d of others) { const f = fit(d, { ...d.ctl, up: 10 }); if (f) return f; }
   return null;
 }
 function clkApply(app, doc, d, el, anc, ops) {
@@ -898,6 +922,7 @@ function startDrag(app, doc, r, h, e0) {
 }
 function onDown(e, app, doc) {
   if (e.button !== 0) return;
+  app.downAt = e.target;
   clkDismiss(app, doc, e.target);
   if (busy) return;
   const fk = frameKeyOf(doc);
@@ -1056,7 +1081,7 @@ async function ensureParsed(snap) { if (!parsedSnaps.has(snap)) parsedSnaps.set(
 const layoutOf = id => (flow.apps.find(a => a.id === id) || {}).layout || null;
 function partOf(doc, part) { let e = doc.querySelector(part.sel); for (let i = 0; e && i < (part.up || 0); i++) e = e.parentElement; return e; }
 function docFor(app, frame) { const doc = app.iframe.contentDocument; return frame ? docsOf(doc).find(d => frameKeyOf(d) === frame) || null : doc; }
-function firstMatch(d, m) { for (const e of d.querySelectorAll(m.sel || '*')) if (matches(e, m)) return e; return null; }
+function firstMatch(d, m) { for (const e of d.querySelectorAll(relaxSel(m.sel) || '*')) if (matches(e, m)) return e; return null; }
 
 // A virtualized list's rows sit where the recording measured them (absolute, at an inline top: Copilot's chat turns).
 // A row taller here than it was recorded (its text changed, the window is narrower) pushes the rows after it down,
@@ -1637,7 +1662,7 @@ window.d1 = {
   hoverFit(defId, id) {
     const app = apps[id || active]; const d = hoverData[app.id].defs.find(x => x.id === defId); const out = [];
     const docs = docsOf(app.iframe.contentDocument).filter(x => (frameKeyOf(x) || null) === (d.frame || null));
-    for (const doc of docs) for (const a of d.anchors) { let el = [...doc.querySelectorAll(a.sel)].find(e => matches(e, a)); if (el && d.scope) el = walk(el, d.scope); if (!el) continue;
+    for (const doc of docs) for (const a of d.anchors) { let el = [...doc.querySelectorAll(relaxSel(a.sel))].find(e => matches(e, a)); if (el && d.scope) el = walk(el, d.scope); if (!el) continue;
       for (const op of d.ops || []) { let e = el; const trail = []; for (const i of op.path) { const k = ekids(e); trail.push(i + '/' + k.length + ':' + (k[i] ? k[i].localName : '-')); e = k[i]; if (!e) break; }
         out.push({ op: op.kind, tag: op.tag || op.restTag, trail: trail.join(' '), got: e && e.localName, idx: op.index, kids: e && ekids(e).map(c => c.localName).join(',').slice(0, 120) }); } }
     return out;
