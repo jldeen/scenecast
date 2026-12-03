@@ -731,7 +731,8 @@ pub fn release(args: &Passthrough) -> Result<i32> {
         .filter(|a| *a == "--force")
         .cloned()
         .collect();
-    build_args.extend(["--demo".into(), dir.into_os_string()]);
+    // A release is a clean build: every captured page resolved again, never from the per-screen cache.
+    build_args.extend(["--no-cache".into(), "--demo".into(), dir.into_os_string()]);
     if build(&Passthrough { args: build_args })? != 0 {
         bail!("release stopped: the build or the manifest failed");
     }
