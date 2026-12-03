@@ -161,12 +161,50 @@ try {
 }
 </script>"#;
 
-/// Exports live-page and explicitly selected fallback captures. The destination must be empty.
+/// Exports live-page and explicitly selected fallback captures. The destination must be empty. The export is written
+/// into a folder of its own next to it, checked (no redacted text, no marker), and only then moved into place: one
+/// that fails leaves nothing behind.
 pub fn export_live(
     bundle: &Path,
     output: &Path,
     manifest: &BundleManifest,
 ) -> Result<(), ExportError> {
+    if output.exists()
+        && fs::read_dir(output)
+            .map_err(|e| io(output, e))?
+            .next()
+            .is_some()
+    {
+        return Err(ExportError::Invalid(format!(
+            "output directory is not empty: {}",
+            output.display()
+        )));
+    }
+    let parent = match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    fs::create_dir_all(&parent).map_err(|e| io(&parent, e))?;
+    let name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".into());
+    let stage = parent.join(format!(".{name}.exporting-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    if let Err(e) = export_into(bundle, &stage, manifest) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    if output.exists() {
+        fs::remove_dir(output).map_err(|e| io(output, e))?;
+    }
+    fs::rename(&stage, output).map_err(|e| {
+        let _ = fs::remove_dir_all(&stage);
+        io(output, e)
+    })
+}
+
+fn export_into(bundle: &Path, output: &Path, manifest: &BundleManifest) -> Result<(), ExportError> {
     let validation = manifest.validate();
     if !validation.is_valid() {
         return Err(ExportError::Invalid(format!(
@@ -273,11 +311,13 @@ pub fn export_live(
         Vec::new()
     };
     let data = bundle.join("data");
+    // The values the build's scrubs made (data/'s record): passed over, as the build did.
+    crate::scrub::load_made(&data);
     if data.is_dir() {
         let mut report = ScrubReport::default();
         scrub_tree(&data, "built", &allowlist, false, &mut report)?;
-        if !report.findings.is_empty() {
-            return Err(ExportError::Invalid("built data contains sensitive text or scripts; run scenecast build and inspect its scrub report".into()));
+        if report.has_credentials() {
+            return Err(ExportError::Invalid("built data contains credentials or scripts; run scenecast build and inspect its scrub report".into()));
         }
     }
     for (name, content) in [
@@ -296,6 +336,10 @@ pub fn export_live(
         (
             "app/bundle-flow.js",
             include_bytes!("../../../packages/player/app/bundle-flow.js").as_slice(),
+        ),
+        (
+            "app/select.js",
+            include_bytes!("../../../packages/player/app/select.js").as_slice(),
         ),
         (
             "app/morph.js",
@@ -448,9 +492,9 @@ pub fn export_live(
                 }
                 let mut report = ScrubReport::default();
                 scrub_tree(&file, "built", &allowlist, false, &mut report)?;
-                if !report.findings.is_empty() {
+                if report.has_credentials() {
                     return Err(ExportError::Invalid(format!(
-                        "snapshot contains sensitive text or scripts: {}",
+                        "snapshot contains credentials or scripts: {}",
                         file.display()
                     )));
                 }
@@ -499,9 +543,9 @@ pub fn export_live(
         }
         let mut report = ScrubReport::default();
         scrub_tree(&source, "built", &allowlist, false, &mut report)?;
-        if !report.findings.is_empty() {
+        if report.has_credentials() {
             return Err(ExportError::Invalid(format!(
-                "referenced asset contains sensitive text or scripts: {path}"
+                "referenced asset contains credentials or scripts: {path}"
             )));
         }
         copy_tree(&source, &destination)?;
@@ -596,6 +640,19 @@ pub fn export_live(
         OFFLINE_BOOT,
     );
     write(&output.join("index.html"), index.as_bytes())?;
+    // What the presenter marked as sensitive (the demo's redact.json, never exported) must not be anywhere in it.
+    let marks =
+        crate::redact::Marks::for_demo(bundle).map_err(|e| ExportError::Invalid(e.to_string()))?;
+    let leaks = crate::redact::find_leaks(&[output.to_path_buf()], &marks.originals())
+        .map_err(|e| ExportError::Invalid(e.to_string()))?;
+    if !leaks.is_empty() {
+        let shown: Vec<String> = leaks.iter().take(10).map(|l| l.to_string()).collect();
+        return Err(ExportError::Invalid(format!(
+            "{} place(s) in the export still have a redacted text or a redaction marker (build again: scenecast build): {}",
+            leaks.len(),
+            shown.join("; ")
+        )));
+    }
     Ok(())
 }
 
@@ -714,6 +771,46 @@ mod tests {
         assert!(output.join("snaps/scenecast-export-0.f1.html").exists());
         assert!(output.join("snaps/scenecast-export-0.json").exists());
         assert!(validate_referenced_files(&output, &exported).is_valid());
+    }
+
+    #[test]
+    fn an_export_with_a_redacted_text_left_leaves_nothing_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("bundle");
+        let output = tmp.path().join("output");
+        fs::create_dir_all(bundle.join("custom")).unwrap();
+        fs::write(bundle.join("custom/page.html"), "<p>Contoso 4471</p>").unwrap();
+        fs::write(
+            bundle.join("redact.json"),
+            r#"{"text":[{"from":"Contoso 4471"}]}"#,
+        )
+        .unwrap();
+        let mut manifest = BundleManifest::starter("Fixture");
+        manifest.graph.scenes[0].live = Some(LivePage {
+            app: "fixture".into(),
+            snapshot: "custom/page.html".into(),
+            title: None,
+            reference: None,
+            sha256: None,
+        });
+        let err = export_live(&bundle, &output, &manifest)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("redacted text") && !err.contains("Contoso"),
+            "{err}"
+        );
+        assert!(!output.exists());
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            1,
+            "only the bundle"
+        );
+        // Clean, it lands in place, and nothing else is left beside it.
+        fs::write(bundle.join("custom/page.html"), "<p>fine</p>").unwrap();
+        export_live(&bundle, &output, &manifest).unwrap();
+        assert!(output.join("index.html").exists());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 
     #[test]

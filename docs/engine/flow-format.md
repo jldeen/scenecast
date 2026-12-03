@@ -338,7 +338,7 @@ the checks.
 
 | Field | What |
 |---|---|
-| `edits` | `{ remove: 'sentence' }` takes text out of every page and frame (fails the build if any is left); `{ replace: [a, b], in: [snaps] }`; `{ dropTooltip: 'label', in: [snaps] }`. In `in`, `stream:<name>` is every frame of that stream. `whole: true` replaces whole values only (`$0`, never inside `$0.50`). `story: '<key>'` is a story rule (Scenecast's claims): the build fails if `a` is left in those captures. The editor's `flow.editor.json` edits keep `in`, `whole` and `story`. |
+| `edits` | `{ remove: 'sentence' }` takes text out of every page and frame (fails the build if any is left); `{ replace: [a, b], in: [snaps] }`; `{ dropTooltip: 'label', in: [snaps] }`. `{ dropRow: 'name' }` (build only) removes every table row, list item, option or menu item that holds that name on its own; put it before a `replace` that renames another item to that name, so the older, real item's rows go and the renamed one's stay (the `renames` check fails when a renamed name is on two items of one list); a count the list shows is a `replace` with `in`. In `in`, `stream:<name>` is every frame of that stream. `whole: true` replaces whole values only (`$0`, never inside `$0.50`). `story: '<key>'` is a story rule (Scenecast's claims): the build fails if `a` is left in those captures. The editor's `flow.editor.json` edits keep `in`, `whole` and `story`. |
 | `compose` | A part from one capture put into others: `{ from, marker, tag, anchor, text: [[a, b]] }` (a card that only appears in a throwaway run). |
 | `chipCards` | Hover cards built for chips the hover audit couldn't reach (Copilot's Workspace chips). |
 | `variants` | Extra captures used only as sources. |

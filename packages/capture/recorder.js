@@ -36,7 +36,7 @@ const recCounts = () => globalThis.__stuntdoubleCounts || null;
 // The recording's own hovers (the capture browser only: host-ops capHoverFloor): per app, the controls the demo's
 // recording has a hover for. The hovers sweep never skips them for their kind, tries them twice, and says how each went.
 const recFloor = () => globalThis.__stuntdoubleHoverFloor || null;
-const recAppOfPage = p => { const A = (REC.apps || []).find(a => a.page === p); return A ? A.id : REC.active; };
+const recAppOfPage = p => { if (REC.quick && REC.quick.pages.has(p)) return REC.quick.pages.get(p); const A = (REC.apps || []).find(a => a.page === p); return A ? A.id : REC.active; };
 const recAppOfState = s => { const st = REC.states && REC.states[String(s || '').replace(/^click-/, '')]; return st ? st.app : REC.active; };
 if (!H.leaveGated) {
   const snap0 = H.snap, post0 = H.post;
@@ -201,6 +201,7 @@ const recOpenSay = d => [(d.moved || []).length ? `another screen: ${d.moved.joi
 // control whose expanded state flipped, flipped back), else the tab reloaded and the screen landed again (its title and
 // first heading), else nothing more is saved: the next save stops (REC.unrestored, with a picture).
 async function recPutBack(A, state, after) {
+  if (A.bg) return recPutBackBg(A, state, after);
   const p = A.page, want = (REC.openFp || {})[state];
   if (!want || REC.unrestored) return !REC.unrestored;
   const now = () => p.mainFrame().evaluate(OPEN_STATE).catch(() => null);
@@ -267,6 +268,8 @@ async function recAddState(A, id, sig) {
   const tSnap = Date.now();
   await H.snap(A.page, id, { clean: true });
   (REC.openFp = REC.openFp || {})[id] = await A.page.mainFrame().evaluate(OPEN_STATE).catch(() => null);
+  // Quick record: where the screen is and its words, for the background window to tell it got there.
+  if (REC.quick) REC.quick.look[id] = { href: (REC.openFp[id] || {}).href || A.page.url(), text: await A.page.mainFrame().evaluate(QUICK_TEXT).catch(() => '') };
   REC.time.capture += Date.now() - tSnap;
   const meta = await A.page.mainFrame().evaluate(() => ({ title: document.title, cs: window.__rkrec ? window.__rkrec.colorScheme() : null })).catch(() => ({}));
   const st = { app: A.id, snap: id, sig: sig || await recSig(A.page), title: meta.title, on: [] };
@@ -304,6 +307,7 @@ function recFill(A, T) {
   if (!typed.typedOf) return;
   const f = [{ ...T.spec, value: T.value }];
   typed.fill = f; REC.states[typed.typedOf.base].fill = f;
+  for (let i = (A.trail || []).length - 1; i >= 0; i--) if (A.trail[i].kind === 'type' && JSON.stringify(A.trail[i].spec) === JSON.stringify(T.spec)) { A.trail[i].text = T.value; break; }
   for (let i = REC.path.length - 1; i >= 0; i--) if (REC.path[i].type && JSON.stringify(REC.path[i].type) === JSON.stringify(T.spec)) { REC.path[i].text = T.value; break; }
 }
 // The screen with text in a field: a new state the first time, then only its fill value changes.
@@ -315,7 +319,7 @@ async function recTyped(A) {
   const cur = REC.states[A.state];
   const key = JSON.stringify(T.spec);
   if (cur.typedOf && cur.typedOf.key === key) {
-    if (!T.value) { A.state = cur.typedOf.base; REC.path.push({ clear: T.spec, checkpoint: A.state }); return; }
+    if (!T.value) { recStep(A, { kind: 'clear', spec: T.spec, from: A.state, to: cur.typedOf.base }); A.state = cur.typedOf.base; REC.path.push({ clear: T.spec, checkpoint: A.state }); return; }
     return recFill(A, T);
   }
   if (!T.value) return;
@@ -327,6 +331,7 @@ async function recTyped(A) {
   REC.states[id].typedOf = { key, base: A.state, spec: T.spec };
   REC.path.push({ type: T.spec, text: T.value, checkpoint: id });
   recTl('typed', tTyped, { app: A.id, state: id });
+  recStep(A, { kind: 'type', spec: T.spec, text: T.value, from: A.state, to: id });
   A.state = id;
   recFill(A, T);
 }
@@ -403,6 +408,8 @@ async function recEnter(A, e) {
   if (res.stream) { t.stream = res.stream; if (e.value) REC.streams[res.stream].prompt = e.value; } else t.to = res.to;
   recOn(from, t);
   REC.path.push({ enter: spec, checkpoint: res.to });
+  // Enter sends (a chat box's prompt): a write, unless in a search box and nothing streamed.
+  recStep(A, { kind: 'enter', spec, from, to: res.to, write: !!res.stream || !/search|filter|find/i.test(JSON.stringify(spec)) });
   A.state = res.to;
   if (res.stream) recBeat(`${A.id}: ${res.to}`);
   await recAuto(A);
@@ -422,7 +429,8 @@ async function recClick(A, e) {
     await A.page.mouse.click(off.x + e.x, off.y + e.y);
   } : null;
   const res = await recCapture(A, { kind: 'click', desc: e.spec.desc }, trigger);
-  if (!res.changed) { REC.notes.push(`${from}: click on "${e.spec.desc}" changed nothing (a dead control in the replica too)`); return; }
+  // A combobox's text box that opened nothing (it opens on typing): only the cursor put there.
+  if (!res.changed) { if (!e.opens) REC.notes.push(`${from}: click on "${e.spec.desc}" changed nothing (a dead control in the replica too)`); return; }
   const t = { click: spec };
   if (res.stream) t.stream = res.stream; else t.to = res.to;
   // A send button: it sends what's in the box, like Enter.
@@ -430,6 +438,7 @@ async function recClick(A, e) {
   recOn(from, t);
   const dx = e.spec.rect && e.spec.rect.w > 160 ? Math.round(Math.max(4, Math.min(e.x - e.spec.rect.x, e.spec.rect.w - 4))) : undefined;
   REC.path.push({ click: spec, dx, checkpoint: res.to });
+  recStep(A, { kind: 'click', spec, dx, from, to: res.to, write: !!(res.stream || t.typedFrom) });
   A.state = res.to;
   if (res.stream) recBeat(`${A.id}: ${res.to}`);
   await recAuto(A);
@@ -440,6 +449,7 @@ async function recEsc(A, e) {
   if (!res.changed) return;
   REC.states[from].esc = res.to;
   REC.path.push({ key: 'Escape', checkpoint: res.to });
+  recStep(A, { kind: 'esc', from, to: res.to });
   A.state = res.to;
   await recAuto(A);
 }
@@ -517,10 +527,18 @@ function recSeen(kind, key) { const m = REC.seen[kind] = REC.seen[kind] || {}; r
 // counting the recording's own hovers (the floor): their first tries are outside it, and the ones that showed nothing
 // are tried once more after everything else, within auto.floorRetryS of their own.
 const recAutoOpts = () => { const a = REC.opts.auto; return a === false ? null : { hovers: true, clicks: true, groups: true, chips: true, lists: true, drags: true, zoom: true, maxS: 90, hoverMax: 40, hoverMaxS: 45, clickMax: 25, clickMaxS: 45, zoomMinS: 30, zoomMaxS: 90, floorRetryS: 45, chipWidths: [1366, 1100], ...(a || {}) }; };
-async function recAuto(A) {
+// how: { inTab, why }: record stop's sweep, in the tab, of a screen quick record couldn't reach. A (bg): quick record's
+// background window, on the screen.
+async function recAuto(A, how = {}) {
   const o = recAutoOpts(), state = A.state, st = REC.states[state];
-  if (!o || !st || st.typedOf || REC.autoDone.has(state)) return;
-  REC.autoDone.add(state);
+  if (!o || !st || st.typedOf) return;
+  if (!A.bg && !how.inTab) {
+    if (REC.autoDone.has(state)) return;
+    REC.autoDone.add(state);
+    // Quick record: the screen goes to the background sweep, and the presenter goes on.
+    if (REC.quick) return recQuickQueue(A);
+  }
+  const why = A.bg ? 'quick' : how.why || REC.sweepWhy || 'screen';
   const p = A.page, t0 = Date.now(), did = [];
   await p.bringToFront();
   const f = await p.mainFrame().evaluate(sel => window.__rkrec ? window.__rkrec.features(sel) : null, REC.opts.groups.button).catch(() => null);
@@ -540,10 +558,11 @@ async function recAuto(A) {
     // drags have their own time (zoom: auto.zoomMaxS), outside the screen's budget, as the floor's first tries are.
     const own = kind === 'zoom' || kind === 'list' || kind === 'drags';
     const floorHere = (kind === 'hovers' && (c.floor || []).length > 0) || (kind === 'clicks' && (c.floorClicks || []).length > 0);
+    if (A.bg && (A.lost || REC.quick.halt)) { did.push(`${kind} (the background window ${A.lost ? `lost the screen: ${A.lost}` : 'stopped'})`); return false; }
     if (left < 5 && !floorHere && !own) { did.push(kind + ' (out of time: record side ' + kind + ' on ' + state + ' if needed)'); return false; }
     if (kind === 'hovers' || kind === 'clicks') c = { ...c, maxS: Math.max(0.1, Math.min(c.maxS || left, left)) };
     if (kind === 'zoom') c = { ...c, maxS: o.zoomMaxS };
-    REC.side = `${kind} on ${state}`;
+    if (!A.bg) REC.side = `${kind} on ${state}`;
     const t1 = Date.now(), s1 = SLEPT.ms;
     let n = null, r = null, ok = false;
     try {
@@ -553,11 +572,12 @@ async function recAuto(A) {
       if (kind === 'hovers') { if ((r.floorDeferred || []).length) again.push({ frameRe: c.frameRe, page: c.page || state, ids: r.floorDeferred, firm: (r.floorTries || []).filter(t => t.result === 'other card' && t.key !== 'other' && !t.deferred).map(t => t.key) }); }
       const what = r.error ? 'failed: ' + r.error : kind === 'hovers' ? `${r.n} of ${r.tried}${r.skipped ? ` (${r.skipped} seen before)` : ''}${r.skippedKinds ? ` (${r.skippedKinds} of kinds that never show)` : ''}, waits ${c.waitMs} ms` : kind === 'clicks' ? `${(r.clicks || []).length} of ${(r.controls || []).length}` : kind === 'groups' ? `${(r.groups || []).length}` : kind === 'chips' ? (r.rule ? 'found' : 'none') : kind === 'drags' ? `${(r.rules || []).length}` : kind === 'zoom' ? `${(r.zooms || []).length}` : kind === 'list' ? `${r.list && r.list.seen} rows` : 'done';
       n = kind === 'hovers' ? r.n : kind === 'clicks' ? (r.clicks || []).length : kind === 'groups' ? (r.groups || []).length : kind === 'zoom' ? (r.zooms || []).length : kind === 'drags' ? (r.rules || []).length : kind === 'chips' ? (r.rule ? 1 : 0) : null;
-      did.push(`${kind}${c.frameRe ? ' (frame)' : ''} ${what}, ${((Date.now() - t1) / 1000).toFixed(1)} s (${((SLEPT.ms - s1) / 1000).toFixed(1)} s fixed waits)`);
+      did.push(`${kind}${c.frameRe ? ' (frame)' : ''} ${what}, ${((Date.now() - t1) / 1000).toFixed(1)} s${A.bg ? '' : ` (${((SLEPT.ms - s1) / 1000).toFixed(1)} s fixed waits)`}`);
     } catch (e) { did.push(`${kind} failed: ${String(e.message || e).slice(0, 120)}`); REC.notes.push(`${state}: the automatic ${kind} failed (${String(e.message || e).slice(0, 120)}); record side ${kind} on it if it matters`); }
     finally {
       if (own) floorMs += Date.now() - t1;
-      recTl('sweep', t1, { why: REC.sweepWhy || 'screen', kind, app: A.id, state, frame: !!c.frameRe || undefined, n, waits: SLEPT.ms - s1, ...(r && r.floorMs ? { floorMs: r.floorMs } : {}), ...(own ? { own: true } : {}) });
+      // A background sweep's fixed waits can't be told from the presenter's or another window's (one counter): none.
+      recTl('sweep', t1, { why, kind, app: A.id, state, frame: !!c.frameRe || undefined, n, waits: A.bg ? undefined : SLEPT.ms - s1, ...(r && r.floorMs ? { floorMs: r.floorMs } : {}), ...(own ? { own: true } : {}) });
     }
     await recPutBack(A, state, kind);
     return ok;
@@ -573,6 +593,7 @@ async function recAuto(A) {
   const skipSels = Object.entries(hs.kinds).filter(([, k]) => k.tried >= 10 && !k.shown).map(([sel]) => sel);
   const F = recFloor(), floor = F ? F.keys(A.id) : [];
   const hv = c => ({ waitMs: o.hoverWaitMs || learned, settleMaxMs: 2500, perSel: 8, max: o.hoverMax, maxS: o.hoverMaxS, skipSels, ...(floor.length ? { floor, floorDefer: true, floorShot: name => F.shot(A.page, name), floorMatch: F.match } : {}), ...c });
+  if (o.hovers && A.bg) { const n = await recQuickListeners(p).catch(e => { rlogr(`quick: ${state}: listeners: ${String(e.message || e).slice(0, 120)}`); return 0; }); if (n) did.push(`${n} more controls by their own hover listeners`); }
   if (o.hovers) await run('hovers', hv({ skipKeys: [...recSeen('hovers', A.id)] }));
   // The recording's menus are a floor too: clicked whatever the cap or the time, before the ones the audit picks.
   // (Never one the replica can't play: a menu the last recording captured before its pack dropped it.)
@@ -600,7 +621,7 @@ async function recAuto(A) {
       const entries = d.ids.map(id => byId.get(id)).filter(Boolean);
       if (!entries.length) continue;
       const capS = Math.max(1, o.floorRetryS - (Date.now() - tA) / 1000);
-      REC.side = `recorded hovers again on ${state}`;
+      if (!A.bg) REC.side = `recorded hovers again on ${state}`;
       const t1 = Date.now();
       let shown = 0, capped = false;
       try {
@@ -609,25 +630,245 @@ async function recAuto(A) {
         if (capped) { REC.floorRetryCapped = (REC.floorRetryCapped || 0) + 1; REC.notes.push(`${state}: the recorded hovers' second tries reached their ${o.floorRetryS} s before all were tried`); }
         did.push(`recorded hovers again${d.frameRe ? ' (frame)' : ''} ${shown} of ${entries.length}${capped ? ` (stopped at ${o.floorRetryS} s)` : ''}, ${((Date.now() - t1) / 1000).toFixed(1)} s`);
       } catch (e) { did.push(`recorded hovers again failed: ${String(e.message || e).slice(0, 120)}`); }
-      finally { recTl('sweep', t1, { why: REC.sweepWhy || 'screen', kind: 'hovers-again', app: A.id, state, frame: !!d.frameRe || undefined, n: shown, tried: entries.length, capped }); }
+      finally { recTl('sweep', t1, { why, kind: 'hovers-again', app: A.id, state, frame: !!d.frameRe || undefined, n: shown, tried: entries.length, capped }); }
     }
   }
-  REC.side = null;
+  if (!A.bg) REC.side = null;
   const tRest = Date.now();
   await recSetBusy(p, true); await recSettle(p, 700, 8000); await recSetBusy(p, false);
-  recTl('sweep', tRest, { why: REC.sweepWhy || 'screen', kind: 'restore', app: A.id, state });
+  recTl('sweep', tRest, { why, kind: 'restore', app: A.id, state });
   // The screen as it was saved (its side paths each put it back; this is the last look).
   await recPutBack(A, state, 'side states');
-  REC.time.sweep += Date.now() - t0;
-  REC.autos.push({ state, secs: Math.round((Date.now() - t0) / 1000), did });
+  if (A.bg) REC.quick.ms += Date.now() - t0; else REC.time.sweep += Date.now() - t0;
+  REC.autos.push({ state, secs: Math.round((Date.now() - t0) / 1000), did, ...(A.bg ? { quick: true } : how.inTab ? { inTab: true } : {}) });
   rlogr(`auto ${state} (${Math.round((Date.now() - t0) / 1000)} s): ${did.join('; ') || 'nothing new'}`);
+}
+// Quick record (the capture browser only: demo.json capture.quick, or record start --quick). The presenter's tab never
+// sweeps a screen's side states: the screen goes to a queue, and a background window of the same browser (same
+// profile, same sign-in; off the screen and drawing, as every window there), one per app, sweeps it while she goes on.
+// That window may never write (browser.mjs background: every request that isn't a read failed, a socket's send muted).
+// It gets to the screen by its address, else by her own steps since a screen it reached by address, when none of them
+// writes (Enter, unless in a search box with nothing streamed; a send; a click that started an answer). A screen it
+// can't reach is left for record stop: swept in the tab when the tab is still on it, else listed as skipped (record
+// side on it, if it matters). The sweep is the same one (recAuto), so the build reads its parts as it always has.
+const recBg = () => globalThis.__stuntdoubleBg || null;
+const QUICK_TEXT = () => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 20000);
+const recQuickNew = () => ({ queue: [], running: {}, workers: {}, wins: {}, pages: new Map(), look: {}, reached: {}, fallback: [], lost: [], done: 0, queued: 0, ms: 0, stopMs: 0, sendsDropped: 0, max: 4, halt: false });
+const recStep = (A, step) => { (A.trail = A.trail || []).push(step); if (A.trail.length > 400) A.trail.shift(); };
+// How alike two screens' words are (0 to 1): the words both have over all of them, repeats counted.
+function recAlike(a, b) {
+  const bag = t => { const m = new Map(); for (const w of String(t || '').toLowerCase().split(' ')) if (w) m.set(w, (m.get(w) || 0) + 1); return m; };
+  const A = bag(a), B = bag(b); let both = 0, all = 0;
+  for (const k of new Set([...A.keys(), ...B.keys()])) { const x = A.get(k) || 0, y = B.get(k) || 0; both += Math.min(x, y); all += Math.max(x, y); }
+  return all ? both / all : 1;
+}
+function recQuickQueue(A) {
+  const Q = REC.quick;
+  Q.queue.push({ app: A.id, state: A.state, trail: (A.trail || []).slice(-60) });
+  Q.queued++;
+  rlogr(`quick: ${A.state} queued for the background sweep`);
+  recQuickKick();
+}
+// One worker per app (its screens in the order she reached them, so what's seen on one isn't swept again on the
+// next, as in the tab), up to Q.max apps at once.
+function recQuickKick() {
+  const Q = REC.quick;
+  if (!Q || Q.halt) return;
+  for (const app of new Set(Q.queue.map(i => i.app))) {
+    if (Q.workers[app] || Object.keys(Q.workers).length >= Q.max) continue;
+    Q.workers[app] = recQuickWorker(app).catch(e => rlogr('quick: ' + String(e.message || e).slice(0, 200))).finally(() => { delete Q.workers[app]; recQuickKick(); });
+  }
+}
+async function recQuickWorker(app) {
+  const Q = REC.quick;
+  while (!Q.halt) {
+    const i = Q.queue.findIndex(x => x.app === app);
+    if (i < 0) return;
+    const item = Q.queue.splice(i, 1)[0];
+    Q.running[app] = item.state;
+    try { await recQuickOne(item); }
+    catch (e) { if (Q.halt) Q.queue.unshift(item); else recQuickFall(item, 'its sweep failed: ' + String(e.message || e).slice(0, 160)); }
+    finally { delete Q.running[app]; recCheckpoint(); }
+  }
+}
+function recQuickFall(item, why) {
+  REC.quick.fallback.push({ app: item.app, state: item.state, why });
+  rlogr(`quick: ${item.state}: not swept in the background (${why}); left for record stop`);
+}
+async function recQuickOne(item) {
+  const Q = REC.quick, A = recApp(item.app), t1 = Date.now();
+  let W = Q.wins[item.app];
+  if (!W || W.page.isClosed()) {
+    const page = await recBg().open();
+    W = Q.wins[item.app] = { id: A.id, match: A.match, page, state: null, n: 0, typing: null, viewport: A.viewport, bg: true };
+    Q.pages.set(page, A.id);
+    await recLight(W);
+  }
+  W.lost = null; W.state = item.state;
+  W.reach = () => recQuickReach(W, item);
+  const got = await W.reach().catch(e => ({ why: String(e.message || e).slice(0, 160) }));
+  recTl('quick.reach', t1, { app: A.id, state: item.state, how: got.how || undefined, why: got.why || undefined });
+  if (Q.halt) { Q.queue.unshift(item); return; }
+  if (!got.how) return recQuickFall(item, got.why);
+  // Not a screen that isn't done or failed (an error banner, a spinner): a spinner gets time, an error one more
+  // reach; else her tab sweeps it at record stop (what a background window saved would show the banner in the replica).
+  const stale = await recQuickSettled(W);
+  if (stale) return recQuickFall(item, `its screen in the background window showed ${stale}`);
+  Q.reached[item.state] = got.how;
+  rlogr(`quick: ${item.state}: in the background window by its ${got.how === 'address' ? 'address' : `steps (${got.steps})`}`);
+  await recAuto(W);
+  // Stopped part way (record start --resume picks it up again).
+  if (Q.halt) { const k = REC.autos.map(a => a.state).lastIndexOf(item.state); if (k >= 0 && REC.autos[k].quick) REC.autos.splice(k, 1); Q.queue.unshift(item); return; }
+  if (W.lost) Q.lost.push({ state: item.state, why: W.lost });
+  Q.done++;
+}
+// Controls that show something by their own listeners (mouseenter, mouseover, pointerenter, pointerover, focus,
+// focusin; a click on one with no address) that the hovers sweep's selector doesn't name (a div with a tooltip
+// script): found through the DevTools protocol (DOMDebugger.getEventListeners), handed to the sweep in the page
+// (window.__sdListens, read by hover-page.js candidates). Listeners an app puts on its root (React's) aren't any
+// control's: those stay with the selector. Main frame, visible elements, at most 1500 looked at. → how many.
+const QUICK_LISTEN = /^(mouseenter|mouseover|pointerenter|pointerover|focus|focusin|click)$/;
+async function recQuickListeners(p) {
+  const s = await ctx.newCDPSession(p);
+  try {
+    const { result } = await s.send('Runtime.evaluate', { objectGroup: 'sd-listens', expression: `(() => { const named = 'a[href],button,input,textarea,select,summary,label,[role],[tabindex],[title],[aria-describedby],[aria-haspopup],[aria-expanded]'; const out = []; for (const e of document.body ? document.body.querySelectorAll('*') : []) { if (out.length >= 1500) break; if (e.matches(named) || /^(script|style|svg|path|html|body|head)$/.test(e.localName)) continue; const r = e.getBoundingClientRect(); if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight || r.width * r.height > innerWidth * innerHeight / 4) continue; out.push(e); } return out; })()` });
+    if (!result || !result.objectId) return 0;
+    const { result: props } = await s.send('Runtime.getProperties', { objectId: result.objectId, ownProperties: true });
+    let n = 0;
+    for (const pr of props) {
+      if (!/^\d+$/.test(pr.name) || !pr.value || !pr.value.objectId) continue;
+      const { listeners } = await s.send('DOMDebugger.getEventListeners', { objectId: pr.value.objectId, depth: 0 }).catch(() => ({ listeners: [] }));
+      if (!listeners.some(l => QUICK_LISTEN.test(l.type))) continue;
+      await s.send('Runtime.callFunctionOn', { objectId: pr.value.objectId, functionDeclaration: 'function () { if (this.closest("a[href]")) return; (window.__sdListens = window.__sdListens || new Set()).add(this); }' }).catch(() => {});
+      n++;
+    }
+    return n;
+  } finally { await s.send('Runtime.releaseObjectGroup', { objectGroup: 'sd-listens' }).catch(() => {}); await s.detach().catch(() => {}); }
+}
+// The element a recorded step names (the recorder page's own matcher: smallest first, shown before hidden), in view.
+const QUICK_FIND = m => {
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  let els; try { els = [...document.querySelectorAll(m.sel || '*')]; } catch (e) { return null; }
+  els = els.filter(e => (!m.in || e.closest(m.in)) && (m.text === undefined || norm(e.innerText) === m.text) && (m.textStarts === undefined || norm(e.innerText).startsWith(m.textStarts)));
+  const area = e => { const r = e.getBoundingClientRect(); return r.width * r.height; }, vis = e => area(e) > 0;
+  els.sort((a, b) => area(a) - area(b));
+  const e = [...els.filter(vis), ...els.filter(x => !vis(x))][m.nth || 0];
+  if (!e) return null;
+  let r = e.getBoundingClientRect();
+  if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) { e.scrollIntoView({ block: 'center' }); r = e.getBoundingClientRect(); }
+  return { x: r.x, y: r.y, w: r.width, h: r.height };
+};
+async function recQuickDo(p, s) {
+  const at = async m => { const r = await p.mainFrame().evaluate(QUICK_FIND, m); if (!r) throw new Error(`"${m.text || m.textStarts || m.sel}" isn't there`); return r; };
+  const field = async m => { const r = await at(m); await p.mouse.click(r.x + Math.min(r.w / 2, 80), r.y + Math.min(r.h / 2, 20)); await sleep(150); };
+  const all = (globalThis.process && globalThis.process.platform) === 'darwin' ? 'Meta+A' : 'Control+A';
+  if (s.kind === 'click') { const r = await at(s.spec); await p.mouse.click(r.x + (s.dx !== undefined ? s.dx : r.w / 2), r.y + r.h / 2); }
+  else if (s.kind === 'type') { await field(s.spec); await p.keyboard.press(all); await p.keyboard.press('Backspace'); await p.keyboard.type(s.text || '', { delay: 5 }); }
+  else if (s.kind === 'clear') { await field(s.spec); await p.keyboard.press(all); await p.keyboard.press('Delete'); }
+  else if (s.kind === 'enter') await p.keyboard.press('Enter');
+  else if (s.kind === 'esc') await p.keyboard.press('Escape');
+  else throw new Error('a step it can\'t do: ' + s.kind);
+}
+// The background window on a screen: { how: 'address' | 'steps', steps } or { why }.
+async function recQuickSettled(W) {
+  const look = () => W.page.mainFrame().evaluate(STALE_PAGE).catch(() => null);
+  for (let tries = 0, t0 = Date.now(); ; tries++) {
+    const s = await look();
+    if (!s || s.empty) return null;
+    if (s.spinner && !s.error && Date.now() - t0 < 10000) { await poll(800); continue; }
+    if (s.error && tries < 1) { const again = await W.reach().catch(() => ({})); if (again.how) continue; }
+    return s.error ? `an error ("${s.error}")` : `a spinner (${s.spinner})`;
+  }
+}
+async function recQuickReach(W, item) {
+  const p = W.page, Q = REC.quick, state = item.state;
+  const at = async () => { await recInstall(p); await recSetOff(p, true); await recSettle(p, 900, 20000); };
+  const go = async href => { Q.sendsDropped += await p.evaluate(() => window.__sdSendsDropped || 0).catch(() => 0); await p.goto(href, { waitUntil: 'domcontentloaded', timeout: 60000 }); await at(); };
+  // On it: the same signature, else nothing open that it hasn't (and the reverse) and nearly all the same words.
+  const on = async id => {
+    const look = Q.look[id], st = REC.states[id];
+    if (!look || !st) return false;
+    if ((await recSig(p)) === st.sig) return true;
+    const want = (REC.openFp || {})[id];
+    if (want && recOpenDiff(want, await p.mainFrame().evaluate(OPEN_STATE).catch(() => null))) return false;
+    return recAlike(await p.mainFrame().evaluate(QUICK_TEXT).catch(() => ''), look.text) >= 0.97;
+  };
+  const look = Q.look[state];
+  if (!look) return { why: 'no address saved for it' };
+  await go(look.href);
+  if (await on(state)) return { how: 'address' };
+  // Her steps back from the screen to one the window reached by its address.
+  const steps = [];
+  let to = state, from = null;
+  for (let i = item.trail.length - 1; i >= 0 && steps.length < 12; i--) {
+    const s = item.trail[i];
+    if (s.to !== to) continue;
+    steps.unshift(s);
+    if (Q.reached[s.from] === 'address') { from = s.from; break; }
+    to = s.from;
+  }
+  if (!from) return { why: steps.length >= 12 ? 'more than 12 steps from a screen with an address of its own' : 'not at its address, and no screen before it is' };
+  const bad = steps.find(s => s.write || (s.spec && s.spec.frame));
+  if (bad) return { why: `its steps include ${bad.write ? `a write (${bad.kind}${bad.spec ? ` on "${bad.spec.text || bad.spec.sel}"` : ''})` : 'one in a frame'}` };
+  await go(Q.look[from].href);
+  if (!(await on(from))) return { why: `${from} wasn't at its address any more` };
+  for (const s of steps) { await recQuickDo(p, s); await sleep(200); await at(); }
+  if (await on(state)) return { how: 'steps', steps: steps.length };
+  return { why: `her ${steps.length} step${steps.length > 1 ? 's' : ''} from ${from} came to another screen` };
+}
+// Put back, in the background window: Escape, else the screen reached again; else it's lost (the rest of its sweep
+// is left out: never the presenter's take stopped for it).
+async function recPutBackBg(W, state, after) {
+  if (W.lost) return false;
+  const want = (REC.openFp || {})[state], p = W.page;
+  const now = () => p.mainFrame().evaluate(OPEN_STATE).catch(() => null);
+  let d = want ? recOpenDiff(want, await now()) : null;
+  for (let i = 0; i < 2 && d && (d.opened.length || d.panesIn.length); i++) { await p.keyboard.press('Escape').catch(() => {}); await sleep(500); d = recOpenDiff(want, await now()); }
+  if (!d) return true;
+  const r = await W.reach().catch(e => ({ why: String(e.message || e).slice(0, 160) }));
+  if (r.how) { rlogr(`quick: ${state}: after ${after}, reached again`); return true; }
+  W.lost = `after ${after}: ${r.why}`;
+  rlogr(`quick: ${state}: after ${after}, lost (${r.why})`);
+  return false;
+}
+// Record stop: the background sweep finished, then the screens it couldn't reach swept in the tab where the tab is
+// still on one; the rest stay listed as skipped.
+async function recQuickFinish() {
+  const Q = REC.quick, t0 = Date.now();
+  if (Q.queue.length || Object.keys(Q.running).length) rlogr(`quick: waiting for the background sweep (${Q.queue.length} queued, ${Object.keys(Q.running).length} running)`);
+  recQuickKick();
+  while ((Q.queue.length || Object.keys(Q.workers).length) && Date.now() - t0 < 30 * 60000) await poll(200);
+  for (const f of Q.fallback) {
+    const A = recApp(f.app);
+    if (A.state !== f.state || f.swept) continue;
+    f.swept = 'in the tab, at stop';
+    await recAuto(A, { inTab: true, why: 'quick-stop' });
+  }
+  for (const W of Object.values(Q.wins)) { Q.sendsDropped += await W.page.evaluate(() => window.__sdSendsDropped || 0).catch(() => 0); await W.page.close().catch(() => {}); }
+  Q.wins = {};
+  Q.stopMs = Date.now() - t0;
+}
+// What quick record has done (record status, record stop, recording.json).
+function recQuickSay() {
+  const Q = REC.quick;
+  if (!Q) return undefined;
+  const tl = REC.tl || [], bg = recBg() ? recBg().log() : { held: [], reads: 0 };
+  return {
+    queued: Q.queue.length, running: Object.values(Q.running), done: Q.done, total: Q.queued,
+    byAddress: Object.values(Q.reached).filter(h => h === 'address').length, bySteps: Object.values(Q.reached).filter(h => h === 'steps').length,
+    parts: tl.filter(e => e.what === 'sweep' && e.why === 'quick').reduce((n, e) => n + (e.n || 0), 0),
+    fallbacks: Q.fallback.map(f => ({ state: f.state, why: f.why, swept: f.swept || 'skipped' })), lost: Q.lost,
+    heldWrites: bg.held.length, held: bg.held.slice(-50), sendsDropped: Q.sendsDropped, assetsFromMemory: bg.served || 0, secs: Math.round(Q.ms / 100) / 10,
+  };
 }
 // The recording so far, kept by the receiver after every step (raw/recording-partial.json): record start --resume
 // picks up from it after an interruption (the agent restarted, Chrome reloaded).
 function recSnapshot() {
   const states = Object.fromEntries(Object.entries(REC.states).map(([k, st]) => [k, { ...st }]));
-  return { kit: 1, savedAt: new Date().toISOString(), t0: REC.t0, opts: REC.opts, zooms: REC.zooms, apps: REC.apps.map(a => ({ id: a.id, match: a.match, state: a.state, n: a.n, viewport: a.viewport })), states, sigs: Object.fromEntries(Object.entries(REC.sigs).map(([k, m]) => [k, [...m]])), streams: REC.streams, beats: REC.beats, path: REC.path, notes: REC.notes, drags: REC.drags, sides: REC.sides, seq: REC.seq, active: REC.active, actions: REC.actions, time: REC.time, tl: REC.tl, hoverStats: REC.hoverStats, autoDone: [...REC.autoDone], autos: REC.autos, seen: Object.fromEntries(Object.entries(REC.seen).map(([k, m]) => [k, Object.fromEntries(Object.entries(m).map(([kk, v]) => [kk, [...v]]))])) };
+  return { kit: 1, savedAt: new Date().toISOString(), t0: REC.t0, opts: REC.opts, zooms: REC.zooms, apps: REC.apps.map(a => ({ id: a.id, match: a.match, state: a.state, n: a.n, viewport: a.viewport, trail: a.trail })), states, sigs: Object.fromEntries(Object.entries(REC.sigs).map(([k, m]) => [k, [...m]])), streams: REC.streams, beats: REC.beats, path: REC.path, notes: REC.notes, drags: REC.drags, sides: REC.sides, seq: REC.seq, active: REC.active, actions: REC.actions, time: REC.time, tl: REC.tl, hoverStats: REC.hoverStats, autoDone: [...REC.autoDone], autos: REC.autos, quick: REC.quick ? recQuickKeep() : undefined, seen: Object.fromEntries(Object.entries(REC.seen).map(([k, m]) => [k, Object.fromEntries(Object.entries(m).map(([kk, v]) => [kk, [...v]]))])) };
 }
+// Quick record's queue and what it knows, for a resume (the screens being swept go back in the queue).
+const recQuickKeep = () => { const Q = REC.quick; return { queue: Q.queue, look: Q.look, reached: Q.reached, fallback: Q.fallback, lost: Q.lost, done: Q.done, queued: Q.queued, ms: Q.ms, sendsDropped: Q.sendsDropped }; };
 let recSaving = null;
 function recCheckpoint() { if (!REC.on) return; const snap = recSnapshot(); recSaving = (recSaving || Promise.resolve()).then(() => post('/recording-partial', snap)).catch(() => {}); }
 
@@ -638,12 +879,13 @@ async function recResume(c) {
   if (!snap || !snap.states) { REC.on = false; return { error: 'nothing to resume (no checkpoint in the raw folder)' }; }
   Object.assign(REC, { t0: snap.t0, opts: { ...snap.opts, ...(c.record || {}) }, zooms: snap.zooms || c.zooms, states: snap.states, streams: snap.streams, beats: snap.beats, path: snap.path, notes: snap.notes, drags: snap.drags, sides: snap.sides, seq: snap.seq, active: snap.active, actions: snap.actions, time: snap.time || REC.time, tl: snap.tl || [], hoverStats: snap.hoverStats || {}, autos: snap.autos || [], autoDone: new Set(snap.autoDone || []) });
   REC.opts.groups = { button: 'button[aria-expanded][aria-controls]', ...(REC.opts.groups || {}) };
+  REC.quick = (snap.quick || c.quick) && recBg() ? Object.assign(recQuickNew(), snap.quick || {}) : null;
   REC.sigs = Object.fromEntries(Object.entries(snap.sigs).map(([k, v]) => [k, new Map(v)]));
   REC.seen = Object.fromEntries(Object.entries(snap.seen || {}).map(([k, m]) => [k, Object.fromEntries(Object.entries(m).map(([kk, v]) => [kk, new Set(v)]))]));
   const off = [];
   for (const a of snap.apps) {
     const p = await pageFor(a.match);
-    REC.apps.push({ id: a.id, match: a.match, page: p, state: a.state, n: a.n, typing: null, viewport: a.viewport });
+    REC.apps.push({ id: a.id, match: a.match, page: p, state: a.state, n: a.n, typing: null, viewport: a.viewport, trail: a.trail || [] });
     // Light again: the worker that set it is gone, and with it the tab's emulation.
     await recLight(REC.apps[REC.apps.length - 1]);
     await recInstall(p);
@@ -653,6 +895,7 @@ async function recResume(c) {
   REC.autoQueue = REC.apps.filter(a => !REC.autoDone.has(a.state) && !(REC.states[a.state] || {}).typedOf).map(a => a.id);
   rlogr(`resumed: ${Object.keys(REC.states).length} screens, ${REC.path.length} steps`);
   REC.loopP = recLoop();
+  recQuickKick();
   REC.resumed = { at: new Date().toISOString(), states: Object.keys(REC.states).length, steps: REC.path.length, notOnTheirScreen: off };
   return { recording: true, resumed: true, states: Object.keys(REC.states).length, steps: REC.path.length, active: REC.active, notOnTheirScreen: off };
 }
@@ -663,7 +906,9 @@ OPS.recordStart = async c => {
   opts.groups = { button: 'button[aria-expanded][aria-controls]', ...(opts.groups || {}) };
   Object.assign(REC, { on: true, resumed: undefined, held: null, time: { sweep: 0, capture: 0, confirm: 0, product: 0 }, stop: false, paused: false, opts, apps: [], states: {}, sigs: {}, streams: {}, beats: [], path: [], notes: [], drags: [], log: [], sides: { zoom: [], lists: [], hovers: [], clicks: [], drags: [], groups: [], chips: [] }, actions: 0, blocked: 0, t0: Date.now(), seq: 0, active: null, autoDone: new Set(), autos: [], autoQueue: [], seen: {}, side: null, zooms: c.zooms, tl: [], sweepWhy: 'start', hoverStats: {}, openFp: {}, putBack: [], unrestored: null });
   REC.parallel = !!c.parallel;
+  REC.quick = null;
   if (c.resume) return recResume(c);
+  if (c.quick) { if (recBg()) REC.quick = recQuickNew(); else REC.notes.push('quick record needs the capture browser (demo.json "recorder": "capture"): recorded the usual way'); }
   // Every app's tab, or nothing starts: which aren't open, all at once.
   const missing = [];
   for (const a of c.apps || []) {
@@ -698,7 +943,7 @@ OPS.recordStart = async c => {
   if (recAutoOpts()) REC.autoQueue = [...REC.apps.filter(a => a.id !== first.id).map(a => a.id), first.id];
   recCheckpoint();
   REC.loopP = recLoop();
-  return { recording: true, states: Object.keys(REC.states), auto: !!recAutoOpts(), go: `${recAutoOpts() ? 'the recorder first captures each start screen\'s side states (status busy); then ' : ''}run the demo in ${first.id}; after each action wait until record status shows busy: false (each new screen's side states are captured then)` };
+  return { recording: true, states: Object.keys(REC.states), auto: !!recAutoOpts(), quick: !!REC.quick, go: REC.quick ? `run the demo in ${first.id} at your own pace: each new screen's side states are swept in a background window while you go on` : `${recAutoOpts() ? 'the recorder first captures each start screen\'s side states (status busy); then ' : ''}run the demo in ${first.id}; after each action wait until record status shows busy: false (each new screen's side states are captured then)` };
 };
 // Paused (by the presenter, or because the browser's "debugging" bar was closed): nothing they do is recorded. Go on
 // picks up where it stopped once each tab is back on the screen it was on (what they did while paused is dropped);
@@ -748,7 +993,18 @@ OPS.testCloseBar = async () => {
   return { closed: REC.apps.length };
 };
 // Stops recording without writing the recording, as if the agent had died (for testing record start --resume).
-OPS.recordAbort = async () => { if (!REC.on) return { error: 'not recording' }; REC.stop = true; await REC.loopP; await recSaving; for (const A of REC.apps) await recSetBusy(A.page, false).catch(() => {}); REC.on = false; await CDPX_release(); return { aborted: true }; };
+OPS.recordAbort = async () => { if (!REC.on) return { error: 'not recording' }; REC.stop = true; await REC.loopP; await recQuickHalt(); await recSaving; for (const A of REC.apps) await recSetBusy(A.page, false).catch(() => {}); REC.on = false; await CDPX_release(); return { aborted: true }; };
+// Quick record stopped short (record abort): its windows closed, the screens it was on back in the queue, kept.
+async function recQuickHalt() {
+  const Q = REC.quick;
+  if (!Q) return;
+  Q.halt = true;
+  for (const W of Object.values(Q.wins)) await W.page.close().catch(() => {});
+  const t0 = Date.now();
+  while (Object.keys(Q.workers).length && Date.now() - t0 < 60000) await poll(200);
+  Q.wins = {}; Q.pages = new Map(); Q.halt = false;
+  recCheckpoint();
+}
 // Where the time went: the recorder's own work (side states swept, screens captured, making sure an action was done)
 // apart from the product's (its answers), in seconds.
 // From the timeline: the take's wall clock split into what the recorder did (start, start-screen sweeps, each screen's
@@ -762,6 +1018,8 @@ function recTiming() {
   const startSweeps = sum(e => e.what === 'sweep' && e.why === 'start'), screenSweeps = sum(e => e.what === 'sweep' && e.why === 'screen'), sideSweeps = sum(e => e.what === 'sweep' && e.why === 'side');
   const actions = sum(e => e.what === 'action'), typed = sum(e => e.what === 'typed');
   const product = tl.filter(e => e.what === 'action').reduce((n, e) => n + (e.productMs || 0), 0);
+  // Quick record's background sweep runs beside her (not in the take's split); record stop's wait for it is stop's.
+  const quick = sum(e => (e.what === 'sweep' && e.why === 'quick') || e.what === 'quick.reach');
   const kinds = {};
   for (const e of tl.filter(e => e.what === 'sweep')) { const k = kinds[e.kind] = kinds[e.kind] || { secs: 0, waitSecs: 0, runs: 0, found: 0 }; k.secs += e.ms; k.waitSecs += e.waits || 0; k.runs++; k.found += e.n || 0; }
   for (const k of Object.values(kinds)) { k.secs = r(k.secs); k.waitSecs = r(k.waitSecs); }
@@ -772,9 +1030,10 @@ function recTiming() {
     presenterSecs: r(Math.max(0, wall - busy)), sweepKinds: kinds, screens: Object.keys(REC.states || {}).length,
     // As before (the app's Recorded line): the recorder's own time and the product's.
     recorderSecs: r(start + startSweeps + screenSweeps + sideSweeps + actions + typed - product), sweepSecs: r(t.sweep), captureSecs: r(t.capture), confirmSecs: r(t.confirm),
+    ...(REC.quick ? { quickSecs: r(quick), quickStopSecs: r(REC.quick.stopMs) } : {}),
   };
 }
-OPS.recordStatus = async () => REC.on ? { recording: true, unrestored: REC.unrestored || undefined, gateWait: (recOwn() && recOwn().waiting()) || (recNotice() && recNotice().waiting()) || undefined, held: REC.held ? { why: REC.held.why, secs: Math.round((Date.now() - REC.held.since) / 1000) } : undefined, at: REC.at, atSecs: REC.atSince ? Math.round((Date.now() - REC.atSince) / 1000) : null, resumed: REC.resumed, timing: recTiming(), busy: !!REC.busyNow || REC.autoQueue.length > 0, side: REC.side || undefined, autos: REC.autos.length, chromeSecs: Math.round((Date.now() - REC.t0) / 1000), typing: REC.apps.filter(a => a.typing && !a.typing.done).map(a => a.id), actions: REC.actions, blocked: REC.blocked, active: REC.active, states: Object.fromEntries(REC.apps.map(a => [a.id, a.state])), count: Object.keys(REC.states).length, streams: Object.keys(REC.streams).length, log: REC.log.slice(-8), steps: REC.path.length, recent: REC.path.slice(-8) } : { recording: false };
+OPS.recordStatus = async () => REC.on ? { recording: true, quick: recQuickSay(), unrestored: REC.unrestored || undefined, gateWait: (recOwn() && recOwn().waiting()) || (recNotice() && recNotice().waiting()) || undefined, held: REC.held ? { why: REC.held.why, secs: Math.round((Date.now() - REC.held.since) / 1000) } : undefined, at: REC.at, atSecs: REC.atSince ? Math.round((Date.now() - REC.atSince) / 1000) : null, resumed: REC.resumed, timing: recTiming(), busy: !!REC.busyNow || REC.autoQueue.length > 0, side: REC.side || undefined, autos: REC.autos.length, chromeSecs: Math.round((Date.now() - REC.t0) / 1000), typing: REC.apps.filter(a => a.typing && !a.typing.done).map(a => a.id), actions: REC.actions, blocked: REC.blocked, active: REC.active, states: Object.fromEntries(REC.apps.map(a => [a.id, a.state])), count: Object.keys(REC.states).length, streams: Object.keys(REC.streams).length, log: REC.log.slice(-8), steps: REC.path.length, recent: REC.path.slice(-8) } : { recording: false };
 OPS.recordStop = async () => {
   if (!REC.on) return { error: 'not recording' };
   // What the page still holds (a click it's waiting to do: the loop picks it up a second or more later on a busy app)
@@ -785,18 +1044,19 @@ OPS.recordStop = async () => {
   const tStop = Date.now();
   for (const t0 = Date.now(); !REC.paused && !REC.held && REC.quiet < 2 && Date.now() - t0 < 300000;) await poll(150);
   REC.stop = true; await REC.loopP;
+  if (REC.quick) await recQuickFinish();
   recTl('stop', tStop);
   for (const A of REC.apps) { if (A.typing && !A.typing.done) await recTyped(A); await recSetBusy(A.page, false); }
   const states = Object.fromEntries(Object.entries(REC.states).map(([k, s]) => { const { typedOf, ...rest } = s; return [k, rest]; }));
   const rec = { kit: 1, recordedAt: new Date(REC.t0).toISOString(), secs: Math.round((Date.now() - REC.t0) / 1000), opts: REC.opts,
     timing: recTiming(), apps: REC.apps.map(a => ({ id: a.id, match: a.match, start: `${a.id}-start`, end: a.state, viewport: a.viewport || undefined })),
     // The window it was recorded in (the first app's): the replica is compared and laid out at this size, not demo.json's default.
-    viewport: (REC.apps.find(a => a.viewport) || {}).viewport || undefined, states, streams: REC.streams, beats: REC.beats, path: REC.path, notes: REC.notes, drags: REC.drags, sides: REC.sides, autos: REC.autos, log: REC.log, timeline: REC.tl, ...(REC.putBack && REC.putBack.length ? { putBack: REC.putBack } : {}) };
+    viewport: (REC.apps.find(a => a.viewport) || {}).viewport || undefined, states, streams: REC.streams, beats: REC.beats, path: REC.path, notes: REC.notes, drags: REC.drags, sides: REC.sides, autos: REC.autos, log: REC.log, timeline: REC.tl, ...(REC.putBack && REC.putBack.length ? { putBack: REC.putBack } : {}), ...(REC.quick ? { quick: recQuickSay() } : {}) };
   await post('/recording', rec);
   REC.on = false;
   // The recording's done: let go of every tab, so Chrome's debugging bar isn't on the stage when you rehearse or present.
   await CDPX_release();
-  return { states: Object.keys(states).length, streams: Object.keys(REC.streams).length, beats: REC.beats.length, steps: REC.path.length, notes: REC.notes, blocked: REC.blocked, secs: rec.secs, timing: rec.timing, autoSecs: REC.autos.reduce((n, a) => n + a.secs, 0), autos: REC.autos.map(a => `${a.state} ${a.secs} s: ${a.did.join('; ') || 'nothing new'}`) };
+  return { states: Object.keys(states).length, streams: Object.keys(REC.streams).length, beats: REC.beats.length, steps: REC.path.length, notes: REC.notes, blocked: REC.blocked, secs: rec.secs, timing: rec.timing, autoSecs: REC.autos.reduce((n, a) => n + a.secs, 0), autos: REC.autos.map(a => `${a.state} ${a.secs} s: ${a.did.join('; ') || 'nothing new'}`), ...(REC.quick ? { quick: rec.quick } : {}) };
 };
 // Step groups on this screen (record side groups): each closed group is opened (the page's own click), the screen is
 // captured with them open, and they're closed again. What the build needs: a real closed/open pair (the screen's own

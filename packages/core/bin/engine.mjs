@@ -25,7 +25,7 @@ const node = (script, args, opts = {}) => new Promise(res => { const p = spawn(p
 const exit = code => { process.exitCode = code || 0; process.stdout.write('', () => process.stderr.write('', () => process.exit(code || 0))); };
 const HELP = `scenecast engine ${KIT_VERSION} (run through the scenecast binary; see docs/cli.md)
 
-  preflight [--check] [--json|--ndjson]  profiles [--browser chrome|edge] [--json]  extension [<outDir>]  agent [<outDir>]  receiver  record start|status|stop|side …  cmd <op> ['{json}']  run <script.js> ['{json}']
+  preflight [--check] [--json|--ndjson]  profiles [--browser chrome|edge] [--json]  extension [<outDir>]  agent [<outDir>]  receiver  record start|status|stop|side …|redact "<text>" [--block]  cmd <op> ['{json}']  run <script.js> ['{json}']
   flow [--from-raw]  build [--from-raw] [--force]  serve [--open] [--pace N] [--port N] [--release] [--no-editor]
   script <file> [--matcher text|<file.mjs>] [--no-write] [--no-pdf] [--strict]  edit [--no-open] [--port N]
   notes [--script <file>] [--from-recording] [--check [--as-windows]]  guide-shots  ai status|sign-in|plan|record|script|coach|answer|stop|sent
@@ -105,18 +105,26 @@ async function main() {
         if (ready.error) { console.log(JSON.stringify({ error: ready.error, version: ready.version, want: ready.want }, null, 1)); return 1; }
       }
       const rec = (await import('../lib/demo.mjs')).recordOpts(demo.cfg);
-      if (sub === 'start') return send('recordStart', { apps: demo.cfg.apps.map(a => ({ id: a.id, match: a.match })), record: { ...rec, ...(rest.includes('--no-auto') ? { auto: false } : {}), ...(demo.cfg.theme ? { theme: demo.cfg.theme } : {}) }, zooms: demo.cfg.zooms, first: arg(rest, '--first'), resume: rest.includes('--resume'), ...jsonArg() }, 300);
+      if (sub === 'start') return send('recordStart', { apps: demo.cfg.apps.map(a => ({ id: a.id, match: a.match })), record: { ...rec, ...(rest.includes('--no-auto') ? { auto: false } : {}), ...(demo.cfg.theme ? { theme: demo.cfg.theme } : {}) }, zooms: demo.cfg.zooms, first: arg(rest, '--first'), resume: rest.includes('--resume'), quick: rest.includes('--quick') || (!rest.includes('--no-quick') && !!(demo.cfg.capture || {}).quick), ...jsonArg() }, 300);
       if (sub === 'status') return send('recordStatus', {}, 30);
       if (sub === 'pause') return send('recordPause', {}, 30);
       if (sub === 'go-on') return send('recordGoOn', { anyway: rest.includes('--anyway') }, 120);
       if (sub === 'stop') return send('recordStop', {}, 600);
+      // A text marked as sensitive while recording (redact.json): the build swaps it everywhere, the check proves it.
+      if (sub === 'redact') {
+        const text = rest[1];
+        if (!text || text.startsWith('--')) { console.log('scenecast record redact "<text>" [--block]'); return 1; }
+        const { addText, label } = await import('../lib/redact.mjs');
+        try { const added = addText(demo.dir, text, rest.includes('--block') ? 'block' : undefined); console.log(JSON.stringify({ ok: true, added, mark: label(text.trim()) })); return 0; }
+        catch (e) { console.log(JSON.stringify({ error: e.message })); return 1; }
+      }
       if (sub === 'side') {
         const kind = rest[1];
         const extra = jsonArg();
         if (kind === 'zoom' && !extra.zooms) extra.zooms = demo.cfg.zooms;
         return send('recordSide', { kind, app: arg(rest, '--app'), ...extra }, 3600);
       }
-      console.log('scenecast record start|status|pause|go-on|stop|side'); return 1;
+      console.log('scenecast record start|status|pause|go-on|stop|side|redact'); return 1;
     }
     case 'flow': return node('core/compile/flow.mjs', rest);
     case 'build': {

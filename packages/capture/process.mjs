@@ -13,16 +13,17 @@ import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { partOf, safeZone, carriedParts } from './hover-parts.mjs';
-import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, commonStyles, felaNames, isolateFela, isolateFelaValue, isolateFelaCss } from './compose.mjs';
+import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles, currentTake, felaNames, isolateFela, isolateFelaValue, isolateFelaCss } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { barsOf, withBars } from './bars.mjs';
-import { compileEdits, applyEdits, applyEditsJson } from '@stuntdouble/core/lib/edits.mjs';
+import { compileEdits, applyEdits, applyEditsJson, editWords } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
 import { assetSubstitute, fontFaceCss, mergeRows, refResolver } from '@stuntdouble/checks/fixer/patches.mjs';
 import { pinSchemeText } from '@stuntdouble/player/app/variants.js';
 import { activePacks, packFor, packsForDemo } from '@stuntdouble/apps/index.mjs';
 import { htmlPasses, flowPacks, packPath } from '@stuntdouble/apps/build.mjs';
 import { packRules } from '@stuntdouble/core/lib/text-rules.mjs';
+import { readRedact, redactor, redactElements, neutral, isNeutral } from '@stuntdouble/core/lib/redact.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -163,7 +164,18 @@ function local(abs, inline) {
 // JWTs and two-part signed tokens (payload.signature), e.g. Copilot's file preview links.
 const JWT = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,})?/g;
 const SECRET_PARAMS = /([?&;](?:access_token|id_token|token|sig|signature|code|skypetoken|authorization|auth|session_state|client_info|sv|se|sp|spr|srt|ss|st|skoid|sktid|skt|ske|sks|skv)=)[^&"'\s<>]*/gi;
-const scrub = s => s.replace(JWT, '').replace(SECRET_PARAMS, '$1').replace(/Bearer\s+[A-Za-z0-9._-]{20,}/g, 'Bearer');
+// Each becomes neutral text of the same shape (lib/redact.mjs neutral(): a token stays a token-shaped value, a GUID a
+// GUID), never a marker or a gap a hover would show in the status bar; a value too short to be known again later
+// (under 4 letters and digits) is emptied.
+// Each value made is recorded (.out/replacements-js.json madeValues): the Rust scan passes over only those, never a
+// value that merely looks neutral.
+let SECRET_VALUES = 0;
+const MADE_VALUES = new Set();
+const neutralOr = v => { if (v) SECRET_VALUES++; const n = neutral(v); if (!isNeutral(n)) return ''; if (n !== v) MADE_VALUES.add(n); return n; };
+// A parameter's value: the part a later scan reads as the value (letters, digits, %._~+/=-) known again by its check,
+// the rest (a value that runs on past it) neutral too.
+const neutralValue = v => { const head = /^[A-Za-z0-9%._~+/=-]*/.exec(v)[0]; return neutralOr(head) + (v.length > head.length ? neutral(v.slice(head.length)) : ''); };
+const scrub = s => s.replace(JWT, m => neutralOr(m)).replace(SECRET_PARAMS, (m, k) => k + (m.length > k.length ? neutralValue(m.slice(k.length)) : '')).replace(/(Bearer\s+)([A-Za-z0-9._~+/-]{20,})/g, (m, b, v) => b + neutralOr(v));
 
 // flow.edits: sentences removed from the captured text, with any apostrophe form and the space that follows.
 // { replace: [a, b] } without `in` replaces a text the same way, everywhere. Edits limited to some captures (e.in) are
@@ -185,9 +197,15 @@ const PACK_RULES = packRules(htmlPasses(PACKS, { off: ((demo.cfg.packs) || {}).o
 const APP_PACK = Object.fromEntries(Object.entries(packsForDemo(demo.cfg, PACKS)).map(([app, p]) => [app, p.id]));
 const packOfUrl = url => { const p = url && packFor(url, PACKS); return p ? p.id : null; };
 const docUrl = doc => (doc.key !== 'main' && doc.frameUrl) || (doc.meta && doc.meta.url) || doc.frameUrl || '';
+// redact.json (lib/redact.mjs): what the presenter marked as sensitive, swapped last, after every other pass, on every
+// page, frame and part (the marked elements are blocked once the pages are written, below). The Rust half swaps any
+// form left in any built file and fails the build if one is still there.
+const REDACT_MARKS = readRedact(demo.dir);
+const REDACT = redactor(REDACT_MARKS, { elementEnd });
 const edit = (s, ctx = '', opt, pack, url) => {
-  s = applyEdits(s, EDITS); if (HOOK) s = HOOK.html(s, ctx, opt);
-  return pack ? PACK_RULES.apply(s, pack, { url, ctx }) : s;
+  s = unscrollCells(applyEdits(s, EDITS)); if (HOOK) s = HOOK.html(s, ctx, opt);
+  if (pack) s = PACK_RULES.apply(s, pack, { url, ctx });
+  return REDACT.html(s, ctx, opt);
 };
 
 function rewriteDoc(doc, snapId, docsByKey) {
@@ -252,7 +270,7 @@ for (const f of readdirSync(snapsDir)) {
     writeFileSync(join(OUT, 'snaps', name), withBars(rewriteDoc(d, id, byKey), barsOf(d.meta), d.meta.theme));
   }
   const main = byKey.main;
-  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: applyEdits(main.meta.title || '', EDITS), url: applyEdits(scrub(main.meta.url).split('?')[0], EDITS), viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
+  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: REDACT.plain(applyEdits(main.meta.title || '', EDITS)), url: REDACT.plain(applyEdits(scrub(main.meta.url).split('?')[0], EDITS)), viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
   report.snaps.push(id);
 }
 // Streams: one <body> file per frame (git delta-compresses them well), plus an index with the real timings.
@@ -298,12 +316,29 @@ const scopedFiles = (id, root = OUT) => id.startsWith('stream:') ? (existsSync(j
 for (const e of (flow.edits || []).filter(e => e.in)) for (const id of e.in) for (const f of scopedFiles(id)) {
   if (!existsSync(f)) continue;
   let html = readFileSync(f, 'utf8');
-  if (e.replace || e.remove) html = applyEdits(html, compileEdits([e]), id);
+  if (e.replace || e.remove || e.dropRow) html = applyEdits(html, compileEdits([e]), id);
   if (e.dropTooltip) {
     const at = html.indexOf(`>${e.dropTooltip}</div>`);
     if (at >= 0) { const st = html.lastIndexOf('<div', at); const s0 = html.slice(st, at); if (/role="tooltip"/.test(s0)) html = html.slice(0, st) + html.slice(elementEnd(html, st)); }
   }
   writeFileSync(f, html);
+}
+// Marked elements (redact.json elements, and the ones under a marked region): each replaced by a solid block of its
+// size, before any part of a page is copied into another.
+{
+  const bySnap = new Map();
+  for (const e of [...REDACT_MARKS.elements, ...REDACT_MARKS.regions.flatMap(r => (r.elements || []).map(x => ({ ...x, snap: x.snap || r.snap })))]) {
+    if (!bySnap.has(e.snap)) bySnap.set(e.snap, []);
+    bySnap.get(e.snap).push(e);
+  }
+  for (const [snap, marks] of bySnap) {
+    const f = join(OUT, 'snaps', snap + '.html');
+    if (!/^[\w-]+(\.[\w-]+)?$/.test(snap) || !existsSync(f)) { if (!only.length) report.redactMissing = (report.redactMissing || 0) + marks.length; continue; }
+    const r = redactElements(readFileSync(f, 'utf8'), marks, { elementEnd, swap: REDACT.plain });
+    writeFileSync(f, r.html);
+    report.redacted = (report.redacted || 0) + r.done.length;
+    if (r.missing.length) report.redactMissing = (report.redactMissing || 0) + r.missing.length;
+  }
 }
 // flow.compose: parts of one capture placed into others (see compose.mjs). In one pass: each page is read once and
 // written only when a step changed it, each step seeing the pages as the steps before it left them.
@@ -478,6 +513,9 @@ const appStyles = (app, frame) => {
   }
   return appCss.get(k);
 };
+// This take's records in a side state's folder (compose.mjs currentTake): from its start, by the raw recording.
+const TAKE_START = (() => { try { return Date.parse(JSON.parse(readFileSync(join(RAW, 'recording.json'), 'utf8')).recordedAt) || null; } catch (e) { return null; } })();
+const takeFiles = dir => currentTake(readdirSync(dir).filter(f => f.endsWith('.json')).map(f => ({ name: f, mtimeMs: statSync(join(dir, f)).mtimeMs })), TAKE_START);
 report.hovers = {};
 const hoverOut = Object.fromEntries(flow.apps.map(a => [a.id, { css: {}, defs: [] }]));
 const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
@@ -487,7 +525,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
   const prefix = `d1h${k}-`;
   const snapFile = join(RAW, 'snaps', `hov-${hp.cssFrom || hp.page}.json`);
   // Hover records only (a click audit folder also holds its clicks); hp.only picks records by name.
-  const recs = readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => (!r.kind || r.kind === 'send-hover') && (!hp.only || hp.only.includes(r.cand.text)));
+  const recs = takeFiles(dir).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => (!r.kind || r.kind === 'send-hover') && (!hp.only || hp.only.includes(r.cand.text)));
   for (const r of recs) if (r.kind === 'send-hover' && hp.delayMs) r.firstMs = hp.delayMs;
   if (!recs.length) { report.hovers[hp.page] = 'empty'; return; }
   let srcHtml = '';
@@ -625,7 +663,7 @@ report.clicks = {};
   const dir = join(RAW, 'hovers', 'click-' + cp.page);
   if (!existsSync(dir)) { report.clicks[cp.page] = 'no capture'; return; }
   const prefix = `d1c${k}-`;
-  const recs = readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => r.kind === 'click');
+  const recs = takeFiles(dir).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => r.kind === 'click');
   const out = hoverOut[cp.app]; out.clicks = out.clicks || []; out.css = out.css || {};
   // CSS: from the page at the end of the click audit (its lazy styles have loaded by then), the hover audit's copy,
   // the snapshots cp.css names, and the stylesheets the clicks brought in.
@@ -852,7 +890,12 @@ if (HOOK) for (const [app, h] of Object.entries(hoverOut)) {
   const walk = (o, key) => { if (typeof o === 'string') return key === 'html' ? o : HOOK.plain(o, 'hover:' + app); if (Array.isArray(o)) return o.map(x => walk(x, key)); if (o && typeof o === 'object') { for (const k of Object.keys(o)) o[k] = walk(o[k], k); } return o; };
   for (const k of ['defs', 'clicks']) if (h[k]) h[k] = walk(h[k], k);
 }
-for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(applyEditsJson(h, EDITS)));
+if (REDACT.list.length) for (const [app, h] of Object.entries(hoverOut)) {
+  const walk = (o, key) => { if (typeof o === 'string') return key === 'html' || key === 'shells' ? REDACT.html(o, 'hover:' + app) : REDACT.plain(o); if (Array.isArray(o)) return o.map(x => walk(x, key)); if (o && typeof o === 'object') { for (const k of Object.keys(o)) o[k] = walk(o[k], k); } return o; };
+  for (const k of Object.keys(h)) h[k] = walk(h[k], k);
+}
+// A control's recorded words (its text, name, label) get the demo's edits too; ids and file names stay as recorded.
+for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(editWords(h, EDITS)));
 
 // Into data/: only the files that changed are written, and the ones no longer made go.
 const changed = [], files0 = {};
@@ -913,6 +956,7 @@ if (process.env.SCENECAST_RUST_PUBLISH !== '1') {
 }
 // Nothing secret may be left: no JWTs, no signed-URL parameters with values, no bearer tokens.
 const leaks = [];
+const STATE_IDS = readdirSync(join(DATA, 'snaps')).filter(f => f.endsWith('.html')).map(f => f.replace(/(\.f\d+)?\.html$/, '')).sort((a, b) => b.length - a.length);
 const files = [...readdirSync(join(DATA, 'snaps')).map(f => join(DATA, 'snaps', f)), ...readdirSync(join(DATA, 'streams'), { recursive: true }).map(f => join(DATA, 'streams', f)).filter(f => /\.(html|json)$/.test(f))];
 for (const file of files) {
   const f = file.replace(/\\/g, '/').split('/').slice(-2).join('/');
@@ -920,7 +964,10 @@ for (const file of files) {
   if (JWT.test(t)) leaks.push(f + ' jwt');
   if (/Bearer\s+[A-Za-z0-9._-]{20,}/.test(t)) leaks.push(f + ' bearer');
   if (/<script/i.test(t)) leaks.push(f + ' script');
-  for (const e of EDITS) { if (e.to && new RegExp(e.re.source).test(e.to)) continue; e.re.lastIndex = 0; if (e.re.test(t)) leaks.push(f + ' still has: ' + e.what.slice(0, 40)); e.re.lastIndex = 0; }
+  // State ids are made from what was clicked and never shown: an edit's old words in one aren't a leftover.
+  // Nor is a capture's own address (its meta url: fidelity reopens it in the real product).
+  const shown = STATE_IDS.reduce((s, id) => s.split(id).join(''), /\.json$/.test(f) ? t.replace(/"url": ?"[^"]*"/g, '') : t);
+  for (const e of EDITS) { if (e.dropRow || (e.to && new RegExp(e.re.source).test(e.to))) continue; e.re.lastIndex = 0; if (e.re.test(shown)) leaks.push(f + ' still has: ' + e.what.slice(0, 40)); e.re.lastIndex = 0; }
   if (HOOK) {
     const ctx = f.startsWith('streams/') || /^[^/]+\/\d{3}\.html$/.test(f) ? 'stream:' + f.split('/').slice(-2)[0] : /hovers-/.test(f) ? 'hover:' + f.replace(/.*hovers-|\.json$/g, '') : f.split('/').pop().replace(/(\.f\d+)?\.(html|json)$/, '');
     if (!/\.json$/.test(f) || /hovers-/.test(f)) for (const left of HOOK.leftovers(t, ctx)) leaks.push(f + ' still has: ' + left);
@@ -940,6 +987,9 @@ for (const u of PACK_RULES.unused()) leaks.push('app pack rule matched nothing: 
 report.packs = { used: flow.packs || [], rules: PACK_RULES.report() };
 // Who presented it (presenter.json): their name, email and photo, so the replica can show whoever presents now.
 if (!args.some(a => a.startsWith('--only'))) { const who = updateRecordedPresenter(demo); if (who) report.presenter = { name: who.name, email: who.email || null, photos: who.photos.length, found: who.found }; }
+// Secret values this process swapped itself (the Rust half counts its own), and what it put in their place: for the
+// build's replacements report and its credential scan. Written before any exit.
+try { mkdirSync(demo.out, { recursive: true }); writeFileSync(join(demo.out, 'replacements-js.json'), JSON.stringify({ secretValues: SECRET_VALUES, madeValues: [...MADE_VALUES] })); } catch (e) {}
 const ms = Date.now() - T0;
 console.log(JSON.stringify({ ...report, edits: EDITS.map(e => `${e.n}× ${e.what.slice(0, 50)}`), assets: used.size, missing: [...missing].slice(0, 40), missingCount: missing.size, leaks, ms }, null, 1));
 // The build's reason, in one line the app shows: a take whose answers aren't the ones the demo's story was written for.

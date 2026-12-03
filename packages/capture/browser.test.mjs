@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { windowTrouble, otherWindow, platformWindow, landedOn, cookieExpiries, graphqlOperation, guardVerdict, profileInUse, SIGN_IN_HOST, profileDir, pinnedAuthorizeUrl, tenantsInKeys, tenantFromAddress, tenantVerdict, hintedUrl, ownSignInPage, openFor, senderOrigin, staysHeld, allowedBy, postAction } from './browser.mjs';
+import { windowTrouble, otherWindow, platformWindow, landedOn, cookieExpiries, graphqlOperation, guardVerdict, backgroundVerdict, profileInUse, SIGN_IN_HOST, profileDir, pinnedAuthorizeUrl, tenantsInKeys, tenantFromAddress, tenantVerdict, hintedUrl, ownSignInPage, openFor, senderOrigin, staysHeld, allowedBy, postAction } from './browser.mjs';
 import { at } from '@stuntdouble/core/lib/at.mjs';
 import { captureOpts } from './host.mjs';
 import { agentCode } from './build.mjs';
@@ -301,4 +301,15 @@ test("Foundry's address names its tenant; no other host's does", () => {
   assert.equal(tenantFromAddress(`https://teams.cloud.microsoft/?tid=${t}`), null);
   assert.equal(tenantFromAddress(`http://ai.azure.com/?tid=${t}`), null);
   assert.equal(tenantFromAddress(`https://ai.azure.com.evil.example/?tid=${t}`), null);
+});
+
+test('a background window reads, and makes the reads the guard allows, never anything else', () => {
+  const allow = ['/^POST ai\\.azure\\.com\\/nextgen\\/api\\/query$/ when body /^\\{"query":"(?:get|list|query)[A-Za-z0-9]*Resolver"/'];
+  const q = name => ({ method: 'POST', url: 'https://ai.azure.com/nextgen/api/query', body: JSON.stringify({ query: name }) });
+  assert.equal(backgroundVerdict({ method: 'GET', url: 'https://ai.azure.com/x' }, []), 'read');
+  assert.equal(backgroundVerdict(q('getAgentV2Resolver'), allow), 'read');
+  assert.equal(backgroundVerdict(q('queryCrossRegionEntitiesResolver'), allow), 'read');
+  assert.equal(backgroundVerdict(q('updateUserSettingsResolver'), allow), 'fail');
+  assert.equal(backgroundVerdict(q('getAgentV2Resolver'), []), 'fail');
+  assert.equal(backgroundVerdict({ method: 'DELETE', url: 'https://ai.azure.com/nextgen/api/query' }, allow), 'fail');
 });

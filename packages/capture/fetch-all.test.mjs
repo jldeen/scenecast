@@ -63,6 +63,25 @@ test("a target kind with no Fetch (a page's own worker) goes on as before, and s
   }
 });
 
+test('workers() lists the service and shared workers attached now, each with its own exec', async () => {
+  const realFetch = globalThis.fetch, realWS = globalThis.WebSocket;
+  try {
+    const { sent, emit } = fakeDevTools(new Set());
+    const tf = await fetchEveryTarget(1);
+    const attach = (sessionId, type, url) => emit('Target.attachedToTarget', { sessionId, targetInfo: { targetId: sessionId, type, url }, waitingForDebugger: false });
+    attach('sw', 'service_worker', 'https://a.example/sw.js'); attach('sh', 'shared_worker', 'https://b.example/s.js'); attach('pg', 'page', 'https://a.example/'); attach('gone', 'service_worker', 'https://a.example/old.js');
+    emit('Target.detachedFromTarget', { sessionId: 'gone' });
+    await settle();
+    const ws = tf.workers();
+    assert.deepEqual(ws.map(w => [w.type, w.url]), [['service_worker', 'https://a.example/sw.js'], ['shared_worker', 'https://b.example/s.js']]);
+    await ws[0].exec('1');
+    assert.deepEqual(sent.filter(m => m.method === 'Runtime.evaluate').map(m => [m.sessionId, m.params.expression]), [['sw', '1']]);
+    await tf.close();
+  } finally {
+    globalThis.fetch = realFetch; globalThis.WebSocket = realWS;
+  }
+});
+
 test('a target that closes while set() turns interception on (its detach not here yet) is gone, not a failure', async () => {
   const realFetch = globalThis.fetch, realWS = globalThis.WebSocket;
   try {

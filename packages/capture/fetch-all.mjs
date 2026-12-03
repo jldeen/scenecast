@@ -3,12 +3,17 @@
 // Fetch.enable isn't enough: it only catches targets made after it, and none once it's been turned off and on (Nov 23:
 // a guard turned on for a second walk saw nothing, and a page's POST went out).
 // Its own DevTools connection, beside Playwright's: this one only intercepts.
-//   const tf = await fetchEveryTarget(port, { onPaused: async (e, { page, target }) => null | { fail: true } | { url },
+//   const tf = await fetchEveryTarget(port, { onPaused: async (e, { page, target }) => null | { fail: true } | { url }
+//     | { respond: { status, headers: [{ name, value }], body: base64 } } (answered here: it never leaves),
 //     onResponse: async (e, { page, target, body }) => null | { body: text } })
-//   page: the address of the tab the request came from (its page target); target: the target that sent it
+//   page: the address of the tab the request came from (its page target); tab: that page target's id (opener: the
+//   tab that opened it); target: the target that sent it
 //   onResponse: a request paused at its response (a pattern's requestStage 'Response'): body() → its text; { body }
 //     gives the page that body instead (headers as they came, less the encoding and length), else it goes on as is
 //   await tf.set(patterns | null)     intercept these (Fetch.enable on every target; rejects if one fails), or nothing
+//   onAttach: async ({ type, url, tab, opener }, exec(expression)) => void: a worker (dedicated, shared or service) as it
+//     attaches, before it runs
+//   tf.workers()                      the service and shared workers attached now: [{ type, url, exec(expression) }]
 //   tf.targets()                      how many targets it has
 //   await tf.close()
 const KINDS = new Set(['page', 'iframe', 'worker', 'shared_worker', 'service_worker']);
@@ -19,7 +24,7 @@ const NO_FETCH = /wasn't found/;
 // A target that closed while a call to it was on its way (its detach not here yet): nothing left to guard.
 const GONE = /Session with given id not found|No target with given id/;
 
-export async function fetchEveryTarget(port, { onPaused = async () => null, onResponse = async () => null, log = () => {} } = {}) {
+export async function fetchEveryTarget(port, { onPaused = async () => null, onResponse = async () => null, onAttach = null, log = () => {} } = {}) {
   const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   const ws = new WebSocket(webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(`no DevTools connection on ${port}`)); });
@@ -28,7 +33,8 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
   // Each target's id, kind, address and the session it was attached under, for where a request came from: the tab
   // (the page target at the top of its chain) and the target itself (a frame of its own, or a worker).
   const info = new Map(), urlOf = new Map();
-  const topOf = sessionId => { let s = sessionId, guard = 0; while (s && info.has(s) && info.get(s).type !== 'page' && guard++ < 8) s = info.get(s).parent; const t = s && info.get(s); return t && t.type === 'page' ? urlOf.get(t.targetId) || t.url : null; };
+  const tabOf = sessionId => { let s = sessionId, guard = 0; while (s && info.has(s) && info.get(s).type !== 'page' && guard++ < 8) s = info.get(s).parent; const t = s && info.get(s); return t && t.type === 'page' ? t : null; };
+  const topOf = sessionId => { const t = tabOf(sessionId); return t ? urlOf.get(t.targetId) || t.url : null; };
   const send = (method, params = {}, sessionId) => closed ? Promise.reject(new Error('closed')) : new Promise((res, rej) => {
     const id = ++n;
     pending.set(id, { res, rej });
@@ -39,7 +45,7 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
   // start (and that's still there) stays paused at its start: let go, its requests would leave unguarded.
   async function attached({ sessionId, targetInfo, waitingForDebugger }, parent) {
     const kind = targetInfo.type;
-    info.set(sessionId, { targetId: targetInfo.targetId, type: kind, url: targetInfo.url, parent: parent || null });
+    info.set(sessionId, { targetId: targetInfo.targetId, type: kind, url: targetInfo.url, opener: targetInfo.openerId || null, parent: parent || null });
     if (KINDS.has(kind)) {
       sessions.set(sessionId, kind);
       if (patterns) {
@@ -48,11 +54,18 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
       }
     }
     if (kind !== 'browser') await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId).catch(() => {});
+    // Before it runs: a worker's own script, for instance (onAttach's exec evaluates there). At most 3 s.
+    if (onAttach && /worker$/.test(kind)) {
+      const tab = tabOf(sessionId);
+      const exec = expression => send('Runtime.evaluate', { expression }, sessionId);
+      await Promise.race([onAttach({ type: kind, url: targetInfo.url, tab: tab ? tab.targetId : null, opener: tab ? tab.opener : null }, exec).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+    }
     if (waitingForDebugger) await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
   }
   async function paused(sessionId, e) {
     const t = info.get(sessionId);
-    const from = { page: topOf(sessionId), target: t ? { type: t.type, url: urlOf.get(t.targetId) || t.url } : null };
+    const tab = tabOf(sessionId);
+    const from = { page: topOf(sessionId), tab: tab ? tab.targetId : null, opener: tab ? tab.opener : null, target: t ? { type: t.type, url: urlOf.get(t.targetId) || t.url } : null };
     // At its response: only its body can change (the request already went as it was).
     if (e.responseStatusCode !== undefined || e.responseErrorReason !== undefined) {
       const body = async () => { const b = await send('Fetch.getResponseBody', { requestId: e.requestId }, sessionId); return b.base64Encoded ? Buffer.from(b.body, 'base64').toString('utf8') : b.body; };
@@ -65,6 +78,7 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
     }
     const r = await onPaused(e, from).catch(() => null);
     if (r && r.fail) return send('Fetch.failRequest', { requestId: e.requestId, errorReason: 'BlockedByClient' }, sessionId).catch(() => {});
+    if (r && r.respond) return send('Fetch.fulfillRequest', { requestId: e.requestId, responseCode: r.respond.status, responseHeaders: r.respond.headers, body: r.respond.body }, sessionId).catch(() => send('Fetch.continueRequest', { requestId: e.requestId }, sessionId)).catch(() => {});
     return send('Fetch.continueRequest', { requestId: e.requestId, ...(r && r.url && r.url !== e.request.url ? { url: r.url } : {}) }, sessionId).catch(() => {});
   }
   ws.onmessage = ev => {
@@ -87,6 +101,8 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
       await Promise.all([...sessions.keys()].map(s => fetchOn(s).catch(e => { if (patterns && sessions.has(s) && !NO_FETCH.test(e.message) && !GONE.test(e.message)) throw e; })));
     },
     targets: () => sessions.size,
+    workers: () => [...info.entries()].filter(([s, t]) => sessions.has(s) && /^(service_worker|shared_worker)$/.test(t.type))
+      .map(([s, t]) => ({ type: t.type, url: urlOf.get(t.targetId) || t.url, exec: expression => send('Runtime.evaluate', { expression }, s) })),
     async close() { if (closed) return; patterns = null; closed = true; try { ws.close(); } catch (e) {} },
   };
 }

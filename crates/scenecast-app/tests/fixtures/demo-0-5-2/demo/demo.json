@@ -1,0 +1,25 @@
+{
+ "name": "old-demo",
+ "title": "Old demo",
+ "port": 4793,
+ "raw": "~/.scenecast/old-demo/raw",
+ "viewport": {
+  "width": 1374,
+  "height": 732,
+  "dpr": 2
+ },
+ "apps": [
+  {
+   "id": "chat",
+   "title": "Chat",
+   "key": "C",
+   "url": "http://127.0.0.1:47801/"
+  },
+  {
+   "id": "admin",
+   "title": "Admin",
+   "key": "A",
+   "url": "http://127.0.0.1:47802/"
+  }
+ ]
+}

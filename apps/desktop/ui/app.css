@@ -358,7 +358,7 @@ dialog .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 16px
 .rd-row .film { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 0 6px; }
 .thumb { position: relative; width: 104px; height: 66px; padding: 0; border: 1px solid var(--rule-2); border-radius: 6px; background: var(--paper-2); overflow: hidden; cursor: pointer; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; object-position: top left; display: block; }
-.thumb .noshot { display: block; width: 100%; height: 100%; background: var(--paper-2); }
+.thumb .noshot { display: grid; place-items: center; width: 100%; height: 100%; background: var(--paper-2); color: var(--muted); font-size: 11px; }
 .thumb:hover { border-color: var(--ink); }
 .thumb[aria-pressed="true"] { border: 2px solid var(--ink); box-shadow: 0 0 0 2px var(--way); }
 .thumb.differs { border-color: var(--warn); }

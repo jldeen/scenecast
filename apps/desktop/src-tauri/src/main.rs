@@ -745,35 +745,7 @@ async fn review_get(state: State<'_, Shared>, id: String) -> Res<Value> {
     blocking(move || {
         let r =
             scenecast_app::review::read(&state.library.dir(&id)?, scenecast_app::keys::this_os());
-        for dir in &r.pictures {
-            state.files.allow(dir);
-        }
-        let url = |p: &Option<PathBuf>| {
-            p.as_deref()
-                .and_then(|p| state.files.url_path(p))
-                .map(|u| format!("{FILES_BASE}{u}"))
-        };
-        let screen = |s: &scenecast_app::review::Screen| {
-            let mut v = json!(s);
-            v["shot"] = json!(url(&s.shot));
-            v["sideBySide"] = json!(url(&s.side_by_side));
-            v
-        };
-        let mut v = json!(&r);
-        v["beats"] = Value::from(
-            r.beats
-                .iter()
-                .map(|b| {
-                    let mut bv = json!(b);
-                    bv["screens"] = Value::from(b.screens.iter().map(screen).collect::<Vec<_>>());
-                    bv
-                })
-                .collect::<Vec<_>>(),
-        );
-        v["others"] = Value::from(r.others.iter().map(screen).collect::<Vec<_>>());
-        v["report"] = json!(url(&r.report));
-        v.as_object_mut().map(|o| o.remove("pictures"));
-        Ok(v)
+        Ok(r.for_window(&state.files, FILES_BASE))
     })
     .await
 }
@@ -1130,6 +1102,7 @@ async fn capture_profiles(state: State<'_, Shared>, id: String) -> Res<Value> {
             "profiles": scenecast_app::record::capture_profiles(),
             "separate": on,
             "profile": cfg["capture"]["profile"].as_str().unwrap_or("default"),
+            "quick": cfg["capture"]["quick"].as_bool().unwrap_or(false),
         }))
     })
     .await
@@ -1143,6 +1116,13 @@ async fn set_separate(state: State<'_, Shared>, id: String, profile: Option<Stri
         scenecast_app::record::set_separate(&state.library.dir(&id)?, profile.as_deref())
     })
     .await
+}
+
+/// Quick record in the separate browser, on or off.
+#[tauri::command]
+async fn set_quick(state: State<'_, Shared>, id: String, on: bool) -> Res<()> {
+    let state = state.inner().clone();
+    blocking(move || scenecast_app::record::set_quick(&state.library.dir(&id)?, on)).await
 }
 
 /// Sign in to the separate browser: its one window on her screen, until she's signed in to the demo's apps.
@@ -1457,6 +1437,27 @@ async fn key_reference(
     let state = state.inner().clone();
     blocking(move || {
         scenecast_app::keys::reference(&state.library.dir(&id)?, scenecast_app::keys::this_os())
+    })
+    .await
+}
+
+/// Who's presenting (presenter.json): the recorded presenter and who presents now.
+#[tauri::command]
+async fn presenter_get(state: State<'_, Shared>, id: String) -> Res<Value> {
+    let state = state.inner().clone();
+    blocking(move || Ok(scenecast_app::presenter::read(&state.library.dir(&id)?))).await
+}
+
+/// Sets who presents now (an empty name: the recorded presenter). The replica shows it on its next load.
+#[tauri::command]
+async fn presenter_set(state: State<'_, Shared>, id: String, name: String) -> Res<Value> {
+    let state = state.inner().clone();
+    blocking(move || {
+        Ok(scenecast_app::presenter::set_now(
+            &state.library.dir(&id)?,
+            &name,
+            None,
+        )?)
     })
     .await
 }
@@ -2210,6 +2211,7 @@ fn main() {
             ai_finish,
             capture_profiles,
             set_separate,
+            set_quick,
             capture_sign_in,
             ai_script,
             ai_answer,
@@ -2222,6 +2224,8 @@ fn main() {
             edit_start,
             edit_stop,
             key_reference,
+            presenter_get,
+            presenter_set,
             present_start,
             present_stop,
             present_guide,

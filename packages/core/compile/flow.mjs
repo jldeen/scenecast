@@ -13,7 +13,7 @@ import { mergeFocus } from '@stuntdouble/player/app/focus-order.js';
 import { plainLabels } from '../lib/beats.mjs';
 import { writeRecordingNotes } from '../lib/notes.mjs';
 import { readEditorOverrides, applyEditorOverrides, readFocusJson } from '../lib/overrides.mjs';
-import { compileEdits } from '../lib/edits.mjs';
+import { compileWording } from '../lib/edits.mjs';
 import { flowPacks } from '@stuntdouble/apps/build.mjs';
 import { controlsStep, controlsDefault } from './controls.mjs';
 
@@ -191,6 +191,8 @@ export async function finishFlow(demo, flow, rec) {
   // A wording or date change (flow.edits: the editor's, scenecast text) changes the words a focus point looks for
   // too: a point made from the script still finds its sentence after "Friday" becomes "Monday".
   if ((flow.focus || []).length && (flow.edits || []).length) flow.focus = focusAfterEdits(flow.focus, flow.edits, flow.states || {});
+  // And the words a step clicks or hovers by: a control renamed on screen is found by its new name.
+  if ((flow.edits || []).length) targetsAfterEdits(flow);
   if ((flow.focus || []).length) flow.modules = withEngineModule(flow.modules, 'focus-module.js');
   const problems = validate(flow);
   writeFileSync(demo.flowPath, JSON.stringify(flow, null, 1) + '\n');
@@ -208,8 +210,34 @@ function captureHtml(demo, snap) {
   return null;
 }
 
+// Every click, hover, type, enter or clear target's words (text, textStarts, name, label, and the attribute values in
+// its selector: button[aria-label="Old"]) in the path and in each state's transitions, through the edits that apply
+// to its screen. A path step's checkpoint is where it lands: its target is on the screen of the checkpoint before it.
+export function targetsAfterEdits(flow) {
+  const compiled = compileWording(flow.edits);
+  const apply = (t, snap, esc = s => s) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, () => esc(e.to)); } return t; };
+  // In a selector's quoted value, only the new words are escaped: its existing escapes stay as recorded.
+  const inSel = (sel, snap) => sel.replace(/(=\s*)(["'])((?:\\.|(?!\2)[^\\])*)\2/g, (m, eq, q, v) => eq + q + apply(v, snap, s => s.replace(/\\/g, '\\\\').replace(new RegExp(q, 'g'), '\\' + q)) + q);
+  const fix = (step, snap) => {
+    for (const k of ['click', 'hover', 'type', 'dblclick', 'enter', 'clear']) {
+      const c = step && step[k]; if (!c || typeof c !== 'object') continue;
+      for (const f of ['text', 'textStarts', 'name', 'label']) if (typeof c[f] === 'string') c[f] = apply(c[f], snap);
+      if (typeof c.sel === 'string') c.sel = inSel(c.sel, snap);
+    }
+  };
+  for (const s of Object.values(flow.states || {})) for (const on of s.on || []) fix(on, s.snap);
+  // Shared controls (compile/controls.mjs) carry the words of the screen they were recorded on.
+  for (const a of flow.apps || []) for (const t of a.shared || []) {
+    const from = flow.states && flow.states[t.from] && flow.states[t.from].snap;
+    fix(t, from);
+    for (const m of t.alt || []) fix({ [Object.keys(t).find(k => ['click', 'hover', 'type', 'dblclick', 'enter', 'clear'].includes(k))]: m }, from);
+  }
+  let snap = null;
+  for (const step of flow.path || []) { fix(step, snap); if (step.checkpoint && flow.states && flow.states[step.checkpoint]) snap = flow.states[step.checkpoint].snap; }
+}
+
 export function focusAfterEdits(points, edits, states) {
-  const compiled = compileEdits(edits);
+  const compiled = compileWording(edits);
   return points.map(p => {
     const snaps = (p.states || []).map(id => states[id] && states[id].snap).filter(Boolean);
     const apply = t => { for (const e of compiled) { if (e.in && !snaps.some(id => e.in.includes(id))) continue; t = t.replace(e.re, e.to); } return t; };

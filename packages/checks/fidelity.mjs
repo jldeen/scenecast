@@ -2,7 +2,7 @@
 // warns, or is left to a person (manual). Writes .out/fidelity.json and .out/fidelity.md; exits 1 on any failure.
 //   node checks/fidelity.mjs --demo <dir> [--quick] [--states id,id] [--url …] [--skip id,id] [--only id,id]
 //                            [--speed 10] [--jobs N]
-// Items: secrets, render, two-run, light, transitions, composer, keys, walk, lists, zoom, clicks, drags, pan-zoom, groups, chips,
+// Items: secrets, redact, presenter (nothing of the recorded presenter left after the swap), render, two-run, light, transitions, composer, keys, walk, lists, zoom, clicks, drags, pan-zoom, groups, chips,
 // reset, hovers, notes (the presenter guide), contact-sheet, then the manual ones. The replica server is started for the
 // run on a free port if the demo's isn't up.
 // Fast: the items run at the same time (--jobs pages at once), on a clock --speed times faster (the replica's
@@ -23,8 +23,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadDemo, bundleFlow, arg } from '@stuntdouble/core/lib/demo.mjs';
 import { scratchDir } from '@stuntdouble/core/lib/test-fence.mjs';
 import { scan } from './secrets.mjs';
+import { readRedact, originals as redactOriginals, findLeaks } from '@stuntdouble/core/lib/redact.mjs';
+import { presenterCheck } from './presenter-check.mjs';
+import { readPresenter } from '@stuntdouble/core/lib/presenter.mjs';
 import { comparePngs, luminance } from './compare.mjs';
 import { textOverlaps } from './overlap.mjs';
+import { renamedNames, listDupes, listsOn } from './list-dupes.mjs';
+import { staleOn } from '@stuntdouble/core/lib/stale.mjs';
 import { focusLands } from './lands.mjs';
 import { offBoxes, describeOff } from './popover-place.mjs';
 import { MOD, idle, stateOf, locate, clickOn, focusIn } from './drive.mjs';
@@ -98,7 +103,8 @@ async function open(z = 1, speed = SPEED) {
   const page = await ctx.newPage();
   page.noise = [];
   page.on('pageerror', e => page.noise.push('pageerror: ' + e.message.slice(0, 160)));
-  page.on('console', m => page.noise.push(m.type() + ': ' + m.text().slice(0, 160)));
+  // Not Chrome's own notice about the captured page's aria-hidden (the product says the same live).
+  page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
   page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
   await page.goto(withSpeed(URL, speed));
   await page.waitForFunction(() => window.d1 && window.d1.state.active);
@@ -228,6 +234,23 @@ try {
     if (want('secrets')) { const f = scan([demo.dir]); add('secrets', 'Secret scan', f.length ? 'fail' : 'pass', f.length ? f.slice(0, 30).map(x => `${x.file}:${x.line} ${x.rule}`).join('\n') : 'clean'); }
   } });
 
+  tasks.push({ id: 'redact', deps: [], run: async () => {
+    // ---- redact: nothing the presenter marked as sensitive (redact.json) in any form, and no marker such as
+    // "[REDACTED]" (a hover shows an href in the status bar), in anything the build wrote.
+    if (!want('redact')) return;
+    const list = redactOriginals(readRedact(demo.dir));
+    const leaks = findLeaks([demo.data, join(demo.dir, 'manifest.json')], list);
+    add('redact', 'Redacted for good', leaks.length ? 'fail' : 'pass', leaks.length ? leaks.slice(0, 30).map(l => `${l.file}:${l.offset} ${l.mark} (${l.form})`).join('\n') + (leaks.length > 30 ? `\n… and ${leaks.length - 30} more` : '') : `${list.length} mark(s): none of them in the build, in any form; no redaction marker`);
+  } });
+
+  tasks.push({ id: 'presenter', deps: [], run: async () => {
+    // ---- presenter: every built page, frame and part through the presenter swap; no recorded name, email, avatar
+    // initials or photo left (checks/presenter-check.mjs). Quick: only when someone else presents now.
+    if (!want('presenter') || (QUICK && !(readPresenter(demo.dir).now || {}).name)) return;
+    const r = presenterCheck(demo.dir);
+    if (r.status !== 'skip' || !QUICK) add('presenter', "Who's presenting: nothing of the recorded presenter left", r.status, r.detail);
+  } });
+
   tasks.push({ id: 'two-run', deps: [], run: async () => {
     // ---- two-run: the recorded path twice, identical, each step on the recorded state, no errors or network.
     if (!QUICK && (want('two-run') || want('light') || want('contact-sheet'))) {
@@ -345,6 +368,50 @@ try {
     add('overlap', 'No text over text', hard.length ? 'fail' : all.length ? 'warn' : 'pass', hard.length ? hard.join('\n') : all.length ? all.map(m => m + ' (known: demo.json checks.known)').join('\n') : `${list.length} screens at ${sizes.map(([w]) => w).join(' and ')} px, scrolled through`);
   } });
 
+  tasks.push({ id: 'renames', deps: [], run: async () => {
+    // ---- renames: a name a rename produced (flow.edits replace) is on one item of any list or table on a screen, not
+    // two (renamed onto an older, real item of the same name: drop that one's rows with { dropRow }).
+    if (!want('renames')) return;
+    const names = renamedNames(flow.edits);
+    if (!names.length) return add('renames', 'Renamed names once per list', 'skip', 'no renames (flow.edits replace)');
+    const list = Object.keys(S).filter(inScope);
+    if (!list.length) return add('renames', 'Renamed names once per list', 'skip', 'no screen changed');
+    const bad = [];
+    const page = await open();
+    try {
+      for (const id of list) {
+        await go(page, id);
+        const lists = await page.evaluate(([a, fn]) => (0, eval)('(' + fn + ')')(window.d1.doc(a)), [S[id].app, listsOn.toString()]);
+        for (const m of listDupes(lists, names)) bad.push(`${id}: ${m}`);
+      }
+    } finally { await page.context().close(); }
+    add('renames', 'Renamed names once per list', bad.length ? 'fail' : 'pass', bad.length ? bad.join('\n') : `${list.length} screens: ${names.join(', ')} once per list`);
+  } });
+
+  tasks.push({ id: 'stale', deps: [], run: async () => {
+    // ---- stale: no screen shows the product not done or failed: an error banner ("Network Error", "couldn't be
+    // loaded", "Something went wrong") or a spinner or progress bar still turning (a fail), or an empty state ("No
+    // results") where the screen should have data (a warning: a person says which). One the demo means is accepted in
+    // demo.json checks.known.
+    if (!want('stale')) return;
+    const list = Object.keys(S).filter(inScope);
+    if (!list.length) return add('stale', 'No error banners, spinners or empty screens', 'skip', 'no screen changed');
+    const bad = [], warn = [];
+    const page = await open();
+    try {
+      for (const id of list) {
+        await go(page, id);
+        const found = await page.evaluate(([a, fn]) => { const f = (0, eval)('(' + fn + ')'); const out = []; const docs = [window.d1.doc(a)]; for (let i = 0; i < docs.length; i++) for (const fr of docs[i].querySelectorAll('iframe')) { try { if (fr.contentDocument) docs.push(fr.contentDocument); } catch (e) {} } for (const d of docs) { const r = f(d); if (r) out.push(r); } return out; }, [S[id].app, staleOn.toString()]);
+        for (const r of found) {
+          const msgs = [r.error && `${id}: an error banner ("${r.error}")`, r.spinner && `${id}: a spinner still turning (${r.spinner})`].filter(Boolean);
+          for (const m of msgs) (known(m) ? warn : bad).push(m + (known(m) ? ' (known: demo.json checks.known)' : ''));
+          if (r.empty) warn.push(`${id}: an empty state ("${r.empty}"): check the real screen had nothing here`);
+        }
+      }
+    } finally { await page.context().close(); }
+    add('stale', 'No error banners, spinners or empty screens', bad.length ? 'fail' : warn.length ? 'warn' : 'pass', [...bad, ...warn].join('\n') || `${list.length} screens`);
+  } });
+
   tasks.push({ id: 'render', deps: [], run: async () => {
     // ---- render: every screen (in --quick, each one that changed) loads with no error, console message or request
     // off the machine, and reads in the theme it was recorded in. Pictures: .out/render/<state>.png, to look at.
@@ -429,6 +496,50 @@ try {
       }));
       add('transitions', 'Every recorded control works (panes, menus, composer, send)', bad.length || errs.length ? 'fail' : n ? 'pass' : 'skip', bad.length || errs.length ? [...bad, ...errs].join('\n') : n ? `${n} transitions` : 'none on the changed screens');
     }
+  } });
+
+  tasks.push({ id: 'click-shift', deps: [], run: async () => {
+    // ---- click-shift: on each click of the path, the control clicked stays where it is from the press until the next
+    // screen (a link that jumped left in its cell on the click: a scroll the capture's automated click made). One the
+    // real product moves too is accepted in demo.json checks.known.
+    if (!want('click-shift')) return;
+    const steps = []; let from = null;
+    for (const s of flow.path || []) { if (s.click && from && S[from] && inScope(from)) steps.push({ from, click: s.click, app: S[from].app }); if (s.checkpoint) from = s.checkpoint; }
+    if (!steps.length) return add('click-shift', 'Clicked controls stay put', 'skip', 'no path clicks on the changed screens');
+    const bad = [], warn = []; let n = 0;
+    const page = await open();
+    try {
+      for (const st of steps) {
+        await go(page, st.from);
+        // Brought into view only when it's off screen: scrolling it into view scrolls its cell too (a link wider than
+        // its cell), which is the kind of move this looks for.
+        const vp = page.viewportSize();
+        let r = await locate(page, st.click, st.app);
+        if (r && r.w && (r.y < 0 || r.y > vp.height || r.x < 0 || r.x > vp.width)) { await page.evaluate(([m, a]) => window.d1.reveal(m, a), [st.click, st.app]); await sleep(150); r = await locate(page, st.click, st.app); }
+        if (!r || !r.w) continue;
+        await page.evaluate(a => {
+          const d = window.d1.doc(a), w = d.defaultView; window.__d1shift = null;
+          d.addEventListener('mousedown', ev => {
+            const el = ev.target.closest('a,button,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=row]') || ev.target, at = window.d1.state.states[a];
+            // Within what holds it (its cell, row or item, else a box that clips it): the page around it may move as
+            // the next screen comes in (the real product's frames); the control moving inside its own cell is the jump.
+            const up = test => { for (let p = el.parentElement, i = 0; p && p !== d.body && i < 8; p = p.parentElement, i++) if (test(p)) return p; return null; };
+            const box = up(p => /^(td|th|li)$/.test(p.localName) || /^(gridcell|cell|listitem|option|columnheader|rowheader)$/.test(p.getAttribute('role') || ''))
+              || up(p => { const cs = w.getComputedStyle(p); return cs.overflowX !== 'visible' || cs.overflowY !== 'visible'; }) || el.parentElement;
+            const rel = () => { const b = el.getBoundingClientRect(), c = box ? box.getBoundingClientRect() : { x: 0, y: 0 }; return { x: b.x - c.x, y: b.y - c.y }; };
+            const b0 = rel(), s = window.__d1shift = { max: 0, dx: 0, dy: 0 };
+            const tick = () => { if (!el.isConnected || (box && !box.isConnected) || window.d1.state.states[a] !== at) return; const b = rel(), dx = b.x - b0.x, dy = b.y - b0.y; if (Math.hypot(dx, dy) > s.max) Object.assign(s, { max: Math.hypot(dx, dy), dx: Math.round(dx), dy: Math.round(dy) }); w.requestAnimationFrame(tick); };
+            w.requestAnimationFrame(tick);
+          }, { capture: true, once: true });
+        }, st.app);
+        await page.mouse.move(r.x, r.y, { steps: 3 }); await sleep(REST); await page.mouse.click(r.x, r.y);
+        await sleep(200); await idle(page);
+        const sh = await page.evaluate(() => window.__d1shift);
+        n++;
+        if (sh && sh.max > 2) { const msg = `${st.from}: clicking ${JSON.stringify(st.click).slice(0, 80)}: it moved ${sh.dx}, ${sh.dy} px in its cell before the next screen`; (known(msg) ? warn : bad).push(msg + (known(msg) ? ' (known: demo.json checks.known)' : '')); }
+      }
+    } finally { await page.context().close(); }
+    add('click-shift', 'Clicked controls stay put', bad.length ? 'fail' : warn.length ? 'warn' : n ? 'pass' : 'skip', [...bad, ...warn].join('\n') || (n ? `${n} path clicks` : 'no path click on screen'));
   } });
 
   tasks.push({ id: 'composer', deps: [], run: async () => {
@@ -766,7 +877,7 @@ try {
           if (!inScope(st)) continue;
           if (!S[st]) { bad.push(`${d.name}: no state for ${cp.base}`); continue; }
           await go(page, st); await page.mouse.move(vp.width - 1, vp.height / 2);
-          const m = { ...d.ctl, frame: d.frame || undefined };
+          const m = { ...d.ctl, frame: d.frame || undefined, near: d.ctlRect || undefined };
           await page.evaluate(([m, a]) => window.d1.reveal(m, a), [m, cp.app]); await sleep(200);
           const ctl = await locate(page, m, cp.app);
           // Recorded on another take of the screen (a citation in an answer that changed): its menu needs recording again.
@@ -1191,7 +1302,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };

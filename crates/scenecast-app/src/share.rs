@@ -31,6 +31,8 @@ fn shared(rel: &str) -> bool {
     }
     !(first.starts_with('.')
         || first == "ai.json"
+        // What was redacted: it holds the originals (scenecast_build::redact).
+        || first == scenecast_build::redact::REDACT_JSON
         || first == "node_modules"
         || rel.ends_with(".log")
         || rel.ends_with(".DS_Store"))
@@ -83,6 +85,40 @@ fn files(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
 pub fn write(dir: &Path, file: &Path, made_by: &str) -> Result<(usize, u64), AppError> {
     let demo = crate::library::load(dir)?;
     let list = files(dir)?;
+    // Nothing the presenter redacted may travel in it, in any form: every file is searched before a byte is written.
+    let originals = scenecast_build::redact::Marks::for_demo(dir)
+        .map_err(|e| AppError::Invalid(e.to_string()))?
+        .originals();
+    if !originals.is_empty() {
+        let mut leaks = Vec::new();
+        for (rel, path) in &list {
+            // The path is an entry name in the ZIP too; the label stays generic so the error never repeats it.
+            leaks.extend(scenecast_build::redact::marks_in(
+                "a file name",
+                rel.as_bytes(),
+                &originals,
+            ));
+            leaks.extend(scenecast_build::redact::marks_in(
+                rel,
+                &fs::read(path)?,
+                &originals,
+            ));
+        }
+        let about = format!("{} {}", demo.id, demo.title);
+        leaks.extend(scenecast_build::redact::marks_in(
+            "scenecast.json",
+            about.as_bytes(),
+            &originals,
+        ));
+        if !leaks.is_empty() {
+            let shown: Vec<String> = leaks.iter().take(10).map(|l| l.to_string()).collect();
+            return Err(AppError::Invalid(format!(
+                "{} place(s) in the demo still have a redacted text, so it can't be shared (build again, or take it out of the file named): {}",
+                leaks.len(),
+                shown.join("; ")
+            )));
+        }
+    }
     // Written next to it under another name, then renamed: the file never shows half-written under its own name
     // (a 40 MB demo takes a few seconds, and someone could send it meanwhile).
     let part = file.with_extension(format!("{EXT}.part"));
@@ -300,6 +336,58 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".import")
         }));
+    }
+
+    #[test]
+    fn a_shared_demo_never_carries_what_was_redacted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::new(tmp.path().join("lib"));
+        let d = lib
+            .create(&NewDemo {
+                title: "Supplier delay".into(),
+                apps: vec![NewApp {
+                    id: "chat".into(),
+                    url: "https://chat.example.com/".into(),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        fs::write(
+            d.dir.join("redact.json"),
+            r#"{"text":[{"from":"Contoso 4471"}]}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(d.dir.join("data/snaps")).unwrap();
+        fs::write(d.dir.join("data/snaps/a.html"), "<p>Vefewof 4863</p>").unwrap();
+        let file = tmp.path().join("a.scenecast");
+        write(&d.dir, &file, "test").unwrap();
+        let names: Vec<String> = zip::ZipArchive::new(fs::File::open(&file).unwrap())
+            .unwrap()
+            .file_names()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.ends_with("redact.json")),
+            "{names:?}"
+        );
+        // An original left in any file (here the talk track): refused, naming where, never what; no file written.
+        fs::write(d.dir.join("script.md"), "Ask about CONTOSO 4471.").unwrap();
+        let file = tmp.path().join("b.scenecast");
+        let err = write(&d.dir, &file, "test").unwrap_err().to_string();
+        assert!(
+            err.contains("script.md:10") && !err.to_lowercase().contains("contoso"),
+            "{err}"
+        );
+        assert!(!file.exists() && !tmp.path().join("b.scenecast.part").exists());
+        fs::remove_file(d.dir.join("script.md")).unwrap();
+        // An original in a file's name: refused the same way, and the error doesn't repeat the name.
+        fs::write(d.dir.join("data/snaps/Contoso 4471.html"), "<p>ok</p>").unwrap();
+        let err = write(&d.dir, &file, "test").unwrap_err().to_string();
+        assert!(
+            err.contains("a file name") && !err.to_lowercase().contains("contoso"),
+            "{err}"
+        );
+        assert!(!file.exists());
     }
 
     #[test]
