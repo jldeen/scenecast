@@ -45,14 +45,30 @@ export function scanLayout(app, clipVerdict) {
       const over = e.scrollHeight - ch, side = e.scrollWidth - cw;
       if (over <= 4 && side <= 4) continue;
       const cs = win.getComputedStyle(e);
-      const v = clipVerdict({ over, side, overflowX: cs.overflowX, overflowY: cs.overflowY, style: e.getAttribute('style') || '', lineClamp: cs.webkitLineClamp, ellipsis: cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap', hidden: cs.visibility === 'hidden' || +cs.opacity < 0.05 });
+      // Overflow visible and taller inside than out: is the height its content's, or set (a stylesheet rule, a written
+      // height)? Let go of it for a moment: a set height lets the box grow.
+      let constrained = false;
+      if (cs.overflowY === 'visible' && over > 4) {
+        const h = e.style.getPropertyValue('height'), hp = e.style.getPropertyPriority('height'), mh = e.style.getPropertyValue('max-height'), mhp = e.style.getPropertyPriority('max-height');
+        e.style.setProperty('height', 'auto', 'important'); e.style.setProperty('max-height', 'none', 'important');
+        constrained = e.clientHeight >= e.scrollHeight - 4 && e.clientHeight > ch + 4;
+        e.style.setProperty('height', h, hp); e.style.setProperty('max-height', mh, mhp);
+        if (!e.getAttribute('style')) e.removeAttribute('style');
+      }
+      const v = clipVerdict({ over, side, constrained, overflowX: cs.overflowX, overflowY: cs.overflowY, style: e.getAttribute('style') || '', lineClamp: cs.webkitLineClamp, ellipsis: cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap', hidden: cs.visibility === 'hidden' || +cs.opacity < 0.05 });
       if (!v) continue;
       const { hy, hx, spills } = v;
       // Its height from the capture: written on it, or on a parent it fills (a virtualized row the app had measured).
       let frozen = v.frozen;
       for (let a = e.parentElement, k = 0; !frozen && a && k < 3; a = a.parentElement, k++) frozen = /(^|;)\s*(height|max-height)\s*:\s*[\d.]+px/.test(a.getAttribute('style') || '') && Math.abs(a.clientHeight - ch) <= 2;
       const r = e.getBoundingClientRect();
-      if (r.bottom + oy < 0 || r.top + oy > H || r.right + ox < 0 || r.left + ox > W) continue;
+      // Off the window: checked all the same when a pane around it scrolls (a card further up the chat), since she
+      // can scroll it into view.
+      if (r.bottom + oy < 0 || r.top + oy > H || r.right + ox < 0 || r.left + ox > W) {
+        let reach = false;
+        for (let a = e.parentElement; a && !reach; a = a.parentElement) { const acs = win.getComputedStyle(a); reach = /auto|scroll/.test(acs.overflowY + acs.overflowX) && (a.scrollHeight > a.clientHeight + 1 || a.scrollWidth > a.clientWidth + 1); }
+        if (!reach) continue;
+      }
       // Only what's cut shows: text below or beside the box that would draw if it weren't clipped.
       let cut = '';
       const tw = d.createTreeWalker(e, NodeFilter.SHOW_TEXT);
@@ -93,15 +109,17 @@ export function scanLayout(app, clipVerdict) {
 
 // Whether a box clips what's in it, from what the page computes for it: null, or which way it clips (hy, hx), whether
 // its height came from the capture (frozen: a px height or max-height written on the box, as a measured list row or a
-// card the capture sized has) and whether it spills (that height with the overflow visible: what's past it draws over
-// whatever comes next). A box that scrolls (auto, scroll) doesn't clip: she scrolls it. Line clamps and one-line
+// card the capture sized has) and whether it spills (a set height, `constrained` when a stylesheet rule set it, with
+// the overflow visible: what's past it draws over whatever comes next). A box that scrolls (auto, scroll) doesn't clip: she scrolls it. Line clamps and one-line
 // ellipses are cut on purpose.
-export function clipVerdict({ over, side, overflowX, overflowY, style = '', lineClamp, ellipsis, hidden }) {
+export function clipVerdict({ over, side, constrained = false, overflowX, overflowY, style = '', lineClamp, ellipsis, hidden }) {
   if (hidden || (lineClamp && lineClamp !== 'none') || ellipsis) return null;
   const px = /(^|;)\s*(height|max-height)\s*:\s*[\d.]+px/.test(style);
   let hy = overflowY === 'hidden' || overflowY === 'clip';
   const hx = overflowX === 'hidden' || overflowX === 'clip';
-  const spills = !hy && overflowY === 'visible' && over > 4 && px;
+  // Overflow visible with a set height (written on it, or a stylesheet rule: a capture's class colliding with the
+  // screen's, as Teams' .dt gave the message list 3.2rem): what's past it draws over whatever comes next.
+  const spills = !hy && overflowY === 'visible' && over > 4 && (px || constrained);
   if (spills) hy = true;
   if (!((hy && over > 4) || (hx && side > 4))) return null;
   return { hy, hx, frozen: px, spills };

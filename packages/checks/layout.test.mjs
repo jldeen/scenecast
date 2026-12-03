@@ -49,6 +49,10 @@ test('clips: a card taller than a box the capture sized fails even at the record
   assert.equal(clipVerdict({ over: 0, side: 0, overflowX: 'hidden', overflowY: 'hidden' }), null);
   // A row with a measured height and its overflow visible spills over the next one.
   assert.equal(clipVerdict({ over: 120, side: 0, overflowX: 'visible', overflowY: 'visible', style: 'height: 96px' }).spills, true);
+  // A stylesheet rule's height (Teams' message list given .dt's 3.2rem by a capture's colliding class): the cards spill.
+  assert.equal(clipVerdict({ over: 3494 - 51, side: 0, constrained: true, overflowX: 'visible', overflowY: 'visible' }).spills, true);
+  // A box as tall as its content isn't constrained; its absolutely placed insides are its own business.
+  assert.equal(clipVerdict({ over: 40, side: 0, constrained: false, overflowX: 'visible', overflowY: 'visible' }), null);
   // Line clamps and one-line ellipses are cut on purpose.
   assert.equal(clipVerdict({ over: 40, side: 0, overflowX: 'hidden', overflowY: 'hidden', lineClamp: '2' }), null);
 });

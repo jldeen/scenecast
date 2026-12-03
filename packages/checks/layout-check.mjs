@@ -52,7 +52,12 @@ async function openAt(size) {
   await page.goto(URLS); await page.waitForFunction(() => window.d1 && window.d1.state.active, null, { timeout: 60000 });
   return page;
 }
-const settle = page => page.evaluate(() => Promise.race([window.d1.idle(), new Promise(r => setTimeout(r, 20000))]));
+// Settled: the player idle, then the apps' CSS transitions run out (a nav collapsing as the window narrows was measured
+// part way and read as a box that didn't reflow).
+const settle = page => page.evaluate(() => Promise.race([
+  window.d1.idle().then(() => Promise.all(Object.keys(window.d1.state.states).flatMap(a => { const d = window.d1.doc(a); return d && d.getAnimations ? d.getAnimations().filter(x => x.constructor.name === 'CSSTransition').map(x => x.finished.catch(() => {})) : []; }))),
+  new Promise(r => setTimeout(r, 20000)),
+]));
 async function arrive(page, id) {
   await page.evaluate(([a, s]) => window.d1.go(a, s), [S[id].app, id]); await settle(page);
   const vp = await page.evaluate(() => [innerWidth, innerHeight]);
