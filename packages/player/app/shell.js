@@ -62,7 +62,15 @@ const hooks = { key: [], activate: [], jump: [] };
 const errors = [];
 const note = e => { errors.push(String(e && e.stack || e)); };
 // Captured maps that pan and zoom (flow.panZoom, pan-zoom.js).
-const pz = createPanZoom({ flow, frameKeyOf, note });
+// A map's captured view is for the pane at the window the screen was captured in: measured with the app's frame laid
+// out at that size for a moment (set and put back before anything is drawn).
+const pz = createPanZoom({ flow, frameKeyOf, note, recorded: (app, doc, measure) => {
+  const vp = snapVps.get((S[app.state] || {}).snap), f = app.iframe;
+  if (!vp || !f || (Math.abs(f.clientWidth - vp[0]) < 1 && Math.abs(f.clientHeight - vp[1]) < 1)) return measure();
+  const w = f.style.width, h = f.style.height, mw = f.style.maxWidth, mh = f.style.maxHeight;
+  f.style.width = vp[0] + 'px'; f.style.height = vp[1] + 'px'; f.style.maxWidth = 'none'; f.style.maxHeight = 'none';
+  try { return measure(); } finally { f.style.width = w; f.style.height = h; f.style.maxWidth = mw; f.style.maxHeight = mh; }
+} });
 
 // ---- loading and preparing documents -------------------------------------------------------------------------
 let loads = 0;
@@ -1614,6 +1622,29 @@ function baseAnchor(p) {
   else { tx = side === 'right' ? P.x + ox - aw : P.x + ox; ty = across(parts[1], P.y, P.h, ah, oy); }
   return { P, T: { x: tx, y: ty, w: aw, h: ah }, placement: side + (align !== 'center' ? '-' + align : '') };
 }
+// Whether an element is whole on screen: inside every pane that scrolls around it and the window.
+function inView(el) {
+  const r = el.getBoundingClientRect(), W = el.ownerDocument.defaultView;
+  if (r.top < 0 || r.left < 0 || r.bottom > W.innerHeight || r.right > W.innerWidth) return false;
+  for (let a = el.parentElement; a && a !== el.ownerDocument.body; a = a.parentElement) {
+    const cs = W.getComputedStyle(a);
+    if (!/auto|scroll|hidden/.test(cs.overflowY + cs.overflowX)) continue;
+    const ar = a.getBoundingClientRect();
+    if (r.top < ar.top - 1 || r.bottom > ar.bottom + 1 || r.left < ar.left - 1 || r.right > ar.right + 1) return false;
+  }
+  return true;
+}
+// Scrolls the panes around an element up or down (never sideways) until it's in each, with a little room.
+function revealY(el) {
+  const W = el.ownerDocument.defaultView;
+  for (let a = el.parentElement; a; a = a.parentElement) {
+    const cs = W.getComputedStyle(a), root = a === el.ownerDocument.scrollingElement;
+    if (!root && !/auto|scroll/.test(cs.overflowY)) continue;
+    const r = el.getBoundingClientRect(), ar = root ? { top: 0, bottom: W.innerHeight } : a.getBoundingClientRect();
+    if (r.bottom > ar.bottom) a.scrollTop += Math.min(r.bottom - ar.bottom + 8, r.top - ar.top);
+    else if (r.top < ar.top) a.scrollTop -= ar.top - r.top + 8;
+  }
+}
 // Popups open in a capture: Base UI's (data-side, with the anchor's size) and Floating UI or Popper's
 // (data-popper-placement: Fluent's popovers and menus, placed by translate).
 const CAPTURED_POP = '[data-side][data-open], [data-popper-placement]';
@@ -1672,17 +1703,56 @@ function floatCaptured(app) {
   }
   for (const p of pops) {
     if (p.__d1f.snap !== snap || !p.__d1f.q || !p.__d1f.t || !p.__d1f.t.isConnected) continue;
+    // Its control out of view in a shorter window (below the fold of a dialog's pane): brought into view once, as
+    // opening it does in the app, so the popup has its control to sit against.
+    if (!p.__d1f.shown) { p.__d1f.shown = true; if (!inView(p.__d1f.t)) revealY(p.__d1f.t); }
     // Fluent sizes a popup to its control (matchTargetSize) on every layout; the control here is its own width.
     if (p.style.getPropertyValue('--fui-match-target-size')) p.style.setProperty('--fui-match-target-size', p.__d1f.t.getBoundingClientRect().width + 'px');
     hvPlace({ el: p.__d1f.t, doc, portals: [{ q: p.__d1f.q, node: p }] });
   }
 }
 
+// A width the capture wrote on a part (a pane she had dragged to 480 px) is the window's of the time: in a narrower one
+// the part runs past its row and the page scrolls sideways. The app keeps such a pane inside the room it has; so does
+// this, with a max-width at its parent's edge, taken off again first on every layout so it grows back.
+function fitWidths(doc, gen) {
+  const W = doc.defaultView, key = `${W.innerWidth}x${W.innerHeight}:${gen}:${doc.body && doc.body.__d1band}`;
+  if (doc.__d1fit === key) return;
+  doc.__d1fit = key;
+  const els = [...doc.querySelectorAll('[style*="width"]')].filter(e => /(^|;)\s*width\s*:\s*[\d.]+px/.test(e.getAttribute('style') || ''));
+  for (const e of els) if (e.__d1mw !== undefined) { e.style.maxWidth = e.__d1mw; delete e.__d1mw; }
+  for (const e of els) {
+    const p = e.parentElement; if (!p || e === doc.body) continue;
+    const r = e.getBoundingClientRect(), pr = p.getBoundingClientRect(), pcs = W.getComputedStyle(p);
+    if (r.width < 40 || /auto|scroll/.test(pcs.overflowX)) continue;
+    const room = Math.min(pr.right - parseFloat(pcs.paddingRight || 0), W.innerWidth) - r.left;
+    if (r.right <= Math.min(pr.right, W.innerWidth) + 1 || room < 40) continue;
+    e.__d1mw = e.style.maxWidth; e.style.maxWidth = Math.floor(room) + 'px';
+  }
+  fitResizeGroups(doc);
+}
+// Fluent's ResizeGroup (Word's status bar, Office command bars) measures its row and drops items until it fits, which
+// a capture can't do. Here, in a group whose row runs past its edge, the items with the longest labels go first
+// (Give Feedback to Microsoft) until it fits; they come back when the window has room.
+function fitResizeGroups(doc) {
+  for (const e of doc.querySelectorAll('[data-d1-rg]')) { e.style.display = e.__d1rg || ''; e.removeAttribute('data-d1-rg'); }
+  const W = doc.defaultView;
+  for (const g of doc.querySelectorAll('[class*="resizeGroup"], .ms-ResizeGroup')) {
+    const over = () => [g, ...g.querySelectorAll('*')].find(x => x.clientWidth > 40 && x.scrollWidth > x.clientWidth + 1 && /hidden|clip/.test(W.getComputedStyle(x).overflowX));
+    for (let i = 0, row = over(); row && i < 12; i++, row = over()) {
+      const items = [...row.querySelectorAll('button, [role=button], [role=status], [aria-live]')].filter(b => b.offsetWidth > 0 && !b.parentElement.closest('button, [role=button]'));
+      const b = items.sort((x, y) => (y.innerText || '').trim().length - (x.innerText || '').trim().length)[0];
+      if (!b || !(b.innerText || '').trim()) break;
+      b.__d1rg = b.style.display; b.style.display = 'none'; b.setAttribute('data-d1-rg', '');
+    }
+  }
+}
 function applyLayout(app) {
   if (app.tg && Object.keys(app.tg).length && app.tgGen !== app.morphGen) { tgReapply(app); app.tgGen = app.morphGen; }
   for (const h of hvState(app).on) hvPlace(h);
   for (const r of clkState(app).open) hvPlace(r.place);
   if (!app.state || S[app.state]?.fallback) return;
+  try { for (const d of docsOf(app.iframe.contentDocument)) { pz.resize(app, d); fitWidths(d, app.morphGen); } } catch (e) { note(e); }
   floatCaptured(app);
   const L = layoutOf(app.id) || {};
   const doc = app.iframe.contentDocument;

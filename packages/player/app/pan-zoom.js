@@ -60,6 +60,16 @@ export function fitScale(entry, pane, content) {
   return Math.min(pane.w / content.w, pane.h / content.h) * entry.fit;
 }
 
+// A view made for one pane size, for another: the part of the map that showed shows whole, scaled by the smaller of the
+// two ratios about the pane's middle, as the app's "Fit map to view" fits the map when its window changes. The fitted
+// scale moves with it (fit × the same ratio), so the zoom relative to it, which the rules go by, stays the same.
+export function refit(view, from, to) {
+  if (!from.w || !from.h || (Math.abs(from.w - to.w) < 1 && Math.abs(from.h - to.h) < 1)) return view;
+  const k = view.k * Math.min(to.w / from.w, to.h / from.h);
+  const cx = (from.w / 2 - view.x) / view.k, cy = (from.h / 2 - view.y) / view.k;
+  return { k, x: to.w / 2 - cx * k, y: to.h / 2 - cy * k };
+}
+
 // Zoom by factor around a point in the pane, clamped to the entry's limits (× the fitted scale).
 export function zoomAt(view, factor, px, py, entry, fit = 1) {
   const lo = (entry.min ?? 0) * fit, hi = (entry.max ?? Infinity) * fit;
@@ -96,7 +106,8 @@ export function counterScale(entry, rel, k) {
 
 // ---- in the replica ---------------------------------------------------------------------------------------------
 // The player's side: one per replica. frameKeyOf: which frame a document is (null: the app's own page).
-export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
+// recorded(app, doc, measure): measure() run with the app laid out at the size its screen was captured at.
+export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (app, doc, measure) => measure() }) {
   const entries = (flow.panZoom || []).map((e, i) => ({ ...e, i }));
   const forApp = (app, doc) => entries.filter(e => e.app === app.id && (e.frame || null) === frameKeyOf(doc) && (!e.states || e.states.includes(app.state)));
 
@@ -110,8 +121,12 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
     const svg = el.namespaceURI === 'http://www.w3.org/2000/svg';
     const view = parseView(svg ? el.getAttribute('transform') : el.style.transform);
     if (!view) return null;
-    const fit = fitScale(e, { w: pane.clientWidth, h: pane.clientHeight }, { w: el.offsetWidth || (e.size || [])[0], h: el.offsetHeight || (e.size || [])[1] });
-    st = { el, pane, svg, view, initial: { ...view }, fit, held: (e.rules || []).map(r => !!(r.hold && doc.querySelector(r.hold))), engaged: false };
+    const content = { w: el.offsetWidth || (e.size || [])[0], h: el.offsetHeight || (e.size || [])[1] };
+    const size = { w: pane.clientWidth, h: pane.clientHeight };
+    // The captured view was made for the pane at the captured window's size: here it's fitted to this one.
+    const rec = recorded(app, doc, () => ({ w: pane.clientWidth, h: pane.clientHeight }));
+    const view1 = refit(view, rec, size), fit = fitScale(e, rec, content) * (view1.k / view.k);
+    st = { el, pane, svg, view: view1, initial: { ...view1 }, fit, content, size, refitted: view1 !== view, held: (e.rules || []).map(r => !!(r.hold && doc.querySelector(r.hold))), engaged: false };
     all.st.set(e.i, st);
     return st;
   }
@@ -185,14 +200,30 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
   const emptyAt = (target, e) => !!(e.empty && target && target.closest && target.closest(e.pane) && !target.closest(CONTROL));
 
   return {
-    // On arrival: a screen with its own view (views) comes zoomed and moved that way, its rules applied.
+    // On arrival: a screen with its own view (views) comes zoomed and moved that way, its rules applied; one captured
+    // in a window of another size comes fitted to this one.
     land(app, doc) {
       for (const e of forApp(app, doc)) {
-        const v = e.views && e.views[app.state]; if (!v) continue;
+        const v = e.views && e.views[app.state];
         const st = stateOf(app, doc, e); if (!st) continue;
+        if (!v) { if (st.refitted) try { apply(doc, e, st); } catch (x) { note(x); } continue; }
         if (v.zoom) st.view = zoomAt(st.view, v.zoom, st.pane.clientWidth / 2, st.pane.clientHeight / 2, { min: 0, max: Infinity });
         st.view = { ...st.view, x: st.view.x + (v.dx || 0), y: st.view.y + (v.dy || 0) };
         st.initial = { ...st.view };
+        try { apply(doc, e, st); } catch (x) { note(x); }
+      }
+    },
+    // The window changed (a display plugged in, the zoom): each map on the screen keeps its relative zoom and the point
+    // at its middle, fitted to the pane's new size.
+    resize(app, doc) {
+      for (const e of forApp(app, doc)) {
+        const all = app.pz && app.pz.gen === app.morphGen && app.pz.doc === doc ? app.pz : null;
+        const st = all && all.st.get(e.i); if (!st || !st.el.isConnected) continue;
+        const size = { w: st.pane.clientWidth, h: st.pane.clientHeight };
+        if (Math.abs(size.w - st.size.w) < 1 && Math.abs(size.h - st.size.h) < 1) continue;
+        const s = Math.min(size.w / st.size.w, size.h / st.size.h);
+        st.view = refit(st.view, st.size, size); st.initial = refit(st.initial, st.size, size);
+        st.fit *= s; st.size = size;
         try { apply(doc, e, st); } catch (x) { note(x); }
       }
     },

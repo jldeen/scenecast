@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseView, viewTransform, zoomAt, wheelFactor, ruleT, fill, fitScale, counterScale, createPanZoom } from './app/pan-zoom.js';
+import { parseView, viewTransform, zoomAt, wheelFactor, ruleT, fill, fitScale, counterScale, createPanZoom, refit } from './app/pan-zoom.js';
 
 test('reads and writes translate(x, y) scale(k), in a style or an SVG transform', () => {
   assert.deepEqual(parseView('translate(-84px, -50px) scale(0.75)'), { x: -84, y: -50, k: 0.75 });
@@ -83,4 +83,16 @@ test('a screen comes with its own view; All agents and empty space put a zoom ba
   flow.panZoom[0].empty = { as: { sel: 'button[aria-label="Zoom out"]' } };
   const pz2 = createPanZoom({ flow, frameKeyOf: () => null });
   assert.deepEqual(pz2.empty({ target: m.empty }, { ...app, morphGen: 2 }, m.doc).as, { sel: 'button[aria-label="Zoom out"]' });
+});
+
+test('refit: a view made for a wider pane shows the same part of the map in a narrower one', () => {
+  // Waypoint's map zoomed into Caldova IQ, captured in a 1118×500 pane, shown in a 706×500 one (a 1512×982 display at 2x).
+  const v = { x: -84, y: -90, k: 0.75 }, from = { w: 1118, h: 500 }, to = { w: 706, h: 500 };
+  const r = refit(v, from, to);
+  assert.ok(Math.abs(r.k - 0.75 * 706 / 1118) < 1e-9);
+  // The map's point at the middle stays at the middle.
+  const mid = (p, view) => [(p.w / 2 - view.x) / view.k, (p.h / 2 - view.y) / view.k];
+  mid(to, r).forEach((c, i) => assert.ok(Math.abs(c - mid(from, v)[i]) < 1e-9));
+  // The same size: untouched.
+  assert.equal(refit(v, from, { ...from }), v);
 });
