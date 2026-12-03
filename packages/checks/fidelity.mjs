@@ -2,7 +2,7 @@
 // warns, or is left to a person (manual). Writes .out/fidelity.json and .out/fidelity.md; exits 1 on any failure.
 //   node checks/fidelity.mjs --demo <dir> [--quick] [--states id,id] [--url …] [--skip id,id] [--only id,id]
 //                            [--speed 10] [--jobs N]
-// Items: secrets, render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, pan-zoom, groups, chips,
+// Items: secrets, render, two-run, light, transitions, composer, keys, walk, lists, zoom, clicks, drags, pan-zoom, groups, chips,
 // reset, hovers, notes (the presenter guide), contact-sheet, then the manual ones. The replica server is started for the
 // run on a free port if the demo's isn't up.
 // Fast: the items run at the same time (--jobs pages at once), on a clock --speed times faster (the replica's
@@ -27,6 +27,7 @@ import { comparePngs, luminance } from './compare.mjs';
 import { textOverlaps } from './overlap.mjs';
 import { focusLands } from './lands.mjs';
 import { offBoxes, describeOff } from './popover-place.mjs';
+import { MOD, idle, stateOf, locate, clickOn, focusIn } from './drive.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -35,7 +36,6 @@ let URL = arg(args, '--url', demo.url);
 const fileBase = new globalThis.URL(URL).protocol === 'file:' ? new globalThis.URL('.', URL).href : null;
 const QUICK = args.includes('--quick');
 const SPEED = +arg(args, '--speed', 10);
-const MOD = process.platform === 'win32' ? 'Control+Alt+' : 'Alt+';
 const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
 const T_START = Date.now();
 const skip = new Set((arg(args, '--skip', '') || '').split(',').filter(Boolean));
@@ -119,17 +119,7 @@ function cloneFiles(dir) {
 }
 const freePort = () => new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const shards = (list, n) => { const k = Math.max(1, Math.min(n, list.length)); return Array.from({ length: k }, (_, i) => list.filter((_, j) => j % k === i)); };
-const idle = page => page.evaluate(() => window.d1.idle());
 const go = async (page, st) => { await page.evaluate(([a, s]) => window.d1.go(a, s), [S[st].app, st]); await idle(page); await sleep(150); };
-const stateOf = async (page, app) => (await page.evaluate(() => window.d1.state)).states[app];
-const locate = (page, m, app) => page.evaluate(([m, app]) => window.d1.locate(m, app), [m, app]);
-async function clickOn(page, m, app) {
-  let r = await locate(page, m, app);
-  for (let i = 0; r && i < 10 && (r.y < 10 || r.y > page.viewportSize().height - 10); i++) { await page.mouse.move(page.viewportSize().width / 2, page.viewportSize().height / 2); await page.mouse.wheel(0, r.y - page.viewportSize().height / 2); await sleep(300); r = await locate(page, m, app); }
-  if (!r || !r.w) return false;
-  await page.mouse.move(r.x, r.y, { steps: 3 }); await sleep(80); await page.mouse.click(r.x, r.y); return true;
-}
-const focusIn = async (page, m, app) => { if (!(await page.evaluate(([m, a]) => window.d1.focused(m, a), [m, app]))) return clickOn(page, m, app); return true; };
 const streamTo = t => t.stream ? (flow.streams[t.stream] || {}).to : t.to;
 // The page's markup in short (an app, or one of its frames), to see it's back as it was. A style attribute is
 // read without its spaces: Playwright's screenshot hides the caret in the focused field's inline style and puts
@@ -558,6 +548,19 @@ try {
       add('keys', 'Presenter keys (⌥0–9, app keys)', bad.length ? 'fail' : 'pass', bad.length ? bad.join('\n') : `${Math.min(10, flow.beats.length)} beats, ${flow.apps.filter(x => x.key).length} app keys`);
       await page.context().close();
     }
+  } });
+
+  tasks.push({ id: 'walk', deps: [], run: async () => {
+    // ---- walk: the replica used as a presenter uses it, real mouse and keyboard only (walk.mjs): the path from a
+    // cold start, every control on its screens, the ways out of what she opens, and the composer from every way in.
+    // In --quick, controls and exits on the changed screens only (the path and the composer every time).
+    if (!want('walk')) return;
+    const a = ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--jobs', String(JOBS)];
+    if (QUICK) a.push(...(SCOPE.size ? ['--states', [...SCOPE].join(',')] : ['--parts', 'walk,composer']));
+    const r = await node('checks/walk.mjs', a);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'walk', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep) return add('walk', 'Presenter walk (real mouse and keyboard)', 'fail', r.out.slice(-1500));
+    add('walk', 'Presenter walk (real mouse and keyboard)', rep.pass ? 'pass' : 'fail', `${rep.summary} (walk/report.md)` + (rep.pass ? '' : '\n' + rep.failures.slice(0, 60).map(f => f.line).join('\n') + (rep.failures.length > 60 ? `\n… ${rep.failures.length - 60} more in walk/report.md` : '')));
   } });
 
   tasks.push({ id: 'focus', deps: [], run: async () => {
@@ -1182,7 +1185,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };
