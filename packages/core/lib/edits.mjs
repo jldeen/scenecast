@@ -23,6 +23,9 @@ export function compileEdits(edits) {
     re: new RegExp(e.remove ? textRe(e.remove) + '\\s?' : e.whole ? wholeRe(e.replace[0]) : textRe(e.replace[0]), 'g'),
   }));
 }
+// The wording edits only (replace, remove): what a focus point's or a step's words go through. A dropRow takes rows
+// out of a page; on words it would just empty them.
+export const compileWording = edits => compileEdits(edits).filter(e => e.replace || e.remove);
 // Applies the edits that apply to a capture (id: a snap id, or null for stream frames and hover data).
 export function applyEdits(text, compiled, id = null) {
   for (const e of compiled) {

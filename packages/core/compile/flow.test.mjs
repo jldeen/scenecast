@@ -50,6 +50,8 @@ test('focus points follow wording and date edits', async () => {
   assert.equal(only[0].find, 'The earliest is due Friday.');
   assert.equal(only[1].union[0], 'due Monday');
   assert.equal(points[0].find, 'The earliest is due Friday.');
+  // A dropRow takes rows out of pages; it leaves a point's words alone.
+  assert.equal(focusAfterEdits([{ id: 'p', states: ['a'], find: 'Expert' }], [{ dropRow: 'Expert' }], states)[0].find, 'Expert');
 });
 
 test('a newer take (Record again) replaces the demo\'s copy of the recording', async t => {
@@ -124,4 +126,7 @@ test('a renamed control is clicked by its new name, in the path and in each stat
   assert.equal(flow.states.start.on[0].click.text, 'Contract Policy Expert - 1 Baseline');
   assert.equal(flow.path[1].click.text, 'Contract Policy Expert - 1 Baseline');
   assert.equal(flow.states.start.on[1].hover.name, 'Run 5', 'an edit for another screen leaves it');
+  const dropped = { edits: [{ dropRow: 'Expert' }], states: { s: { snap: 's', on: [{ click: { text: 'Expert' } }] } }, path: [] };
+  targetsAfterEdits(dropped);
+  assert.equal(dropped.states.s.on[0].click.text, 'Expert', 'a dropRow leaves a target\'s words');
 });

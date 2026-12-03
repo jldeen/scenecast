@@ -13,7 +13,7 @@ import { mergeFocus } from '@stuntdouble/player/app/focus-order.js';
 import { plainLabels } from '../lib/beats.mjs';
 import { writeRecordingNotes } from '../lib/notes.mjs';
 import { readEditorOverrides, applyEditorOverrides, readFocusJson } from '../lib/overrides.mjs';
-import { compileEdits } from '../lib/edits.mjs';
+import { compileWording } from '../lib/edits.mjs';
 import { flowPacks } from '@stuntdouble/apps/build.mjs';
 
 export async function compileFlow(demo, { fromRaw = false } = {}) {
@@ -195,7 +195,7 @@ export async function finishFlow(demo, flow, rec) {
 // Every click, hover or type target's words (text, name) in the path and in each state's transitions, through the
 // edits that apply to its screen (all of them for the path's steps, which name no screen of their own).
 export function targetsAfterEdits(flow) {
-  const compiled = compileEdits(flow.edits);
+  const compiled = compileWording(flow.edits);
   const apply = (t, snap) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, e.to); } return t; };
   const fix = (step, snap) => { for (const k of ['click', 'hover', 'type', 'dblclick']) { const c = step && step[k]; if (!c || typeof c !== 'object') continue; for (const f of ['text', 'name']) if (typeof c[f] === 'string') c[f] = apply(c[f], snap); } };
   for (const s of Object.values(flow.states || {})) for (const on of s.on || []) fix(on, s.snap);
@@ -204,7 +204,7 @@ export function targetsAfterEdits(flow) {
 }
 
 export function focusAfterEdits(points, edits, states) {
-  const compiled = compileEdits(edits);
+  const compiled = compileWording(edits);
   return points.map(p => {
     const snaps = (p.states || []).map(id => states[id] && states[id].snap).filter(Boolean);
     const apply = t => { for (const e of compiled) { if (e.in && !snaps.some(id => e.in.includes(id))) continue; t = t.replace(e.re, e.to); } return t; };
