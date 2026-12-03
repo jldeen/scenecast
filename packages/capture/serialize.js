@@ -119,7 +119,9 @@ async (opts) => {
     if (isInput) {
       const t = (el.type || '').toLowerCase();
       if (t === 'checkbox' || t === 'radio') { if (el.checked) s += ' checked=""'; if (el.indeterminate) s += ' data-d1-indeterminate=""'; }
-      else if (t !== 'password' && t !== 'file' && el.value) s += ' value="' + escAttr(el.value) + '"';
+      // A hidden input shows nothing; its value is the page's form state (SharePoint's Word host keeps an access token
+      // and download codes there), never kept.
+      else if (t !== 'password' && t !== 'file' && t !== 'hidden' && el.value) s += ' value="' + escAttr(el.value) + '"';
     }
     if (tag === 'option' && el.selected) s += ' selected=""';
     if (el.scrollTop || el.scrollLeft) s += ' data-d1-scroll="' + Math.round(el.scrollTop) + ',' + Math.round(el.scrollLeft) + '"';
