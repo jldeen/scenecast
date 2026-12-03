@@ -194,7 +194,7 @@ export async function finishFlow(demo, flow, rec) {
 
 // Every click, hover, type, enter or clear target's words (text, textStarts, name, label, and the attribute values in
 // its selector: button[aria-label="Old"]) in the path and in each state's transitions, through the edits that apply
-// to its screen.
+// to its screen. A path step's checkpoint is where it lands: its target is on the screen of the checkpoint before it.
 export function targetsAfterEdits(flow) {
   const compiled = compileWording(flow.edits);
   const apply = (t, snap) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, () => e.to); } return t; };
@@ -208,7 +208,7 @@ export function targetsAfterEdits(flow) {
   };
   for (const s of Object.values(flow.states || {})) for (const on of s.on || []) fix(on, s.snap);
   let snap = null;
-  for (const step of flow.path || []) { if (step.checkpoint && flow.states && flow.states[step.checkpoint]) snap = flow.states[step.checkpoint].snap; fix(step, snap); }
+  for (const step of flow.path || []) { fix(step, snap); if (step.checkpoint && flow.states && flow.states[step.checkpoint]) snap = flow.states[step.checkpoint].snap; }
 }
 
 export function focusAfterEdits(points, edits, states) {

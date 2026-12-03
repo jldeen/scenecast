@@ -133,6 +133,11 @@ test('a renamed control is clicked by its new name, in the path and in each stat
   assert.deepEqual(words.path, [
     { click: { sel: 'button[aria-label="New name"]', label: 'New name' } }, { hover: { textStarts: 'New name is' } },
     { enter: { sel: "[title='New name']", text: 'New name' } }, { clear: { name: 'New name' } }]);
+  // A step's checkpoint is where it lands: its target is on the screen before (an edit for that screen applies).
+  const hop = { edits: [{ replace: ['Open', 'Launch'], in: ['a'] }, { replace: ['Open', 'Start'], in: ['b'] }], states: { a: { snap: 'a' }, b: { snap: 'b' } },
+    path: [{ checkpoint: 'a' }, { click: { text: 'Open' }, checkpoint: 'b' }, { click: { text: 'Open' } }] };
+  targetsAfterEdits(hop);
+  assert.deepEqual(hop.path.slice(1).map(s => s.click.text), ['Launch', 'Start']);
   const dropped = { edits: [{ dropRow: 'Expert' }], states: { s: { snap: 's', on: [{ click: { text: 'Expert' } }] } }, path: [] };
   targetsAfterEdits(dropped);
   assert.equal(dropped.states.s.on[0].click.text, 'Expert', 'a dropRow leaves a target\'s words');
