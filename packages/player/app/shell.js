@@ -1811,7 +1811,7 @@ async function goTo(app, stateId, { scroll = 'target', keep } = {}) {
   app.keep = keep || null;
   if (S[stateId].fallback || S[app.state]?.fallback) {
     hvClear(app); clkClear(app);
-    app.state = stateId;
+    app.state = stateId; notePath(app);
     const state = S[stateId];
     const html = state.fallback ? '<!DOCTYPE html>' + fallbackDocument(state).documentElement.outerHTML : null;
     app.customElements = state.fallback ? [] : ((await getJson(snapRelated(state.snap, '.json')).catch(() => ({}))).customElements) || [];
@@ -1837,7 +1837,7 @@ async function goTo(app, stateId, { scroll = 'target', keep } = {}) {
   morphFrames(doc, S[stateId].snap, scroll, frames, later);
   restoreKeep(doc, kept);
   const prev = app.state;
-  app.state = stateId;
+  app.state = stateId; notePath(app);
   parsedSnaps.set(S[stateId].snap, parsedSnaps.get(S[stateId].snap) || target);
   applyLayout(app);
   for (const fn of later) await fn();
@@ -1963,6 +1963,7 @@ function activate(id) {
   if (!apps[id]) return;
   if (id !== active) for (const h of hooks.activate) h(id, active);
   active = id;
+  if (apps[id].state) notePath(apps[id]);
   for (const a of Object.values(apps)) a.iframe.classList.toggle('on', a.id === id);
   try { apps[id].iframe.contentWindow.focus(); } catch (e) {}
   autofocus(apps[id]);
@@ -1974,7 +1975,7 @@ async function loadApp(app, stateId) {
   hvClear(app); clkClear(app);
   // A fresh start (⌥0, a beat jump): panes, sections, flags and sizes as captured.
   clkState(app).sticky.clear(); grpState(app).open.clear(); app.flags = {}; app.tg = {}; app.sizes = {}; app.playing = null;
-  app.state = stateId; app.hover = null; app.subst = []; app.keep = null; app.morphGen = (app.morphGen || 0) + 1;
+  app.state = stateId; app.hover = null; app.subst = []; app.keep = null; app.morphGen = (app.morphGen || 0) + 1; notePath(app);
   const snap = S[stateId].snap;
   const state = S[stateId];
   app.customElements = state.fallback ? [] : ((await getJson(snapRelated(snap, '.json')).catch(() => ({}))).customElements) || [];
@@ -1991,6 +1992,7 @@ async function jump(n) {
   const b = flow.beats[n];
   if (!b) return;
   const my = ++gen;
+  { const i = (flow.path || []).findIndex(s => s.checkpoint === b.states[b.active]); pathAt = n === 0 || i < 0 ? 0 : i; }
   for (const h of hooks.jump) h(n);
   busy++;
   try {
@@ -2060,26 +2062,42 @@ async function typeAlong(app, ta) {
   await fill(app, ta.to ? ta.spec : undefined);
 }
 
-// ⌥N does the screen's next scripted step (a click, a fill + Enter, or a switch to the next app): the screen's own
-// `next`, else the recorded path's step after this screen (typing types the script, and the Enter after it sends).
+// ⌥N does the screen's next scripted step (a click, a fill + Enter, a key, or a switch to the next app): the screen's
+// own `next`, else the recorded path's step after this screen (typing types the script, and the Enter after it sends).
+// The path can show a screen more than once (a list, its drawer, the list again): where she is on it follows every
+// screen shown, by ⌥N, a click or a jump, so a screen's second visit takes its second next step. On a screen off the
+// path (a tab she clicked), ⌥N goes back to the path screen she left.
+let pathAt = 0;
+const pathIndex = (st, from) => { const p = flow.path || [], at = f => p.findIndex((s, k) => k >= f && s.checkpoint === st); const i = at(Math.max(0, from)); return i >= 0 ? i : at(0); };
+function notePath(app) { if (app.id !== active && active) return; const i = pathIndex(app.state, pathAt); if (i >= 0) pathAt = i; }
 function pathNext(app) {
-  const p = flow.path || [], i = p.findIndex(s => s.checkpoint === app.state);
-  if (i < 0 || i + 1 >= p.length) return null;
+  const p = flow.path || [], i = pathIndex(app.state, pathAt);
+  if (i < 0) { const back = p[pathAt]; return back && back.checkpoint && (S[back.checkpoint] || {}).app === app.id && back.checkpoint !== app.state ? { to: back.checkpoint } : null; }
+  if (i + 1 >= p.length) return null;
   const s = p[i + 1];
   if (s.app && s.app !== app.id) return { app: s.app };
   if (s.click) return { click: s.click };
   if (s.type) return { type: s.type, text: s.text, then: p[i + 2] && p[i + 2].enter ? p[i + 2].enter : null };
   if (s.enter) return { enter: s.enter };
+  if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
   return null;
 }
+// ⌥N presses while a step is still under way wait their turn (at most 3), instead of being dropped.
+let nextQueued = 0, nextTimer = null;
 async function next(app) {
-  if (busy) return;
+  if (busy) {
+    nextQueued = Math.min(3, nextQueued + 1);
+    if (!nextTimer) nextTimer = setInterval(() => { if (busy) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
+    return;
+  }
   const st = S[app.state] || {};
   const n = st.next || pathNext(app);
   if (!n) return;
   const doc = app.iframe.contentDocument;
   if (n.app) return activate(n.app);
   if (n.click) { const el = findEl(doc, n.click); if (el) el.click(); return; }
+  if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
+  if (n.to) { run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.type) {
     const el = findEl(doc, n.type); if (!el) return;
     const ta = scriptFor(app, el, doc);

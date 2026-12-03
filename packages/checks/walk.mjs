@@ -46,7 +46,7 @@ const URL0 = arg(args, '--url', demo.url);
 const SPEED = +arg(args, '--speed', 10);
 const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
 const CAP = args.includes('--no-cap') ? 0 : +arg(args, '--cap', 30);
-const PARTS = new Set(String(arg(args, '--parts', 'walk,reach,exits,composer')).split(','));
+const PARTS = new Set(String(arg(args, '--parts', 'walk,clicker,reach,exits,composer')).split(','));
 const OUT = arg(args, '--out', join(demo.out, 'walk'));
 const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
 const VP = demo.cfg.viewport;
@@ -188,6 +188,37 @@ async function walkPath() {
       const b = beatFor(wapp, want);
       if (b >= 0) { await page.keyboard.press(MOD + 'Digit' + b); await settle(page); await park(page); row.recovered = `⌥${b}`; }
       else derailed[wapp] = want;
+    }
+  });
+}
+
+// ---- 1b. the clicker: the whole path from a cold load with ⌥N alone, as she presents. Each press must bring up the
+// path's next screen (its app in front); a press that lands elsewhere (a loop back) or does nothing fails the step.
+const clicker = { pressed: 0, reached: 0, of: 0, stuck: null, steps: [] };
+async function walkClicker() {
+  await withPage(async page => {
+    await page.keyboard.press(MOD + 'Digit0'); await settle(page); await park(page);
+    const want = (flow.path || []).filter(s => s.checkpoint).map(s => ({ id: s.checkpoint, app: (S[s.checkpoint] || {}).app }));
+    clicker.of = want.length;
+    const now = async () => { const st = await page.evaluate(() => window.d1.state); return { app: st.active, id: st.states[st.active] }; };
+    let k = 0;
+    { const h = await now(); if (want[0] && h.id === want[0].id && h.app === want[0].app) { k = 1; clicker.reached = 1; } }
+    while (k < want.length) {
+      const before = await now();
+      await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++;
+      await settle(page);
+      const w = want[k];
+      await page.waitForFunction(([a, s]) => window.d1.state.active === a && window.d1.state.states[a] === s, [w.app, w.id], { timeout: SPEED > 1 ? 4000 : 15000, polling: 50 }).catch(() => {});
+      await settle(page);
+      const h = await now();
+      const ok = h.app === w.app && h.id === w.id;
+      clicker.steps.push({ press: clicker.pressed, from: before.id, want: w.id, on: h.id, ok });
+      if (!ok) {
+        clicker.stuck = { from: before.id, want: w.id, on: `${h.app}: ${h.id}`, what: h.id === before.id && h.app === before.app ? 'nothing happened' : 'it went somewhere else' };
+        fail('clicker', w.id, `⌥N from ${before.id}`, `${clicker.stuck.what}: on ${clicker.stuck.on}`);
+        break;
+      }
+      clicker.reached = ++k;
     }
   });
 }
@@ -354,6 +385,7 @@ const timed = (name, fn) => { const t = Date.now(); return fn().then(() => { par
 try {
   await Promise.all([
     PARTS.has('walk') && timed('walk', walkPath),
+    PARTS.has('clicker') && timed('clicker', walkClicker),
     (PARTS.has('reach') || PARTS.has('exits')) && timed('reach+exits', reachAll),
     PARTS.has('composer') && timed('composer', () => Promise.all(fields.flatMap(f => ['app key from cold', 'New', 'back from another app'].flatMap(e => ['Send', 'Enter'].flatMap(h => ['type', 'P'].map(i => composerTry(f, e, h, i))))))),
   ].filter(Boolean));
@@ -363,20 +395,22 @@ try {
 const secs = Math.round((Date.now() - T0) / 1000);
 const counts = {
   steps: { walked: walk.walked, passed: walk.passed, failed: walk.failed, skipped: walk.skipped },
+  clicker: { reached: clicker.reached, of: clicker.of, pressed: clicker.pressed, stuck: clicker.stuck },
   controls: { states: reach.states, tried: reach.tried, live: reach.live, inert: reach.inert, dead: reach.dead, deadLikely: failures.filter(f => f.likely).length, deadOffPath: reach.deadListed, moved: reach.moved, skipped: reach.skipped, cap: CAP || null, popups: geometry },
   overlays: { opened: exits.opened, exitsTried: exits.tried, trapped: exits.trapped, brokenExits: exits.broken },
   composer: { tried: composer.tried, passed: composer.passed, skipped: composer.skipped },
 };
 const summary = [
   PARTS.has('walk') && `walk ${walk.passed}/${walk.walked} steps${walk.skipped ? ` (${walk.skipped} skipped after a miss)` : ''}`,
+  PARTS.has('clicker') && `⌥N alone ${clicker.reached}/${clicker.of} screens${clicker.stuck ? ` (stuck after ${clicker.stuck.from})` : ''}`,
   PARTS.has('reach') && `${reach.tried} controls on ${reach.states} screens, ${reach.dead} dead${reach.deadListed ? ` (+${reach.deadListed} off the path)` : ''}, ${geometry.checked} popups opened, ${geometry.off} away from their control`,
   PARTS.has('exits') && `${exits.opened} opened screens, ${exits.trapped} traps, ${exits.broken} broken exits`,
   PARTS.has('composer') && `composer ${composer.passed}/${composer.tried}`,
 ].filter(Boolean).join('; ');
 const line = f => `${f.part} · ${f.state} · ${f.control}: ${f.what}`;
-const ORDER = f => ({ walk: 0, exits: 1, composer: 2 })[f.part] ?? (f.likely ? 3 : f.what.startsWith('dead') ? 5 : 4);
+const ORDER = f => ({ clicker: 0, walk: 0, exits: 1, composer: 2 })[f.part] ?? (f.likely ? 3 : f.what.startsWith('dead') ? 5 : 4);
 failures.sort((a, b) => ORDER(a) - ORDER(b));
-const report = { demo: demo.name, url: URL, speed: SPEED, secs, partSecs, pass: !failures.length, summary, counts, failures: failures.map(f => ({ ...f, line: line(f) })), listed, walk: walk.steps, states: reach.perState, composer: composer.tries, pathStates: [...pathStates], visited: visit };
+const report = { demo: demo.name, url: URL, speed: SPEED, secs, partSecs, pass: !failures.length, summary, counts, failures: failures.map(f => ({ ...f, line: line(f) })), listed, walk: walk.steps, clicker: clicker.steps, states: reach.perState, composer: composer.tries, pathStates: [...pathStates], visited: visit };
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 1));
 // The Markdown: counts, then each part's failures; dead clicks grouped by control, so one dead in every screen of an
@@ -391,9 +425,11 @@ const md = [
   `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${secs} s · ${failures.length ? `**${failures.length} failing**` : 'all pass'} · ?speed=${SPEED}`, '',
   '| | Tried | Passed / live | Failed | Skipped |', '|---|---|---|---|---|',
   `| Walk (steps) | ${walk.walked} | ${walk.passed} | ${walk.failed} | ${walk.skipped} |`,
+  `| ⌥N alone (path screens) | ${clicker.of} | ${clicker.reached} | ${clicker.stuck ? 1 : 0} | ${clicker.of - clicker.reached - (clicker.stuck ? 1 : 0)} |`,
   `| Reach (controls, ${reach.states} screens) | ${reach.tried} | ${reach.live}${reach.inert ? ` (+${reach.inert} inert)` : ''} | ${reach.dead} dead (${first.length} she'll hit first)${reach.deadListed ? ` (+${reach.deadListed} listed off the path)` : ''} | ${Object.entries(reach.skipped).map(([k, v]) => `${v} ${k}`).join(', ') || 0}${reach.moved ? `, ${reach.moved} moved` : ''} |`,
   `| Exits (opened screens) | ${exits.opened} (${exits.tried} exits) | ${exits.opened - exits.trapped} | ${exits.trapped} traps, ${exits.broken} broken | |`,
   `| Composer (paths) | ${composer.tried} | ${composer.passed} | ${composer.tried - composer.passed} | ${composer.skipped} |`, '',
+  byPart('clicker').length && ['## ⌥N alone', '', ...byPart('clicker').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
   byPart('walk').length && ['## Walk', '', ...byPart('walk').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
   first.length && ['## Dead clicks she\'ll hit first', '', ...group(first).map(([c, sts]) => `- ${esc(c)} · ${sts.length} screen${sts.length > 1 ? 's' : ''}: ${sts.join(', ')}`), ''].join('\n'),
   dead.length && ['## Other dead clicks', '', ...group(dead).map(([c, sts]) => `- ${esc(c)} · ${sts.length} screen${sts.length > 1 ? 's' : ''}: ${sts.join(', ')}`), ''].join('\n'),
