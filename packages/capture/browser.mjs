@@ -725,7 +725,8 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   // every non-read from a service or shared worker of a background window's site, or from nothing anyone can name,
   // is failed as well (one of hers through that worker would be too, while the sweep runs; logged, by: its kind). A
   // socket's handshake doesn't reach Fetch (measured: it opens), so a worker of a background window, or of its site,
-  // has its send muted as it starts, as the page's is; a handshake that does reach Fetch is failed.
+  // has its send muted as it starts, as the page's is; a handshake that does reach Fetch is failed. One that started
+  // before (attached already, not starting) is muted as a background window's page heads for its site.
   const bgTabs = new Set(), bgOrigins = new Map(), bgPages = new Set(), bgLog = { held: [], reads: 0, served: 0 }, bgCache = new Map();
   const originOf = x => { try { const u = new URL(x); return /^https?:$/.test(u.protocol) ? u.origin : null; } catch (e) { return null; } };
   const bgOpen = () => [...bgPages].some(p => !p.isClosed());
@@ -735,6 +736,13 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   onWorker = async (t, exec) => {
     if (!bgOpen()) return;
     if (t.tab ? bgTabs.has(t.tab) || (t.opener && bgTabs.has(t.opener)) : bgSites().has(originOf(t.url))) await exec(MUTE_SENDS);
+  };
+  // The service and shared workers of a site a background page is about to load, running from before: muted now (the
+  // page's request waits), since onWorker only sees new ones.
+  const muteWorkersOf = async o => {
+    if (!o || !everyTarget) return;
+    bgOrigins.set(o, true);
+    await Promise.all(everyTarget.workers().filter(w => originOf(w.url) === o).map(w => w.exec(MUTE_SENDS).catch(() => {})));
   };
   let bgHold = null, bgCacheBytes = 0;
   const ASSET = /^(stylesheet|script|font|image)$/i, DROP = /^(content-encoding|content-length|transfer-encoding|set-cookie)$/i;
@@ -752,6 +760,7 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     if (!bgHold) bgHold = await addHook({ patterns: [{ urlPattern: '*', requestStage: 'Request' }], on: async ({ method, postData }, url, from = {}) => {
       const mine = ofBg(from), shared = !mine && sharedOfBg(from);
       if (!mine && !shared) return null;
+      if (mine && /^document$/i.test(from.resourceType || '')) await muteWorkersOf(originOf(url));
       const m = String(method || 'GET').toUpperCase();
       const socket = /^websocket$/i.test(from.resourceType || '') || /^wss?:/i.test(url);
       if (shared && !socket && READS.has(m)) return null;

@@ -13,6 +13,7 @@
 //   await tf.set(patterns | null)     intercept these (Fetch.enable on every target; rejects if one fails), or nothing
 //   onAttach: async ({ type, url, tab, opener }, exec(expression)) => void: a worker (dedicated, shared or service) as it
 //     attaches, before it runs
+//   tf.workers()                      the service and shared workers attached now: [{ type, url, exec(expression) }]
 //   tf.targets()                      how many targets it has
 //   await tf.close()
 const KINDS = new Set(['page', 'iframe', 'worker', 'shared_worker', 'service_worker']);
@@ -100,6 +101,8 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
       await Promise.all([...sessions.keys()].map(s => fetchOn(s).catch(e => { if (patterns && sessions.has(s) && !NO_FETCH.test(e.message) && !GONE.test(e.message)) throw e; })));
     },
     targets: () => sessions.size,
+    workers: () => [...info.entries()].filter(([s, t]) => sessions.has(s) && /^(service_worker|shared_worker)$/.test(t.type))
+      .map(([s, t]) => ({ type: t.type, url: urlOf.get(t.targetId) || t.url, exec: expression => send('Runtime.evaluate', { expression }, s) })),
     async close() { if (closed) return; patterns = null; closed = true; try { ws.close(); } catch (e) {} },
   };
 }
