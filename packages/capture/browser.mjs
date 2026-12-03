@@ -24,6 +24,9 @@
 //   cb.probe(page) → { raf, timer250, fonts, dark, hidden, size, screen, dpr }
 //   cb.signedIn(apps) → { apps: [{ id, at: 'app' | 'signin' | 'blocked', host, secs }], cookies }
 //   cb.guard({ hosts, allow, stayHeld, mode }) → { pass(fn, { hosts, method?, url? }), counts(), held(), stop() }
+//   cb.background(opts) → Page   a window that may never write (quick record): every request from it, or from a window
+//                                 it opens, that isn't a read is failed before it leaves; a WebSocket's send does nothing
+//   cb.backgroundLog() → { held: [{ method, host, path }], reads, served (assets from memory), cached, tabs }
 //   cb.pinAccount({ loginHint, domainHint }) → { pinned(), stop() }   no account picker at Entra's sign-in
 //   cb.tenantsOf({ id: page }) → { id: [tenant ids] }                 what each page is signed in to
 //   cb.info(), cb.cpu(), cb.close()
@@ -313,6 +316,8 @@ export const probe = page => page.evaluate(async () => {
   return r;
 });
 
+// In a background window: a WebSocket's and a data channel's send do nothing (Fetch never sees them), counted.
+export const MUTE_SENDS = `(() => { try { for (const C of [window.WebSocket, window.RTCDataChannel]) { if (!C || C.prototype.__sdMuted) continue; C.prototype.send = function () { window.__sdSendsDropped = (window.__sdSendsDropped || 0) + 1; }; C.prototype.__sdMuted = true; } } catch (e) {} })()`;
 const urlOf = t => typeof t === 'string' ? t : t && t.url || 'about:blank';
 const PROBE_URL = 'data:text/html,<title>capture probe</title><body style="margin:0;background:%23fff">';
 
@@ -604,8 +609,9 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     let url = e.request.url;
     for (const h of hooks) {
       if (h.response) continue;
-      const r = await h.on(e.request, url, from).catch(() => null);
+      const r = await h.on(e.request, url, { ...from, resourceType: e.resourceType }).catch(() => null);
       if (r && r.fail) return { fail: true };
+      if (r && r.respond) return { respond: r.respond };
       if (r && r.url) url = r.url;
     }
     return url !== e.request.url ? { url } : null;
@@ -693,6 +699,50 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     if (prev) await prev.stop();
     return me;
   }
+
+  // Quick record's background windows: a window of its own like any other here (off the screen, drawing, at the
+  // demo's viewport, the same profile and sign-in), that may never write. Every request from it, its frames and
+  // workers, or a window it opens, that isn't a read is failed before it leaves: no allow-list, no pass(). Its requests
+  // skip the service worker (each is then seen as its own), a WebSocket's (or a data channel's) send does nothing, and
+  // its dialogs are dismissed and its popups closed.
+  // Its stylesheets, scripts, fonts and images come from what the browser already fetched while it's been up (any
+  // window's 200s, kept in memory up to 256 MB): fetched once, not again from the tenant for each window.
+  const bgTabs = new Set(), bgLog = { held: [], reads: 0, served: 0 }, bgCache = new Map();
+  let bgHold = null, bgCacheBytes = 0;
+  const ASSET = /^(stylesheet|script|font|image)$/i, DROP = /^(content-encoding|content-length|transfer-encoding|set-cookie)$/i;
+  const keepAsset = async r => {
+    try {
+      const q = r.request();
+      if (q.method() !== 'GET' || r.status() !== 200 || !ASSET.test(q.resourceType()) || bgCache.has(r.url()) || bgCacheBytes > 256e6) return;
+      const body = await r.body();
+      bgCacheBytes += body.length;
+      bgCache.set(r.url(), { status: 200, headers: Object.entries(r.headers()).filter(([k]) => !DROP.test(k)).map(([name, value]) => ({ name, value })), body: body.toString('base64') });
+    } catch (e) {}
+  };
+  async function background(opts) {
+    if (!bgHold) ctx.on('response', keepAsset);
+    if (!bgHold) bgHold = await addHook({ patterns: [{ urlPattern: '*', requestStage: 'Request' }], on: async ({ method }, url, from = {}) => {
+      if (!from.tab || !(bgTabs.has(from.tab) || (from.opener && bgTabs.has(from.opener)))) return null;
+      bgTabs.add(from.tab);
+      const m = String(method || 'GET').toUpperCase();
+      if (m === 'GET' && ASSET.test(from.resourceType || '') && bgCache.has(url)) { bgLog.served++; bgLog.reads++; return { respond: bgCache.get(url) }; }
+      if (READS.has(m)) { bgLog.reads++; return null; }
+      let u = null; try { u = new URL(url); } catch (e) {}
+      bgLog.held.push({ method: m, host: u ? u.host : '?', path: u ? pathShape(u.pathname) : '', at: new Date().toISOString() });
+      return { fail: true };
+    } });
+    const p = await open('about:blank', opts);
+    bgTabs.add(p.__sdTarget);
+    p.__sdBg = true;
+    const s = await raw(p);
+    await s.send('Network.enable').catch(() => {});
+    await s.send('Network.setBypassServiceWorker', { bypass: true }).catch(() => {});
+    await p.addInitScript(MUTE_SENDS);
+    p.on('popup', q => { q.close().catch(() => {}); });
+    p.on('dialog', d => { d.dismiss().catch(() => {}); });
+    return p;
+  }
+  const backgroundLog = () => ({ held: bgLog.held.slice(), reads: bgLog.reads, served: bgLog.served, cached: bgCache.size, tabs: bgTabs.size });
 
   // Notifications "denied" for these sites, never "granted" (one granted would pop up on her screen): a fresh profile's
   // "ask" makes an app nag for it (Teams' "Turn on desktop notifications" banner), and no recording had that banner.
@@ -805,7 +855,7 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     killAll('SIGKILL');
     for (let i = 0; i < 20; i++) { cleanup(); if (!throwaway || !existsSync(dir)) break; await sleep(150); }
   }
-  return { browser, ctx, top, mode, port: at, open, twins, probe, signedIn, guard, leaveOut, presence, selfIdsOf, pinAccount, denyNotifications, tenantsOf, info, cpu, close, dir };
+  return { browser, ctx, top, mode, port: at, open, twins, background, backgroundLog, probe, signedIn, guard, leaveOut, presence, selfIdsOf, pinAccount, denyNotifications, tenantsOf, info, cpu, close, dir };
 }
 
 // The one window that shows on her screen: the capture profile, visible, on the first app that needs a sign-in. She

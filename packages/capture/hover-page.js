@@ -210,7 +210,9 @@
       // element or is inside it is theirs, and one that holds it when it's that element's nearest control (a button
       // around a recorded label; never a pane around the controls in it) (c.floor: their ids).
       const targets = opt.floor && opt.floor.length ? H.floorTargets(opt.floor) : [];
-      for (const e of root.querySelectorAll(opt.sel || INTERACTIVE)) {
+      // And the controls quick record found by their own hover listeners (recorder.js recQuickListeners).
+      const listens = !opt.sel && window.__sdListens ? [...window.__sdListens].filter(e => e.isConnected && root.contains(e)) : [];
+      for (const e of [...root.querySelectorAll(opt.sel || INTERACTIVE), ...listens]) {
         if (!visible(e)) continue;
         const r = e.getBoundingClientRect();
         const x = Math.round(r.x + Math.min(r.width / 2, 40)), y = Math.round(r.y + r.height / 2);
@@ -373,8 +375,9 @@
       // for …"; never "More actions for one" for "More actions for another").
       const n = x => norm(x).toLowerCase().replace(/\d+/g, '#'), want = n(e.name);
       if (!want) return null;
-      const name = x => x.getAttribute('aria-label') || norm(x.innerText);
-      const ctls = [...document.querySelectorAll('button,[role=button],[aria-expanded],[aria-haspopup],[role=tab],[role=treeitem]')].filter(visible);
+      // A combobox that's a text box is named by its placeholder (its type can differ between windows: text, search).
+      const name = x => x.getAttribute('aria-label') || (x.localName === 'input' ? x.getAttribute('placeholder') || '' : norm(x.innerText));
+      const ctls = [...document.querySelectorAll('button,[role=button],[aria-expanded],[aria-haspopup],[role=tab],[role=treeitem],input[role=combobox]')].filter(visible);
       const lead = (a, b) => { const x = a.split(' '), y = b.split(' '); let k = 0; while (k < x.length && k < y.length && x[k] === y[k]) k++; return k; };
       el = near(ctls.filter(x => n(name(x)) === want));
       if (!el) { const pre = ctls.filter(x => { const v = n(name(x)), k = lead(v, want); return k >= 3 && k >= 0.75 * v.split(' ').length; }); if (pre.length === 1) el = pre[0]; }

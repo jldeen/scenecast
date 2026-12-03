@@ -18,3 +18,9 @@ test('a greeting alone gives the first name; demo.json wins', () => {
   assert.equal(detectPresenter(['<h1>Hi Jessica,</h1>'], { presenter: { name: 'Jessica Deen' } }).name, 'Jessica Deen');
   assert.equal(detectPresenter(['<p>Nothing here</p>']), null);
 });
+test('a greeting to someone else and a name like the presenter\'s are hints for keep', () => {
+  const p = detectPresenter(['<button aria-label="Account manager for Jessica Deen"></button><h1>Hi Jessica,</h1><p>Hi Marco, Jessica Park needs the report.</p>']);
+  assert.equal(p.name, 'Jessica Deen');
+  assert.ok(p.found.some(f => f.includes('someone else: Marco')), p.found.join('; '));
+  assert.ok(p.found.some(f => f.includes('Jessica Park')), p.found.join('; '));
+});

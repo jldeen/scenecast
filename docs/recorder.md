@@ -85,9 +85,31 @@ background churn are learned once.
 On the fixture (two apps, 12 screens), the side-state sweep went from 196 s to about 95 s. Most of what's left is
 each control's hover delay, which has to be waited out to see whether it shows anything.
 
-Side states are swept in the presenter's tab, not in parallel hidden tabs: a background tab in a real (headed)
-browser doesn't paint and its timers are throttled to about a second, so hovers, layouts that follow the window
-size, and animations would come out wrong there.
+In the presenter's own browser (the extension), side states are swept in her tab, not in hidden tabs: a background
+tab doesn't paint and its timers are throttled to about a second, so hovers, layouts that follow the window size, and
+animations would come out wrong there.
+
+**Quick record** (the capture browser only: `capture.quick: true` in demo.json, or `record start --quick`; `--no-quick`
+turns it off) takes the sweep out of her way. The capture browser's windows are off the screen and still draw, so each
+new screen's side states are swept in a background window of the same browser (the same profile and sign-in), one per
+app, while she goes on; `record status` stays `busy: false` and says how far it is (`quick`: screens queued, running
+and done, parts found, fallbacks). The background window may never write: every request from it (and from any window
+it opens) that isn't a read is failed before it leaves, with no allow-list, and a socket's send does nothing. Its
+stylesheets, scripts, fonts and images come from what the browser already fetched (kept in memory), not from the
+tenant again. Besides the controls the hovers sweep always tries, it finds the ones that show something by their own
+listeners (`DOMDebugger.getEventListeners`: mouseenter, mouseover, pointerenter, focus, a click with no address).
+
+It gets to each screen by its address, else by her own steps since a screen it reached by address, as long as none of
+them writes (an Enter, unless in a search box with nothing streamed; a send; a click that started an answer). A screen
+it can't reach (one reached by sending a prompt) is left for `record stop`: swept in her tab if the tab is still on it,
+else listed as skipped (`record side` on it, if it matters). The sweep itself is the same, so the build reads its parts
+as it always has. `record stop` waits for the background sweep to finish; `timing` gives `quickSecs` (the background
+sweep, beside her) and `quickStopSecs` (what stop waited for), apart from the recorder's own time.
+
+Measured on the fixture (two apps, 12 screens, a Mac): the steps took 46 s instead of 145 s, and the whole take 73 s
+instead of 145 s (`record stop` waited 27 s for the background). Quick record is opt-in: it finds every side state the
+usual take does on the screens it reaches, but skips 4 of the chat's screens after its prompt (they need a write to
+reach), 2 side states of 16, so the usual take stays the default.
 
 ### Checkpoint and resume
 
@@ -145,6 +167,8 @@ stays the extension in her own browser.
   admin center and Microsoft IQ all signed in to the demo tenant with no picker and no click, and again after a
   restart. `capture.macSso: false` turns the Mac's sign-on off in the profile alone; then the profile's own sign-in
   has to carry every app (measured: on a managed Mac it carried only Teams).
+- **Quick record's background windows.** With `capture.quick`, side states are swept in windows of their own beside
+  hers (see Speed above), each under a guard of its own that fails every write, whatever the demo's guard allows.
 - **A guard for read-only steps** (`guard()` in `browser.mjs`, not on by default): every request that isn't a read
   (GET, HEAD, OPTIONS) to a guarded host is held before it leaves, except what the app's pack allows
   (`guard.allow`); `pass()` lets a planned write through. It's set on every target, the pages there already and every
@@ -436,7 +460,7 @@ and its log `.out/capture.log`. `demo.json`:
 ```json
 "recorder": "capture",
 "capture": { "profile": "demo-tenant", "tenant": "<the demo tenant's domain>", "account": "<the demo account>",
-             "channel": "chrome", "window": "auto", "flags": [], "macSso": true, "guard": "hold" }
+             "channel": "chrome", "window": "auto", "flags": [], "macSso": true, "guard": "hold", "quick": false }
 ```
 
 `packages/capture/browser.mjs` is the launcher (`openCaptureBrowser`, `signInWindow`), and its `launchRealChrome` is
@@ -465,6 +489,11 @@ sent (`scenecast run`); every built-in command and side path works.
 - `packages/selftest/capture-browser.mjs`: the capture browser on the fixture apps: off the screen on this OS,
   drawing, at the demo's viewport, twins, sign-in landing, the guard (on a page open before it, and turned off and
   on), closed shadow roots, nothing left running.
+- `packages/selftest/combobox.mjs`: a combobox that's a text box (Fluent's, as Foundry has it): the sweep opens its
+  listbox, and her click on it is a step, so the option she picks comes from that screen.
+- `packages/selftest/quick-record.mjs`: the fixture recorded in the capture browser twice, the usual way and with
+  quick record: the same states, path, beats and streams, every side state the usual take found on a screen quick
+  record swept, the background windows writing nothing, and the steps' time both ways (`npm run test:quick`).
 - `packages/selftest/capture-run.mjs`: Record for me, unattended, on the fixture's tasks app (its server keeps what
   writes change): the reset before and after, an approved write, a POST the guard holds, a write that isn't approved
   and a step off the app (each stops the run), an edited plan (nothing runs), a live walk, and the same raw

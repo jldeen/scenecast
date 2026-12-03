@@ -105,7 +105,7 @@ async function main() {
         if (ready.error) { console.log(JSON.stringify({ error: ready.error, version: ready.version, want: ready.want }, null, 1)); return 1; }
       }
       const rec = (await import('../lib/demo.mjs')).recordOpts(demo.cfg);
-      if (sub === 'start') return send('recordStart', { apps: demo.cfg.apps.map(a => ({ id: a.id, match: a.match })), record: { ...rec, ...(rest.includes('--no-auto') ? { auto: false } : {}), ...(demo.cfg.theme ? { theme: demo.cfg.theme } : {}) }, zooms: demo.cfg.zooms, first: arg(rest, '--first'), resume: rest.includes('--resume'), ...jsonArg() }, 300);
+      if (sub === 'start') return send('recordStart', { apps: demo.cfg.apps.map(a => ({ id: a.id, match: a.match })), record: { ...rec, ...(rest.includes('--no-auto') ? { auto: false } : {}), ...(demo.cfg.theme ? { theme: demo.cfg.theme } : {}) }, zooms: demo.cfg.zooms, first: arg(rest, '--first'), resume: rest.includes('--resume'), quick: rest.includes('--quick') || (!rest.includes('--no-quick') && !!(demo.cfg.capture || {}).quick), ...jsonArg() }, 300);
       if (sub === 'status') return send('recordStatus', {}, 30);
       if (sub === 'pause') return send('recordPause', {}, 30);
       if (sub === 'go-on') return send('recordGoOn', { anyway: rest.includes('--anyway') }, 120);

@@ -1,6 +1,7 @@
 // Who presented the recording: their name, email and photo as the captures show them, so a replica can swap them for
 // whoever presents now (@stuntdouble/player/app/presenter-swap.js). Kept in the demo's presenter.json:
-//   { "recorded": { "name", "email", "aliases": [], "photos": ["<asset file>"], "found": [why] }, "now": { "name", "photo" } | null }
+//   { "recorded": { "name", "email", "aliases": [], "photos": ["<asset file>"], "found": [why] }, "now": { "name", "photo" } | null,
+//     "keep": ["Jessica Park"] }   (story characters: never swapped; demo.json presenter.keep adds to it)
 // The build fills `recorded` from what it finds unless it was set by hand (`"set": true`, or demo.json `presenter`).
 // It looks for the signed-in account's own markers (not anyone else's): demo.json capture.account and `presenter`,
 // an account menu's label ("Account manager for …", "Signed in as …", "Your profile … for …"), and a greeting
@@ -38,7 +39,19 @@ export function detectPresenter(pages, cfg = {}) {
   if (!name && first.size) { name = [...first].sort((a, b) => b[1].n - a[1].n)[0][0]; found.push(`greeting (${first.get(name).n}×)`); }
   if (!name) return null;
   const firstName = name.split(/\s+/)[0];
-  if (first.size && !first.has(firstName)) found.push(`a greeting names someone else: ${[...first.keys()].join(', ')}`);
+  // Hints for presenter.json `keep`: a greeting to someone else, and a name that shares the presenter's first or last.
+  const others = [...first.keys()].filter(n => n !== firstName);
+  if (others.length) found.push(`a greeting names someone else: ${others.join(', ')}`);
+  const lastName = name.split(/\s+/).length > 1 ? name.split(/\s+/).pop() : '';
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const W = "\\p{Lu}[\\p{L}'\\-]+";
+  const like = new RegExp(`(?<![\\p{L}])(?:${esc(firstName)}\\s+(${W})${lastName ? `|(${W})\\s+${esc(lastName)}` : ''})(?![\\p{L}])`, 'gu');
+  const mentions = new Set();
+  for (const html of pages) for (const m of html.matchAll(like)) {
+    const n = m[1] ? `${firstName} ${m[1]}` : `${m[2]} ${lastName}`;
+    if (n !== name && !(full.has(n)) && mentions.size < 5) mentions.add(n);
+  }
+  if (mentions.size) found.push(`a name like the presenter's: ${[...mentions].join(', ')} (a story character? add it to keep)`);
   // Emails: the demo account, and any address whose local part is the presenter's name.
   const emails = new Set(account ? [account] : []);
   const local = name.toLowerCase().split(/\s+/);
@@ -71,6 +84,7 @@ export function updateRecordedPresenter(demo) {
   read(join(demo.data, 'snaps')); read(join(demo.data, 'streams'));
   const recorded = detectPresenter(pages, demo.cfg);
   if (!recorded && !cur.recorded) return null;
-  writePresenter(demo.dir, { ...cur, recorded: recorded || cur.recorded, now: cur.now || null });
+  const keep = [...new Set([...(cur.keep || []), ...(((demo.cfg || {}).presenter || {}).keep || [])])];
+  writePresenter(demo.dir, { ...cur, recorded: recorded || cur.recorded, now: cur.now || null, ...(keep.length ? { keep } : {}) });
   return recorded;
 }

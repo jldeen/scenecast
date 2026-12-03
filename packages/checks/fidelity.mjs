@@ -2,7 +2,7 @@
 // warns, or is left to a person (manual). Writes .out/fidelity.json and .out/fidelity.md; exits 1 on any failure.
 //   node checks/fidelity.mjs --demo <dir> [--quick] [--states id,id] [--url …] [--skip id,id] [--only id,id]
 //                            [--speed 10] [--jobs N]
-// Items: secrets, redact, render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, groups, chips,
+// Items: secrets, redact, presenter (nothing of the recorded presenter left after the swap), render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, groups, chips,
 // reset, hovers, notes (the presenter guide), contact-sheet, then the manual ones. The replica server is started for the
 // run on a free port if the demo's isn't up.
 // Fast: the items run at the same time (--jobs pages at once), on a clock --speed times faster (the replica's
@@ -24,6 +24,8 @@ import { loadDemo, bundleFlow, arg } from '@stuntdouble/core/lib/demo.mjs';
 import { scratchDir } from '@stuntdouble/core/lib/test-fence.mjs';
 import { scan } from './secrets.mjs';
 import { readRedact, originals as redactOriginals, findLeaks } from '@stuntdouble/core/lib/redact.mjs';
+import { presenterCheck } from './presenter-check.mjs';
+import { readPresenter } from '@stuntdouble/core/lib/presenter.mjs';
 import { comparePngs, luminance } from './compare.mjs';
 import { textOverlaps } from './overlap.mjs';
 import { focusLands } from './lands.mjs';
@@ -98,7 +100,8 @@ async function open(z = 1, speed = SPEED) {
   const page = await ctx.newPage();
   page.noise = [];
   page.on('pageerror', e => page.noise.push('pageerror: ' + e.message.slice(0, 160)));
-  page.on('console', m => page.noise.push(m.type() + ': ' + m.text().slice(0, 160)));
+  // Not Chrome's own notice about the captured page's aria-hidden (the product says the same live).
+  page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
   page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
   await page.goto(withSpeed(URL, speed));
   await page.waitForFunction(() => window.d1 && window.d1.state.active);
@@ -239,6 +242,14 @@ try {
     const list = redactOriginals(readRedact(demo.dir));
     const leaks = findLeaks([demo.data, join(demo.dir, 'manifest.json')], list);
     add('redact', 'Redacted for good', leaks.length ? 'fail' : 'pass', leaks.length ? leaks.slice(0, 30).map(l => `${l.file}:${l.offset} ${l.mark} (${l.form})`).join('\n') + (leaks.length > 30 ? `\n… and ${leaks.length - 30} more` : '') : `${list.length} mark(s): none of them in the build, in any form; no redaction marker`);
+  } });
+
+  tasks.push({ id: 'presenter', deps: [], run: async () => {
+    // ---- presenter: every built page, frame and part through the presenter swap; no recorded name, email, avatar
+    // initials or photo left (checks/presenter-check.mjs). Quick: only when someone else presents now.
+    if (!want('presenter') || (QUICK && !(readPresenter(demo.dir).now || {}).name)) return;
+    const r = presenterCheck(demo.dir);
+    if (r.status !== 'skip' || !QUICK) add('presenter', "Who's presenting: nothing of the recorded presenter left", r.status, r.detail);
   } });
 
   tasks.push({ id: 'two-run', deps: [], run: async () => {
@@ -1085,7 +1096,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'redact', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };

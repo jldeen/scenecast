@@ -1283,6 +1283,7 @@ Object.assign(REGIONS, {
     return `<div class="row" style="margin-top:8px" data-test="separate" data-on="${!!c.separate}"><span class="small">Copilot records</span>
       <span class="seg" role="group" aria-label="Where Copilot records"><button type="button" class="btn small ${c.separate ? 'subtle' : ''}" aria-pressed="${!c.separate}" data-action="separate" data-to="" data-test="separate-off">in your browser</button><button type="button" class="btn small ${c.separate ? '' : 'subtle'}" aria-pressed="${!!c.separate}" data-action="separate" data-to="${esc(c.profile)}" data-test="separate-on">in a separate browser</button></span>
       ${c.separate ? `<button class="alink small" data-action="capture-sign-in" data-test="capture-sign-in" ${running('capture-sign-in', d.id) ? 'disabled' : ''}>${running('capture-sign-in', d.id) ? 'Signing in\u2026' : 'Sign in to it'}</button>
+        <label class="small" data-test="quick-row"><input type="checkbox" data-action="quick" data-test="quick" ${c.quick ? 'checked' : ''}> Quick record: menus and hovers are captured in the background while it records</label>
         <details class="small"><summary>Details</summary><label>Its profile <select id="separate-profile" data-test="separate-profile">${names.map(n => `<option ${n === c.profile ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label></details>` : ''}</div>
       ${c.separate ? signInFailed(d) : ''}`;
   },
@@ -1494,7 +1495,7 @@ function screenState(sc) {
 const thumbBtn = (d, sc, label) => {
   const [st, says] = screenState(sc);
   return `<button class="thumb ${st === 'hold' ? 'differs' : ''}" data-pick="${esc(sc.id)}" aria-pressed="${J(d.id).pick === sc.id}" aria-label="${esc(label)}: ${says.toLowerCase()}" data-test="screen">
-    ${sc.shot ? `<img src="${esc(sc.thumb || sc.shot)}" alt="" loading="lazy" decoding="async">` : '<span class="noshot"></span>'}${st === 'hold' ? `<span class="badge">${svg('<path d="M12 6.5v7M12 17v.5"/>', '')}</span>` : ''}</button>`;
+    ${sc.shot ? `<img src="${esc(sc.thumb || sc.shot)}" alt="" loading="lazy" decoding="async">` : '<span class="noshot" data-test="noshot">No picture</span>'}${st === 'hold' ? `<span class="badge">${svg('<path d="M12 6.5v7M12 17v.5"/>', '')}</span>` : ''}</button>`;
 };
 Object.assign(REGIONS, {
   review(d) {
@@ -1519,9 +1520,10 @@ Object.assign(REGIONS, {
     let k = 0;
     const row = (b, label, screens) => {
       const bad = screens.filter(x => x.pass === false).length, todo = screens.some(x => x.pass == null);
-      const state = bad ? ['hold', `${bad} to look at`, 'warn'] : todo ? ['todo', 'Not compared', 'idle'] : ['ok', 'Matches', 'ok'];
+      // No screens in it (two beats start on the same screen): nothing was compared, so never "Matches".
+      const state = !screens.length ? ['todo', 'No screens', 'idle'] : bad ? ['hold', `${bad} to look at`, 'warn'] : todo ? ['todo', 'Not compared', 'idle'] : ['ok', 'Matches', 'ok'];
       const meta = [b?.app ? appLabel({ id: b.app }) : '', b?.start != null && b?.end != null ? `${clock(b.start)}\u2013${clock(b.end)}` : '', plural(screens.length, 'screen')].filter(Boolean).join(' \u00b7 ');
-      return `<div class="rd-row" data-test="review-beat" data-differ="${bad}">${mk(state[0], state[1])}<span class="t"><b>${label}</b><small>${esc(meta)}</small></span><span class="state ${state[2]}">${state[1]}</span>
+      return `<div class="rd-row" data-test="review-beat" data-differ="${bad}" data-screens="${screens.length}" data-state="${esc(state[1])}">${mk(state[0], state[1])}<span class="t"><b>${label}</b><small>${esc(meta)}</small></span><span class="state ${state[2]}">${state[1]}</span>
         <div class="film">${screens.map((sc, i) => thumbBtn(d, sc, `${label}, screen ${i + 1}`)).join('')}</div></div>`;
     };
     const rows = r.beats.map(b => row(b, b.n === 0 || (r.beats.length === 1 && b.title === 'The show') ? esc(b.title) : `Beat ${b.n} \u00b7 ${esc(b.title)}`, b.screens)).join('')
@@ -1823,6 +1825,13 @@ function readyRows(d, p) {
     <div class="t"><b>${title}</b>${small ? `<small>${small}</small>` : ''}</div><span></span><span></span>${right}</div>`;
   const ready = '<span class="state ok">Ready</span>';
   const rows = [];
+  // Who's presenting: the name the replica shows in place of the recorded presenter's (presenter.json), next time it
+  // loads. Only when the recording named someone.
+  const rec = p.who?.recorded?.name, now = p.who?.now?.name || '';
+  if (rec) rows.push(`<div class="rd-row" data-test="ready-presenter" data-status="${now ? 'ok' : 'todo'}">${mk(now ? 'ok' : 'todo', now ? 'Set' : 'Not yet')}
+    <div class="t"><b><label for="presenter-now">Who\u2019s presenting?</label></b><small>The demo shows this name in place of ${esc(rec)}\u2019s.</small></div>
+    <input type="text" id="presenter-now" data-test="presenter-now" style="grid-column: span 2" placeholder="${esc(rec)}" value="${esc(now)}" autocomplete="off" spellcheck="false">
+    <span class="state ${now ? 'ok' : 'idle'}">${now ? 'Swapped' : 'As recorded'}</span></div>`);
   rows.push(f?.pass ? row('ok', 'Every screen matches the real product', `${f.total} of ${f.total}`, ready, 'ready-matches')
     : f && f.within === f.total ? row('hold', `Every screen matches; ${viewsWords(f.viewsDiffer || 0)}`, `${f.within} of ${f.total} match`, '<button class="alink" data-goto="review">See them on Review</button>', 'ready-views')
     : f ? row('hold', `${plural(f.total - f.within, 'screen')} ${f.total - f.within === 1 ? 'doesn\u2019t' : 'don\u2019t'} match yet`, `${f.within} of ${f.total} match${f.viewsDiffer ? ` \u00b7 ${viewsWords(f.viewsDiffer)}` : ''}`, '<button class="alink" data-goto="review">Fix on Review</button>', 'ready-matches')
@@ -1862,9 +1871,9 @@ PANELS.present = async (panel, d) => {
       <div class="next"><button class="btn primary big" data-gate="${d.status.recorded ? 'review' : 'record'}">${d.status.recorded ? 'Review it' : 'Record it'} ${I.arrow}</button></div></div></section>`;
     return;
   }
-  const [rd, guide, keys, disp] = await Promise.all([invoke('rundown', { id: d.id }).catch(() => null), invoke('guide_status', { id: d.id }).catch(() => null),
-    url ? null : invoke('key_reference', { id: d.id }).catch(() => null), invoke('displays').catch(() => null)]);
-  const p = J(d.id).pres = { rd, guide, keys, disp };
+  const [rd, guide, keys, disp, who] = await Promise.all([invoke('rundown', { id: d.id }).catch(() => null), invoke('guide_status', { id: d.id }).catch(() => null),
+    url ? null : invoke('key_reference', { id: d.id }).catch(() => null), invoke('displays').catch(() => null), invoke('presenter_get', { id: d.id }).catch(() => null)]);
+  const p = J(d.id).pres = { rd, guide, keys, disp, who };
   renderHead();
   const guideUrl = J(d.id).guideUrl, rehearsing = !!J(d.id).rehearsing;
   const gk = isMac() ? '⌥G' : 'Ctrl+Alt+G';
@@ -1973,6 +1982,7 @@ async function saveAiFields(id = S.id) {
 document.addEventListener('input', e => { if (e.target.dataset.save) e.target.dataset.dirty = '1'; if (e.target.id === 'ai-plan') { J(S.id).planEdits = (J(S.id).planEdits || 0) + 1; scheduleRegions(); } if ('appUrl' in e.target.dataset) createLabel(); });
 document.addEventListener('change', e => {
   if (e.target.id === 'ai-check-start') { J(S.id).startAfterCheck = e.target.checked; return; }
+  if (e.target.dataset.action === 'quick') { ACTIONS.quick(e.target).catch(() => {}); return; }
   const f = e.target.dataset.save;
   if (!f || f === 'plan' || S.view !== 'demo') return;
   saveAiField(f, e.target.value).then(() => { delete e.target.dataset.dirty; }).catch(() => {});
@@ -2137,6 +2147,12 @@ const ACTIONS = {
     await call('set_separate', { id, profile: t.dataset.to || null });
     J(id).capture = await invoke('capture_profiles', { id }).catch(() => J(id).capture);
     J(id).preflight = null;
+    rerender();
+  },
+  quick: async t => {
+    const id = S.id;
+    await call('set_quick', { id, on: t.checked });
+    J(id).capture = await invoke('capture_profiles', { id }).catch(() => J(id).capture);
     rerender();
   },
   'capture-sign-in': async () => {
@@ -2365,6 +2381,15 @@ document.addEventListener('click', async e => {
 // The first run's browser and profile, and a demo's slot (Details).
 document.addEventListener('change', e => {
   const t = e.target;
+  // Who's presenting (Present): saved to presenter.json; the replica shows it next time it loads, no rebuild.
+  if (t.id === 'presenter-now' && S.view === 'demo') {
+    const id = S.id, name = t.value.trim().replace(/\s+/g, ' ');
+    return call('presenter_set', { id, name }).then(who => {
+      if (J(id).pres) J(id).pres.who = who;
+      toast(name ? `The demo shows ${name}${S.servers.present[id] ? ' once the stage reloads' : ''}` : 'Back to the recorded presenter');
+      renderPanel();
+    }).catch(() => {});
+  }
   if (t.name === 'fr-browser') { localStorage.setItem('scenecast.browser', t.value); localStorage.removeItem('scenecast.profile'); return loadBrowser(t.value); }
   if (t.name === 'profile' && t.closest('#fr-profiles')) { localStorage.setItem('scenecast.profile', t.value); return renderRegions(); }
   if (t.id === 'browser' && S.view === 'demo') {

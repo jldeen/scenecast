@@ -87,6 +87,7 @@ Each runs on the project you're in (or `--demo <dir>`) and passes its other argu
 | `scenecast sync` | `manifest.json` from what was built, on its own. |
 | `scenecast serve [--open] [--pace N] [--release] [--no-editor]` | The replica on localhost. `--open`: an app window, Chrome on the Mac and Edge on Windows (`chrome.browser` and `chrome.profile` in `demo.json`). Served for authoring (not `--release`), the editor is in the page, hidden until its key. |
 | `scenecast present [--pace N] [--release]` | Serve the replica and open the same app window, with no editor in the page. The URL is printed if the browser cannot be opened. |
+| `scenecast presenter ["Name"] [--photo <file>] [--keep "Name"] [--clear]` | Who's presenting. Alone, it prints the recorded presenter and who presents now. With a name, the replica shows that name, its initials, an email made from it and the photo (or a circle with the initials) in place of the recorded presenter's on its next load: no rebuild. `--keep` names a story character that's never swapped, even when it shares a first name with the presenter. `--clear` goes back to the recorded presenter. It's all in the demo's `presenter.json`; `?presenter=Name` in the link does the same for one load. |
 | `scenecast script <file> [--matcher text\|<file.mjs>] [--no-write] [--no-pdf] [--strict] [--json\|--ndjson]` | Script to focus points (below). |
 | `scenecast edit [--port N] [--no-open] [--ndjson]` | The replica in edit mode (below). |
 | `scenecast text "<old>" "<new>"` | A wording or date tweak, live on reload. |

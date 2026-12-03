@@ -1,0 +1,54 @@
+{
+ "recordedAt": "2026-11-22T22:54:43.301Z",
+ "viewport": {
+  "width": 1374,
+  "height": 732,
+  "dpr": 2
+ },
+ "apps": [
+  {
+   "id": "chat"
+  },
+  {
+   "id": "admin"
+  }
+ ],
+ "states": {
+  "chat-start": {
+   "app": "chat",
+   "snap": "chat-start"
+  },
+  "chat-01-message": {
+   "app": "chat",
+   "snap": "chat-01-message"
+  },
+  "admin-start": {
+   "app": "admin",
+   "snap": "admin-start"
+  }
+ },
+ "beats": [
+  {
+   "label": "start",
+   "active": "chat",
+   "states": {
+    "chat": "chat-start",
+    "admin": "admin-start"
+   }
+  }
+ ],
+ "path": [
+  {
+   "app": "chat",
+   "checkpoint": "chat-start"
+  },
+  {
+   "click": {},
+   "checkpoint": "chat-01-message"
+  },
+  {
+   "app": "admin",
+   "checkpoint": "admin-start"
+  }
+ ]
+}

@@ -3,7 +3,7 @@
 // capture it fetches through swap(). One replica serves many presenters (?presenter=Name in the link).
 //   presenter.json (a demo's, served at /__replica/presenter):
 //     { "recorded": { "name": "Jessica Deen", "email": "jessica@contoso.com", "photos": ["assets/ab12.jpg"] },
-//       "now": { "name": "Anne Krupke", "photo": "assets/presenter.jpg" } }
+//       "now": { "name": "Anne Krupke", "photo": "assets/presenter.jpg" }, "keep": ["Jessica Park"] }
 // The forms of a name it swaps: "First Last", "Last, First", "First", "Last", the initials (only as a whole text or
 // attribute value: an avatar's), and the email (its local part made from the new name, the domain kept). A photo the
 // recording showed becomes the new photo, or a circle with the new initials. Names inside pictures and videos can't
@@ -19,12 +19,28 @@ export function initialsAvatar(name) {
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='hsl(${h},45%,42%)'/><text x='32' y='41' font-family='Segoe UI,Helvetica,Arial,sans-serif' font-size='26' font-weight='600' fill='white' text-anchor='middle'>${initialsOf(name)}</text></svg>`;
   return 'data:image/svg+xml,' + encodeURIComponent(svg);
 }
+// Story characters (presenter.json `keep`): names that are never swapped, even when they share a first or last name
+// or initials with the presenter ("Jessica Park", the story's boss, when "Jessica Deen" presents). Each is matched
+// before any form of the presenter's and left as it is. A bare first or last name (or the initials) a kept name
+// shares is ambiguous: it isn't swapped, and the checks list where it's left.
+export function ambiguousForms(recorded, keep) {
+  if (!recorded || !recorded.name) return [];
+  const a = parts(recorded.name), words = new Set(), inits = new Set();
+  for (const k of keep || []) { const w = String(k).trim().split(/\s+/).filter(Boolean); w.forEach(x => words.add(x.replace(/,$/, ''))); if (w.length > 1) inits.add(initialsOf(k)); else if (w[0]) inits.add(w[0]); }
+  const out = [];
+  if (a.first && words.has(a.first)) out.push({ from: a.first, kind: 'word', why: 'first name' });
+  if (a.last && words.has(a.last)) out.push({ from: a.last, kind: 'word', why: 'last name' });
+  const ai = initialsOf(recorded.name);
+  if (ai.length > 1 && inits.has(ai)) out.push({ from: ai, kind: 'initials', why: 'initials' });
+  return out;
+}
 // The forms of the recorded presenter and what each becomes, longest first ("Jessica Deen" before "Jessica"), matched
 // in one pass so a new name that holds the old one ("Deen" → "Deen-Smith") is never swapped twice.
-export function presenterForms(recorded, now) {
+export function presenterForms(recorded, now, keep = []) {
   if (!recorded || !recorded.name || !now || !now.name || parts(now.name).full === parts(recorded.name).full) return [];
   const a = parts(recorded.name), b = parts(now.name), forms = [];
-  const add = (from, to, kind = 'word') => { if (from && !forms.some(f => f.from === from)) forms.push({ from, to, kind }); };
+  const skip = new Set(ambiguousForms(recorded, keep).map(f => f.from));
+  const add = (from, to, kind = 'word') => { if (from && !skip.has(from) && !forms.some(f => f.from === from)) forms.push({ from, to, kind }); };
   for (const e of [recorded.email, ...(recorded.emails || [])].filter(Boolean)) add(e, now.email || emailFor(now.name, e.split('@')[1]), 'email');
   for (const extra of recorded.aliases || []) add(extra, b.full);
   add(a.full, b.full);
@@ -35,16 +51,25 @@ export function presenterForms(recorded, now) {
   if (ai.length > 1) add(ai, initialsOf(now.name), 'initials');
   return forms.sort((x, y) => y.from.length - x.from.length);
 }
+// A form as a regular expression source, with one capture group. A word form stands alone (no letter or digit
+// against it); initials only as a whole text or attribute value, as an avatar shows them (in JSON too: =\"JD\"); an
+// email anywhere, any case.
+export function formSource(f) {
+  return f.kind === 'email' ? `(${escRe(f.from)})`
+    : f.kind === 'initials' ? `(?<=>\\s*|=\\\\?["'])(${escRe(f.from)})(?=\\s*<|\\\\?["'])`
+      : `(?<![\\p{L}\\p{N}_@.])(${ws(f.from)})(?![\\p{L}\\p{N}_]|@)`;
+}
+const keepForms = keep => [...new Set((keep || []).map(k => parts(k).full).filter(Boolean))].sort((x, y) => y.length - x.length).map(k => ({ from: k, to: k, kind: 'keep' }));
 // One function for every capture the replica loads: text in, text out.
 export function presenterSwap(cfg) {
   const recorded = cfg && cfg.recorded, now = cfg && cfg.now;
-  const forms = presenterForms(recorded, now);
+  const keep = [...(cfg && cfg.keep || []), ...(recorded && recorded.keep || [])];
+  const own = presenterForms(recorded, now, keep);
   const photos = (recorded && recorded.photos || []).filter(Boolean);
-  if (!forms.length && !(photos.length && now && (now.photo || now.name))) return null;
-  // A word form stands alone (no letter or digit against it); initials only as a whole text or attribute value, as
-  // an avatar shows them; an email anywhere, any case.
-  const src = forms.map(f => f.kind === 'email' ? `(${escRe(f.from)})` : f.kind === 'initials' ? `(?<=>\\s*|=["'])(${escRe(f.from)})(?=\\s*<|["'])` : `(?<![\\p{L}\\p{N}_@.])(${ws(f.from)})(?![\\p{L}\\p{N}_]|@)`);
-  const re = forms.length ? new RegExp(src.join('|'), 'giu') : null;
+  if (!own.length && !(photos.length && now && (now.photo || now.name))) return null;
+  // Kept names first: at the same place, "Jessica Park" is matched before "Jessica", and left as it is.
+  const forms = own.length ? [...keepForms(keep), ...own] : [];
+  const re = forms.length ? new RegExp(forms.map(f => f.kind === 'keep' ? `(?<![\\p{L}\\p{N}_@.])(${ws(f.from)})(?![\\p{L}\\p{N}_])` : formSource(f)).join('|'), 'giu') : null;
   const exact = forms.map(f => f.kind === 'email' ? null : new RegExp(`^${ws(f.from)}$`, 'u'));
   const photo = now.photo || initialsAvatar(now.name);
   const photoRes = photos.map(p => new RegExp(`[^"'()\\s,]*${escRe(p.split('/').pop())}`, 'g'));
@@ -54,7 +79,7 @@ export function presenterSwap(cfg) {
       for (let i = 0; i < forms.length; i++) if (m[i + 1] !== undefined) {
         // Names keep their case: a match that isn't the exact form (other case) is something else ("pat" in "pattern"
         // can't match a word form anyway, but "DEEN" as a heading might): only emails ignore case.
-        if (exact[i] && !exact[i].test(m[i + 1])) return m[0];
+        if (forms[i].kind === 'keep' || (exact[i] && !exact[i].test(m[i + 1]))) return m[0];
         return json ? JSON.stringify(forms[i].to).slice(1, -1) : forms[i].to;
       }
       return m[0];

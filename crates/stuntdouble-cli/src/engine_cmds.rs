@@ -111,6 +111,67 @@ pub fn present(args: &Passthrough) -> Result<i32> {
     handover("serve", &args, true)
 }
 
+#[derive(Debug, Clone, Args)]
+pub struct PresenterArgs {
+    /// Who presents now (their full name). Leave it out to see who's set.
+    pub name: Option<String>,
+    /// Their photo (.png, .jpg, .gif, .webp or .svg); without one, a circle with their initials.
+    #[arg(long, requires = "name")]
+    pub photo: Option<PathBuf>,
+    /// Back to the recorded presenter.
+    #[arg(long, conflicts_with_all = ["name", "photo"])]
+    pub clear: bool,
+    /// A story character's name to never swap, even when it shares a name with the presenter (repeat it).
+    #[arg(long)]
+    pub keep: Vec<String>,
+    /// The project folder (default: the one you're in, or above it).
+    #[arg(long)]
+    pub demo: Option<PathBuf>,
+}
+
+/// `stunt presenter`: presenter.json's `now` (and `keep`), through the same writer the desktop app uses.
+pub fn presenter(args: &PresenterArgs) -> Result<()> {
+    use stuntdouble_build::presenter;
+    let mut given = Vec::new();
+    if let Some(d) = &args.demo {
+        given.extend([OsString::from("--demo"), d.clone().into_os_string()]);
+    }
+    let dir = project_dir(&given)?;
+    let mut value = presenter::read(&dir);
+    if !args.keep.is_empty() {
+        value = presenter::add_keep(&dir, &args.keep)?;
+    }
+    if args.clear {
+        value = presenter::clear_now(&dir)?;
+    } else if let Some(name) = &args.name {
+        if name.trim().is_empty() {
+            anyhow::bail!("give a name, or --clear to go back to the recorded presenter");
+        }
+        value = presenter::set_now(&dir, name, args.photo.as_deref())
+            .with_context(|| "couldn't set who's presenting")?;
+    }
+    let (recorded, now) = presenter::names(&value);
+    match &recorded {
+        Some(r) => println!("Recorded: {r}"),
+        None => println!(
+            "Recorded: not found yet (build the demo, or set recorded.name in presenter.json)"
+        ),
+    }
+    match (&now, &recorded) {
+        (Some(n), _) => println!("Now:      {n}"),
+        (None, Some(r)) => println!("Now:      {r} (the recorded presenter)"),
+        (None, None) => println!("Now:      not set"),
+    }
+    if let Some(keep) = value["keep"].as_array().filter(|k| !k.is_empty()) {
+        let names: Vec<&str> = keep.iter().filter_map(|v| v.as_str()).collect();
+        println!("Kept:     {}", names.join(", "));
+    }
+    if args.name.is_some() || args.clear {
+        println!("The replica shows it on its next load: no rebuild.");
+    }
+    Ok(())
+}
+
 fn run_engine(sub: &str, args: &Passthrough, takes_project: bool) -> Result<i32> {
     let engine = engine()?;
     let argv = if takes_project {
