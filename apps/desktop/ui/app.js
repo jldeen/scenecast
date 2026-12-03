@@ -1283,6 +1283,7 @@ Object.assign(REGIONS, {
     return `<div class="row" style="margin-top:8px" data-test="separate" data-on="${!!c.separate}"><span class="small">Copilot records</span>
       <span class="seg" role="group" aria-label="Where Copilot records"><button type="button" class="btn small ${c.separate ? 'subtle' : ''}" aria-pressed="${!c.separate}" data-action="separate" data-to="" data-test="separate-off">in your browser</button><button type="button" class="btn small ${c.separate ? '' : 'subtle'}" aria-pressed="${!!c.separate}" data-action="separate" data-to="${esc(c.profile)}" data-test="separate-on">in a separate browser</button></span>
       ${c.separate ? `<button class="alink small" data-action="capture-sign-in" data-test="capture-sign-in" ${running('capture-sign-in', d.id) ? 'disabled' : ''}>${running('capture-sign-in', d.id) ? 'Signing in\u2026' : 'Sign in to it'}</button>
+        <label class="small" data-test="quick-row"><input type="checkbox" data-action="quick" data-test="quick" ${c.quick ? 'checked' : ''}> Quick record: menus and hovers are captured in the background while it records</label>
         <details class="small"><summary>Details</summary><label>Its profile <select id="separate-profile" data-test="separate-profile">${names.map(n => `<option ${n === c.profile ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label></details>` : ''}</div>
       ${c.separate ? signInFailed(d) : ''}`;
   },
@@ -1981,6 +1982,7 @@ async function saveAiFields(id = S.id) {
 document.addEventListener('input', e => { if (e.target.dataset.save) e.target.dataset.dirty = '1'; if (e.target.id === 'ai-plan') { J(S.id).planEdits = (J(S.id).planEdits || 0) + 1; scheduleRegions(); } if ('appUrl' in e.target.dataset) createLabel(); });
 document.addEventListener('change', e => {
   if (e.target.id === 'ai-check-start') { J(S.id).startAfterCheck = e.target.checked; return; }
+  if (e.target.dataset.action === 'quick') { ACTIONS.quick(e.target).catch(() => {}); return; }
   const f = e.target.dataset.save;
   if (!f || f === 'plan' || S.view !== 'demo') return;
   saveAiField(f, e.target.value).then(() => { delete e.target.dataset.dirty; }).catch(() => {});
@@ -2145,6 +2147,12 @@ const ACTIONS = {
     await call('set_separate', { id, profile: t.dataset.to || null });
     J(id).capture = await invoke('capture_profiles', { id }).catch(() => J(id).capture);
     J(id).preflight = null;
+    rerender();
+  },
+  quick: async t => {
+    const id = S.id;
+    await call('set_quick', { id, on: t.checked });
+    J(id).capture = await invoke('capture_profiles', { id }).catch(() => J(id).capture);
     rerender();
   },
   'capture-sign-in': async () => {

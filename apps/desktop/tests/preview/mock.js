@@ -131,7 +131,8 @@
       { dir: 'Profile 10', name: 'Jessica', email: 'jessica@contoso.com', open: true, color: '#6b4fbb', ...(SC === 'empty' ? {} : { extension: { id: 'kfmgcj', enabled: true, devMode: true } }) },
       { dir: 'Default', name: 'Personal', color: '#0f6cbd' } ] }),
     // Copilot records in a separate browser, already signed in (copilot-separate).
-    capture_profiles: () => ({ profiles: ['default', 'demo-tenant'], separate: /^copilot-(separate|brief)$/.test(SC), profile: /^copilot-(separate|brief)$/.test(SC) ? 'demo-tenant' : 'default' }),
+    capture_profiles: () => ({ profiles: ['default', 'demo-tenant'], separate: /^copilot-(separate|brief)$/.test(SC), profile: /^copilot-(separate|brief)$/.test(SC) ? 'demo-tenant' : 'default', quick: false }),
+    set_quick: () => null,
     // Start from a brief (copilot-brief): her brief, the script drafted from it, and a check that found one line that
     // doesn't match her tenant and one it can only check once the prompt is sent.
     ai_check_script: async () => { await wait(300); return { ok: true, stops: [], marks: [], unchecked: 3, secs: 410, claims: [

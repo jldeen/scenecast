@@ -1102,6 +1102,7 @@ async fn capture_profiles(state: State<'_, Shared>, id: String) -> Res<Value> {
             "profiles": scenecast_app::record::capture_profiles(),
             "separate": on,
             "profile": cfg["capture"]["profile"].as_str().unwrap_or("default"),
+            "quick": cfg["capture"]["quick"].as_bool().unwrap_or(false),
         }))
     })
     .await
@@ -1115,6 +1116,13 @@ async fn set_separate(state: State<'_, Shared>, id: String, profile: Option<Stri
         scenecast_app::record::set_separate(&state.library.dir(&id)?, profile.as_deref())
     })
     .await
+}
+
+/// Quick record in the separate browser, on or off.
+#[tauri::command]
+async fn set_quick(state: State<'_, Shared>, id: String, on: bool) -> Res<()> {
+    let state = state.inner().clone();
+    blocking(move || scenecast_app::record::set_quick(&state.library.dir(&id)?, on)).await
 }
 
 /// Sign in to the separate browser: its one window on her screen, until she's signed in to the demo's apps.
@@ -2203,6 +2211,7 @@ fn main() {
             ai_finish,
             capture_profiles,
             set_separate,
+            set_quick,
             capture_sign_in,
             ai_script,
             ai_answer,
