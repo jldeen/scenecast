@@ -2,7 +2,7 @@
 // Demo 1's size (≈300 page captures of ≈0.4–1 MB, ≈120 stream frames, ≈1,300 assets): each capture is copied K times
 // with a large stylesheet and its own images, each stream K times. Then it times the build: from nothing (cold), again
 // with nothing changed (warm), after a one-word text tweak, and after one capture changed.
-//   node test/bench.mjs --from <fixture demo dir> [--k 6] [--keep]
+//   node test/bench.mjs --from <fixture demo dir> [--k 6] [--keep] [--bin target/release/scenecast]
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, cpSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -89,19 +89,25 @@ export default function overrides(flow, { recording, demo }) {
 writeFileSync(join(DEMO, 'flow.overrides.mjs'), over);
 
 // ---- timings -------------------------------------------------------------------------------------------------
-const build = () => { const t = Date.now(); const r = spawnSync(process.execPath, [join(KIT, 'core/bin/engine.mjs'), 'build', '--demo', DEMO], { encoding: 'utf8' }); if (r.status) { console.log(r.stdout.slice(-2000), r.stderr.slice(-2000)); throw new Error('build failed'); } return +((Date.now() - t) / 1000).toFixed(1); };
+// --bin <scenecast>: the build the app runs (Rust: scrub, fingerprint, assets, publish; the engine in between), run in
+// the demo folder. Without it, the JavaScript engine alone.
+const BIN = arg('--bin');
+// With --bin, each stage's seconds too (scenecast build's SCENECAST_BUILD_TIMES lines).
+const stages = {};
+const build = (name) => { const t = Date.now(); const r = BIN ? spawnSync(BIN, ['build'], { cwd: DEMO, encoding: 'utf8', env: { ...process.env, SCENECAST_BUILD_TIMES: '1' } }) : spawnSync(process.execPath, [join(KIT, 'core/bin/engine.mjs'), 'build', '--demo', DEMO], { encoding: 'utf8' }); if (r.status) { console.log(r.stdout.slice(-2000), r.stderr.slice(-2000)); throw new Error('build failed'); } if (BIN && name) stages[name] = Object.fromEntries([...r.stderr.matchAll(/^@stage (\S+) ([\d.]+)$/gm)].map(m => [m[1], +m[2]])); return +((Date.now() - t) / 1000).toFixed(1); };
 const size = () => { const r = spawnSync('du', ['-sk', join(DEMO, 'data')], { encoding: 'utf8' }); return Math.round(+r.stdout.split('\t')[0] / 1024) + ' MB'; };
 const count = d => existsSync(d) ? readdirSync(d, { recursive: true }).length : 0;
 const out = { k: K, raw: { snaps: readdirSync(join(RAW, 'snaps')).length, blobs } };
-out.cold = build();
+out.cold = build('cold');
 out.data = { size: size(), snaps: count(join(DEMO, 'data', 'snaps')), streamFiles: count(join(DEMO, 'data', 'streams')), assets: count(join(DEMO, 'data', 'assets')) };
-out.warm = build();
+out.warm = build('warm');
 // A one-word tweak, baked in.
 writeFileSync(join(DEMO, 'flow.overrides.mjs'), readFileSync(join(DEMO, 'flow.overrides.mjs'), 'utf8').replace('flow.pace = 5;', "flow.pace = 5;\n  flow.edits = (flow.edits || []).concat({ replace: ['by six days', 'by seven days'] });"));
-out.tweak = build();
+out.tweak = build('tweak');
 // One capture recaptured (its raw file changed).
 const one = join(RAW, 'snaps', copies[0].id + '.json');
 const j = JSON.parse(readFileSync(one, 'utf8')); j.docs[0].html = j.docs[0].html.replace('</body>', '<p>recaptured</p></body>'); writeFileSync(one, JSON.stringify(j));
-out.recapture = build();
+out.recapture = build('recapture');
+if (BIN) out.stages = stages;
 console.log(JSON.stringify(out, null, 1));
 if (args.includes('--keep')) console.log('bench demo: ' + DEMO); else rmSync(root, { recursive: true, force: true });

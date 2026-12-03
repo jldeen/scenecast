@@ -32,6 +32,11 @@ The app adds one entry per phase: `check` / `check-fix`, `start`, `stop` (Stop u
 unattended: every "May I?" whose step matches `--yes` is done, any other is skipped. It writes `.out/bench.json` with
 each phase and the take's split. A demo's own prep (resetting a tenant, opening tabs) is outside it.
 
+The build benchmark (`packages/selftest/bench.mjs`) scales a kept fixture demo to Demo 1's size and times cold, warm, a
+one-word tweak and one recaptured screen. `--bin target/release/scenecast` times the build the app runs (Rust scrub,
+fingerprint, assets, publish, sync); without it, the JavaScript engine alone. `SCENECAST_BUILD_TIMES=1 scenecast
+build` prints each stage's seconds. Numbers from a busy computer swing several times over: take them on a CI runner.
+
 ## The fixture budget
 
 The selftest's fixture take fails CI if it gets slower than its budget (`SCENECAST_TAKE_BUDGET`, 240 s at 0.5.1). The
