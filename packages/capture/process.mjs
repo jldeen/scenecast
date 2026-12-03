@@ -412,7 +412,12 @@ for (const app of flow.apps) for (const r of ((app.layout || {}).responsive || [
   for (const v of variants) {
     const states = appStates.filter(([i]) => servedBy.get(v).has(i)).map(([, st]) => st.snap);
     const vf = join(OUT, 'snaps', v + '.html');
-    const vhtml = isolateClasses(readFileSync(vf, 'utf8'));
+    let vhtml = isolateClasses(readFileSync(vf, 'utf8'));
+    // Its Fela classes too (compose.mjs, isolateFela), each variant with its own prefix: the zoom captures are loads
+    // of their own, so at 110% Teams' `.dt` (the screen's card list) was `height: 3.2rem` and every Adaptive Card
+    // was cut to its title.
+    const fela = felaNames(vhtml);
+    if (fela.fela.size) { const fp = `d1v${variants.indexOf(v)}f-`; vhtml = isolateFela(isolateFelaCss(vhtml, fela, fp), fela, fp); }
     writeFileSync(vf, vhtml);
     // The part: the element r.part.css names (a start-tag pattern), then r.part.up ancestors up.
     const at = vhtml.search(new RegExp(r.part.css));
