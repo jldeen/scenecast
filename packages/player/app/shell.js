@@ -773,6 +773,10 @@ function clkApply(app, doc, d, el, anc, ops) {
   hvCss(doc, app, 'click-' + d.page);
   const rec = { d, el, anc, doc, undo: [], nodes: [], added: [] };
   const res = anc ? (ops || []).map(op => ({ op, host: walk(anc, op.path) })).filter(x => x.host) : [];
+  // A dialog the click opens hides the page behind it (aria-hidden) and takes the focus: the field the presenter was in
+  // lets go first, or Chrome refuses to hide what holds the focus (and says so in the console).
+  const act = doc.activeElement;
+  if (act && act !== doc.body && res.some(({ op, host }) => op.kind === 'attr' && op.set['aria-hidden'] === 'true' && host.contains(act))) act.blur();
   for (const { op, host } of res) {
     if (op.kind === 'attr') for (const [k, v] of Object.entries(op.set)) {
       const old = host.getAttribute(k);
