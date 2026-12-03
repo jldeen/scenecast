@@ -37,6 +37,10 @@ const off = f === p.mainFrame() ? { x: 0, y: 0 } : await (await f.frameElement()
 await f.evaluate(`(${HOVER_PAGE})()`);
 const ev = (fn, a) => f.evaluate(fn, a);
 const move = (x, y, steps = 2) => p.mouse.move(off.x + x, off.y + y, { steps });
+// Whether a hover's changes went once the pointer left: its signature (readSig) no longer what it was while hovered,
+// within max ms. A tooltip has a hide delay of its own (Fluent's, 250 ms), so this waits for it rather than for the
+// page to be quiet (it was quiet already: nothing had changed since the tooltip showed).
+async function untilUndone(readSig, during, max, wait) { for (let waited = 0; ; waited += 80) { if ((await readSig()) !== during) return true; if (waited >= max) return false; await wait(80); } }
 const quiet = async (ms, max) => { const s = Date.now(); while (Date.now() - s < max) { if ((await ev(() => window.__d1h.quietFor())) >= ms) return true; await H.poll(60); } return false; };
 const t0 = Date.now();
 const out = { page: ARGS.page, n: 0, tried: 0, steps: [], neutral: null, floor: {}, floorMissKeys: [], floorTries: [], cards: [], floorMs: 0 };

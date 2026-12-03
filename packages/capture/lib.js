@@ -18,8 +18,3 @@ async function clickFind(p, spec, what) { const pt = await H.find(p, spec); if (
 async function lightness(p) {
   return p.evaluate(() => { const c = getComputedStyle(document.elementFromPoint(innerWidth / 2, innerHeight / 2) || document.body).backgroundColor; return { bg: c, dark: matchMedia('(prefers-color-scheme: dark)').matches }; }).catch(e => String(e));
 }
-
-// Whether a hover's changes went once the pointer left: its signature (readSig) no longer what it was while hovered,
-// within max ms. A tooltip has a hide delay of its own (Fluent's, 250 ms), so this waits for it rather than for the
-// page to be quiet (it was quiet already: nothing had changed since the tooltip showed).
-async function untilUndone(readSig, during, max, wait) { for (let waited = 0; ; waited += 80) { if ((await readSig()) !== during) return true; if (waited >= max) return false; await wait(80); } }

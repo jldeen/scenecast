@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const untilUndone = new Function('H', readFileSync(new URL('./lib.js', import.meta.url), 'utf8') + '\nreturn untilUndone;')({ sleep: () => {} });
+// The flow runs inside the recorder (build.mjs inlines it), so its helper is read from its own line.
+const src = readFileSync(new URL('./flows/hover-audit.js', import.meta.url), 'utf8').match(/^async function untilUndone\(.*$/m)[0];
+const untilUndone = new Function(src + '\nreturn untilUndone;')();
 
 test('a tooltip that hides a moment after the pointer leaves counts as the hover\'s; a change that stays does not', async () => {
   let t = 0; const wait = async ms => { t += ms; };
