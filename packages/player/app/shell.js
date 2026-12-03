@@ -459,7 +459,10 @@ function resolveClick(app, doc, target, x, y) {
     if (ov.kind === 'modal' && x !== undefined) {
       const root = ov.el.ownerDocument.body;
       let portal = ov.el; while (portal.parentElement && portal.parentElement !== root) portal = portal.parentElement;
-      const under = doc.elementsFromPoint(x, y).find(e => !portal.contains(e) && !e.contains(ov.el));
+      // A click on the dialog's own backdrop (Fluent's DialogSurface__backdrop, in the dialog's portal) never reaches
+      // the page under it: it closes the dialog, as on the page.
+      const backdrop = portal.contains(target) && !ov.el.contains(target);
+      const under = !backdrop && doc.elementsFromPoint(x, y).find(e => !portal.contains(e) && !e.contains(ov.el));
       const hit = under && (findTransition(app, 'click', under, doc) || findShared(app, 'click', under, doc));
       if (hit) return { how: 'through', ...hit };
     }
