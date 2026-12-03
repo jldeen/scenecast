@@ -103,7 +103,9 @@ function prepare(doc, app) {
   doc.addEventListener('wheel', e => { if (!busy && !S[app.state]?.fallback) pz.wheel(e, app, doc); }, { capture: true, passive: false });
   doc.addEventListener('auxclick', e => { if (e.target.closest && e.target.closest('a')) e.preventDefault(); }, true);
   doc.addEventListener('submit', e => e.preventDefault(), true);
-  doc.addEventListener('keydown', e => onKey(e, app, doc), true);
+  doc.addEventListener('keydown', e => { quietFocus(e, doc); onKey(e, app, doc); }, true);
+  doc.addEventListener('pointerdown', () => { doc.__d1ptr = performance.now(); }, true);
+  doc.addEventListener('focusin', e => { e.target.__d1ptr = performance.now() - (doc.__d1ptr || -1e9) < 500; }, true);
   doc.addEventListener('input', e => onInput(e, app, doc), true);
   doc.addEventListener('change', e => { const t = e.target; if (t && t.type === 'checkbox') t.toggleAttribute('checked', t.checked); }, true);
   doc.addEventListener('mouseover', e => onOver(e, app, doc), true);
@@ -348,6 +350,14 @@ async function playFallback(app, hotspot) {
   } catch (e) { note(e); } finally { busy--; }
 }
 
+// Focus rings only for keyboard focus. A control she clicked has the focus without a ring; the browser would ring it
+// at her next key, and her keys are the presenter's (⌥→, ⌥N), not the page's: the clicked control lets go of the
+// focus instead. Tab still moves the focus with its ring, and a field she types in keeps it.
+function quietFocus(e, doc) {
+  const a = doc.activeElement;
+  if (!a || a === doc.body || !a.__d1ptr || e.key === 'Tab' || a.isContentEditable || /^(input|textarea|select)$/.test(a.localName)) return;
+  a.blur();
+}
 function onKey(e, app, doc) {
   for (const h of hooks.key) if (h(e, app, doc)) { e.preventDefault(); e.stopPropagation(); return; }
   // Presenter keys: ⌥ on the Mac; Ctrl+Alt too, on any OS (Windows and Edge keep Alt alone for their menus).
@@ -624,16 +634,35 @@ function hvTrigger(anchor, spec) {
 }
 // A portal goes where the real page put it: the same side of the element, the same gap and alignment, kept inside
 // the window (moving its arrow to stay on the element), flipped to the other side if it doesn't fit.
+// The part of a portal that's placed against the element, where the real page had it, and on which side. The audit
+// took the first element placed by its style; a menu's modal layers (Base UI's backdrop and its inset: 0 guard over
+// the whole window) come before the menu's own positioner, the one placed against the control: that one, at its
+// recorded translate, its own size, and the side and alignment it names.
+function portalPos(q, node) {
+  const pos = walk(node, q.pos.path);
+  if (!pos) return null;
+  const own = { pos, rect: q.pos.rect, placement: q.pos.placement };
+  if (/translate/.test(q.pos.transform || '')) return own;
+  const p = [node, ...node.querySelectorAll('[data-side]')].find(e => e.hasAttribute('data-side') && (e.__d1p0 || /translate\(/.test(e.style.transform || '')));
+  if (!p || p === pos) return own;
+  if (!p.__d1p0) {
+    const m = /translate\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(p.style.transform), r = p.getBoundingClientRect(), al = p.getAttribute('data-align');
+    if (!m) return own;
+    p.__d1p0 = { rect: { x: +m[1], y: +m[2], w: r.width, h: r.height }, placement: p.getAttribute('data-side') + (al && al !== 'center' ? '-' + al : '') };
+  }
+  return { pos: p, ...p.__d1p0 };
+}
 function hvPlace(h) {
   for (const { q, node } of h.portals) {
     if (!q.pos) continue;
-    const pos = walk(node, q.pos.path);
-    if (!pos) continue;
+    const fp = portalPos(q, node);
+    if (!fp) continue;
+    const pos = fp.pos;
     const W = h.doc.defaultView, vw = W.innerWidth, vh = W.innerHeight;
-    const T = hvTrigger(h.el, q.trigger).getBoundingClientRect(), T0 = q.triggerRect, P0 = q.pos.rect;
+    const T = hvTrigger(h.el, q.trigger).getBoundingClientRect(), T0 = q.triggerRect, P0 = fp.rect;
     const R = pos.getBoundingClientRect(), w = R.width, ht = R.height;
     const vp = q.vp || [1920, 1080];
-    let pl = q.pos.placement;
+    let pl = fp.placement;
     if (!pl) pl = P0.y >= T0.y + T0.h - 2 ? 'bottom' : P0.y + P0.h <= T0.y + 2 ? 'top' : P0.x >= T0.x + T0.w - 2 ? 'right' : 'left';
     const [side, align] = pl.split('-');
     const vert = side === 'top' || side === 'bottom';
@@ -1096,10 +1125,48 @@ function restackRows(d) {
   }
 }
 
+// Popups open in a capture (a menu the path opened: New session ▾) sit where the real page put them, in pixels, for
+// the window it was captured in. In a window of another size their control moves (a header's buttons stay at the
+// right) and the real page's script moves the popup with it. Here: where each popup was against its control is
+// measured once, with the page laid out at the capture's size for a moment (nothing is drawn in between), and kept on
+// every layout: the same side, gap and alignment (hvPlace).
+const snapVps = new Map();
+async function snapViewport(snap) {
+  if (!snap || snapVps.has(snap)) return;
+  snapVps.set(snap, null);
+  try { const m = await getJson(snapUrl(snap).replace(/\.html(?=$|\?)/, '.json')); if (m && m.viewport && m.viewport.w) snapVps.set(snap, [m.viewport.w, m.viewport.h]); } catch (e) {}
+}
+function floatCaptured(app) {
+  const doc = app.iframe.contentDocument, W = doc && doc.defaultView, snap = S[app.state].snap, vp = snapVps.get(snap);
+  if (!W || !vp) return;
+  const pops = [...doc.querySelectorAll('[data-side][data-open]')].filter(e => /translate/.test(e.style.transform || '') && !e.closest('[data-d1-hv],[data-d1-clk]'));
+  if (!pops.length) return;
+  const triggerOf = pop => {
+    for (const id of [pop, ...pop.querySelectorAll('[id]')].map(e => e.id).filter(Boolean)) {
+      const t = doc.querySelector(`[aria-controls~="${CSS.escape(id)}"],[aria-describedby~="${CSS.escape(id)}"]`);
+      if (t && !pop.contains(t)) return t;
+    }
+    return null;
+  };
+  const todo = pops.filter(p => !p.__d1f || p.__d1f.snap !== snap).map(p => ({ p, t: triggerOf(p) })).filter(x => x.t);
+  if (todo.length) {
+    const f = app.iframe, at = W.innerWidth === vp[0] && W.innerHeight === vp[1], was = [f.style.width, f.style.height];
+    if (!at) { f.style.width = vp[0] + 'px'; f.style.height = vp[1] + 'px'; }
+    try {
+      for (const { p, t } of todo) {
+        const T = t.getBoundingClientRect(), P = p.getBoundingClientRect(), align = p.getAttribute('data-align');
+        p.__d1f = { snap, t, q: { pos: { rect: { x: P.x, y: P.y, w: P.width, h: P.height }, path: [], placement: p.getAttribute('data-side') + (align && align !== 'center' ? '-' + align : '') }, triggerRect: { x: T.x, y: T.y, w: T.width, h: T.height }, trigger: null, vp } };
+      }
+    } finally { if (!at) { f.style.width = was[0]; f.style.height = was[1]; } }
+  }
+  for (const p of pops) if (p.__d1f && p.__d1f.snap === snap && p.__d1f.t.isConnected) hvPlace({ el: p.__d1f.t, doc, portals: [{ q: p.__d1f.q, node: p }] });
+}
+
 function applyLayout(app) {
   for (const h of hvState(app).on) hvPlace(h);
   for (const r of clkState(app).open) hvPlace(r.place);
   if (!app.state || S[app.state]?.fallback) return;
+  floatCaptured(app);
   const L = layoutOf(app.id) || {};
   const doc = app.iframe.contentDocument;
   if (!doc || !doc.body) return;
@@ -1239,6 +1306,7 @@ function queueLayout(app) {
 }
 async function prepareLayout(app) {
   if (S[app.state]?.fallback) return;
+  await snapViewport(S[app.state].snap);
   const L = layoutOf(app.id);
   if (!L) return;
   const snaps = new Set([S[app.state].snap]);
@@ -1702,5 +1770,25 @@ window.d1 = {
   hoverTrace: () => hvLog.slice(),
   hoverPending: id => [...hvState(apps[id || active]).timers.keys()],
   hovers: id => [...hvState(apps[id || active]).on].map(h => ({ id: h.d.id, text: h.portals.map(p => norm(p.node.innerText)).join(' / '), ops: (h.d.ops || []).length })),
+  // Every open tooltip, card and menu: where it is in the window, and where the real page had it next to the same
+  // element (the recorded box, moved as far as the element has moved). For the checks.
+  popovers(id) {
+    const app = apps[id || active];
+    const out = [];
+    const each = (kind, did, place) => { for (const { q, node } of place.portals) if (q.pos) out.push({ kind, id: did, ...popBox(place.el, q, node) }); };
+    for (const h of hvState(app).on) each('hover', h.d.id, h);
+    for (const r of clkState(app).open) if (r.place) each('click', r.d.id, r.place);
+    return out;
+  },
 };
+function popBox(el, q, node) {
+  const fp = portalPos(q, node) || { pos: node, rect: q.pos.rect }, pos = fp.pos;
+  let { x, y, width: w, height: h } = pos.getBoundingClientRect();
+  const t = hvTrigger(el, q.trigger).getBoundingClientRect();
+  let tx = t.x, ty = t.y;
+  for (let win = pos.ownerDocument.defaultView; win.frameElement; win = win.parent) { const fr = win.frameElement.getBoundingClientRect(); x += fr.x; y += fr.y; tx += fr.x; ty += fr.y; }
+  const P0 = fp.rect, T0 = q.triggerRect || { x: tx, y: ty };
+  const r = v => Math.round(v * 10) / 10;
+  return { text: norm(node.innerText).slice(0, 60), got: { x: r(x), y: r(y), w: r(w), h: r(h) }, want: { x: r(P0.x + tx - T0.x), y: r(P0.y + ty - T0.y), w: r(P0.w), h: r(P0.h) } };
+}
 Object.assign(window.d1, exposed);
