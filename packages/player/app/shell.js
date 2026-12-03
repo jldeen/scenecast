@@ -605,6 +605,7 @@ function hvApply(app, doc, d, el) {
     root.setAttribute('data-d1-hv', d.id);
     // Popovers (the sidebar's task peek) show only in the top layer.
     for (const pe of [n, ...n.querySelectorAll('[data-d1-popover]')]) if (pe.hasAttribute && pe.hasAttribute('data-d1-popover')) { try { pe.showPopover(); } catch (e) {} }
+    portalReady(n);
     h.nodes.push(root); h.portals.push({ q, node: n });
   }
   hvState(app).on.add(h);
@@ -628,10 +629,15 @@ function hvRehover(app) {
   const t = p.doc.elementFromPoint(p.x, p.y);
   if (t) hvOver({ target: t }, app, p.doc);
 }
-function hvTrigger(anchor, spec) {
-  if (!spec || matches(anchor, spec)) return anchor;
-  for (const e of anchor.querySelectorAll(spec.sel || '*')) if (matches(e, spec)) return e;
-  return matchUp(anchor, { ...spec, up: 6 }) || anchor;
+function hvTrigger(anchor, spec, r0) {
+  const t = !spec || matches(anchor, spec) ? anchor : [...anchor.querySelectorAll(spec.sel || '*')].find(e => matches(e, spec)) || matchUp(anchor, { ...spec, up: 6 }) || anchor;
+  // Elements alike nested in each other (an Adaptive Card's div in its padded div, the same text in both): the
+  // popup was placed against the one the size of the real control.
+  if (!spec || !r0) return t;
+  const off = e => { const r = e.getBoundingClientRect(); return Math.abs(r.width - r0.w) + Math.abs(r.height - r0.h); };
+  let best = t;
+  for (let e = t.parentElement, k = 0; e && k < 4 && matches(e, spec); e = e.parentElement, k++) if (off(e) < off(best)) best = e;
+  return best;
 }
 // A portal goes where the real page put it: the same side of the element, the same gap and alignment, kept inside
 // the window (moving its arrow to stay on the element), flipped to the other side if it doesn't fit.
@@ -639,19 +645,37 @@ function hvTrigger(anchor, spec) {
 // took the first element placed by its style; a menu's modal layers (Base UI's backdrop and its inset: 0 guard over
 // the whole window) come before the menu's own positioner, the one placed against the control: that one, at its
 // recorded translate, its own size, and the side and alignment it names.
+// Fluent's safe zone (an invisible shape from the control to the popup that keeps the hover while the pointer
+// crosses) is placed by translate too, and comes first: it's never the popup. Its shape would stay where the real
+// page drew it and catch the pointer there, so the replica hides it.
+// Popper's escaped and reference-hidden marks say the control was scrolled out of view when it was captured
+// (Fluent then hides the popup: a message's toolbar caught as its message scrolled under the header). The
+// replica places the popup against the control where it is now, so they don't hold.
+function portalReady(n) {
+  for (const e of [n, ...n.querySelectorAll('[data-safe-zone],[data-popper-escaped],[data-popper-reference-hidden]')]) {
+    if (e.hasAttribute('data-safe-zone')) e.style.display = 'none';
+    e.removeAttribute('data-popper-escaped'); e.removeAttribute('data-popper-reference-hidden');
+  }
+}
+const inSafeZone = e => !!(e && e.closest && e.closest('[data-safe-zone]'));
 function portalPos(q, node) {
   const pos = walk(node, q.pos.path);
   if (!pos) return null;
   const own = { pos, rect: q.pos.rect, placement: q.pos.placement };
-  if (/translate/.test(q.pos.transform || '')) return own;
-  const p = [node, ...node.querySelectorAll('[data-side]')].find(e => e.hasAttribute('data-side') && (e.__d1p0 || /translate\(/.test(e.style.transform || '')));
+  if (/translate/.test(q.pos.transform || '') && !inSafeZone(pos)) return own;
+  const p = [node, ...node.querySelectorAll('[data-side],[data-popper-placement]')].find(e => (e.hasAttribute('data-side') || e.hasAttribute('data-popper-placement')) && !inSafeZone(e) && (e.__d1p0 || /translate(3d)?\(/.test(e.style.transform || '')));
   if (!p || p === pos) return own;
   if (!p.__d1p0) {
-    const m = /translate\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(p.style.transform), r = p.getBoundingClientRect(), al = p.getAttribute('data-align');
+    const m = /translate(?:3d)?\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(p.style.transform), r = p.getBoundingClientRect(), al = p.getAttribute('data-align');
     if (!m) return own;
-    p.__d1p0 = { rect: { x: +m[1], y: +m[2], w: r.width, h: r.height }, placement: p.getAttribute('data-side') + (al && al !== 'center' ? '-' + al : '') };
+    p.__d1p0 = { rect: { x: +m[1], y: +m[2], w: r.width, h: r.height }, placement: p.getAttribute('data-popper-placement') || p.getAttribute('data-side') + (al && al !== 'center' ? '-' + al : '') };
   }
   return { pos: p, ...p.__d1p0 };
+}
+// Which side of the control a popup is on and how it's aligned: the one the page named, else where it was.
+function sideOf(pl, P0, T0) {
+  if (!pl) pl = P0.y >= T0.y + T0.h - 2 ? 'bottom' : P0.y + P0.h <= T0.y + 2 ? 'top' : P0.x >= T0.x + T0.w - 2 ? 'right' : 'left';
+  return pl.split('-');
 }
 function hvPlace(h) {
   for (const { q, node } of h.portals) {
@@ -660,12 +684,10 @@ function hvPlace(h) {
     if (!fp) continue;
     const pos = fp.pos;
     const W = h.doc.defaultView, vw = W.innerWidth, vh = W.innerHeight;
-    const T = hvTrigger(h.el, q.trigger).getBoundingClientRect(), T0 = q.triggerRect, P0 = fp.rect;
+    const T = hvTrigger(h.el, q.trigger, q.triggerRect).getBoundingClientRect(), T0 = q.triggerRect, P0 = fp.rect;
     const R = pos.getBoundingClientRect(), w = R.width, ht = R.height;
     const vp = q.vp || [1920, 1080];
-    let pl = fp.placement;
-    if (!pl) pl = P0.y >= T0.y + T0.h - 2 ? 'bottom' : P0.y + P0.h <= T0.y + 2 ? 'top' : P0.x >= T0.x + T0.w - 2 ? 'right' : 'left';
-    const [side, align] = pl.split('-');
+    const [side, align] = sideOf(fp.placement, P0, T0);
     const vert = side === 'top' || side === 'bottom';
     // Cross axis: aligned like the capture; an edge it was pushed against there is kept here too.
     const [t0, tl0, p0, pl0, view0, tl, tlen, plen, view] = vert ? [T0.x, T0.w, P0.x, P0.w, vp[0], T.x, T.width, w, vw] : [T0.y, T0.h, P0.y, P0.h, vp[1], T.y, T.height, ht, vh];
@@ -786,6 +808,7 @@ function clkApply(app, doc, d, el, anc, ops) {
     parent.appendChild(n); root = root || n;
     root.setAttribute('data-d1-clk', d.id);
     for (const pe of [n, ...n.querySelectorAll('[data-d1-popover]')]) if (pe.hasAttribute && pe.hasAttribute('data-d1-popover')) { try { pe.showPopover(); } catch (e) {} }
+    portalReady(n);
     rec.nodes.push(root); portals.push({ q, node: n });
   }
   rec.place = { el, doc, portals };
@@ -1785,11 +1808,19 @@ window.d1 = {
 function popBox(el, q, node) {
   const fp = portalPos(q, node) || { pos: node, rect: q.pos.rect }, pos = fp.pos;
   let { x, y, width: w, height: h } = pos.getBoundingClientRect();
-  const t = hvTrigger(el, q.trigger).getBoundingClientRect();
+  const t = hvTrigger(el, q.trigger, q.triggerRect).getBoundingClientRect();
   let tx = t.x, ty = t.y;
   for (let win = pos.ownerDocument.defaultView; win.frameElement; win = win.parent) { const fr = win.frameElement.getBoundingClientRect(); x += fr.x; y += fr.y; tx += fr.x; ty += fr.y; }
-  const P0 = fp.rect, T0 = q.triggerRect || { x: tx, y: ty };
+  const P0 = fp.rect, T0 = q.triggerRect || { x: tx, y: ty, w: t.width, h: t.height };
   const r = v => Math.round(v * 10) / 10;
-  return { text: norm(node.innerText).slice(0, 60), got: { x: r(x), y: r(y), w: r(w), h: r(h) }, want: { x: r(P0.x + tx - T0.x), y: r(P0.y + ty - T0.y), w: r(P0.w), h: r(P0.h) } };
+  // Moved with its control, on the side and at the edge (or middle) the real page aligned it to: hovered on another
+  // message of a different size, a toolbar at its top-end sits at that message's top-end.
+  const [side, align] = sideOf(fp.placement, P0, T0);
+  const vert = side === 'top' || side === 'bottom';
+  const along = (p, t0, l0, tt, l) => p + (align === 'start' ? tt - t0 : align === 'end' ? tt + l - t0 - l0 : tt + l / 2 - t0 - l0 / 2);
+  const across = (p, t0, l0, tt, l, far) => p + (far ? tt + l - t0 - l0 : tt - t0);
+  const wx = vert ? along(P0.x, T0.x, T0.w, tx, t.width) : across(P0.x, T0.x, T0.w, tx, t.width, side === 'right');
+  const wy = vert ? across(P0.y, T0.y, T0.h, ty, t.height, side === 'bottom') : along(P0.y, T0.y, T0.h, ty, t.height);
+  return { text: norm(node.innerText).slice(0, 60), got: { x: r(x), y: r(y), w: r(w), h: r(h) }, want: { x: r(wx), y: r(wy), w: r(P0.w), h: r(P0.h) } };
 }
 Object.assign(window.d1, exposed);

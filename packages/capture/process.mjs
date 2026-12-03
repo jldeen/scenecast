@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
+import { partOf, safeZone, carriedParts } from './hover-parts.mjs';
 import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, commonStyles } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { barsOf, withBars } from './bars.mjs';
@@ -462,9 +463,6 @@ const filterInteractionOps = (ops, hover) => process.env.SCENECAST_RUST_ASSETS =
   : ops.filter(o => !(o.kind === 'remove' && o.restTag !== '#text' && !o.restText)
     && !(o.kind === 'attr' && Object.keys(o.set).every(k => k === 'style') && styleBookkeeping(o))
     && !(o.kind === 'attr' && (hover ? /^(g|svg|path|circle|rect|ellipse|line|polygon|polyline|stop|lineargradient|radialgradient)$/i : /^(g|svg|path|circle|rect)$/i).test(o.tag || '') && Object.keys(o.set).every(k => k === 'style')));
-// A record's parts, by their data-d1-hpart number: the audit numbers them as it finds them but lists them in page
-// order (a card's portal, numbered 0, came after the app's root, numbered 1, which got the wrong one's markup).
-const partOf = (rec, i) => (rec.parts || []).find(h => new RegExp(`^<[^>]*\\sdata-d1-hpart="${i}"`).test(h || '')) ?? rec.parts[i];
 // A part of the page the pointer is in that only changed an attribute (Base UI marks the app's root inert while a
 // card is open) is the page, not a popup.
 const holdsTrigger = q => q.kind === 'attr' && q.rect && q.triggerRect && q.rect.x <= q.triggerRect.x && q.rect.y <= q.triggerRect.y && q.rect.x + q.rect.w >= q.triggerRect.x + q.triggerRect.w && q.rect.y + q.rect.h >= q.triggerRect.y + q.triggerRect.h;
@@ -524,6 +522,8 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
   };
   for (const rec of recs) {
     const r = rec.res;
+    const carried = carriedParts(rec, (r.portals || []).filter(q => q.pos && q.text.length <= 400 && !holdsTrigger(q) && !safeZone(partOf(rec, q.part))));
+    if (r.ops) r.ops = r.ops.filter(o => !(o.kind === 'add' && carried.drop(o.part)));
     // What changes in place belongs to the element that holds the changes (a row, a header); a tooltip or card
     // belongs to the element it's attached to. They are two hovers, each with its own delay.
     // An empty placeholder the previous hover left behind (Fluent's hidden tooltip <span>) going away is not part of
@@ -560,7 +560,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
       const html = fixPart(partOf(rec, q.part), rec);
       const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix));
       // Not a popup: a part of the page that changed far from the pointer (a whole section), with no position.
-      if (!q.pos || q.text.length > 400 || holdsTrigger(q)) { report.dropped = (report.dropped || 0) + 1; continue; }
+      if (!q.pos || q.text.length > 400 || holdsTrigger(q) || safeZone(partOf(rec, q.part)) || carried.drop(q.part)) { report.dropped = (report.dropped || 0) + 1; continue; }
       // An icon with no text of its own, one of several alike, whose popup the element around it already has
       // (a chip's icon inside the chip's button): the element around it carries it.
       if (!usable(trig) && recs.some(o => o !== rec && (o.res.portals || []).some(x => x.text === q.text && usable(x.trigger)))) { report.dropped = (report.dropped || 0) + 1; continue; }
