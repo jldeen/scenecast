@@ -161,12 +161,50 @@ try {
 }
 </script>"#;
 
-/// Exports live-page and explicitly selected fallback captures. The destination must be empty.
+/// Exports live-page and explicitly selected fallback captures. The destination must be empty. The export is written
+/// into a folder of its own next to it, checked (no redacted text, no marker), and only then moved into place: one
+/// that fails leaves nothing behind.
 pub fn export_live(
     bundle: &Path,
     output: &Path,
     manifest: &BundleManifest,
 ) -> Result<(), ExportError> {
+    if output.exists()
+        && fs::read_dir(output)
+            .map_err(|e| io(output, e))?
+            .next()
+            .is_some()
+    {
+        return Err(ExportError::Invalid(format!(
+            "output directory is not empty: {}",
+            output.display()
+        )));
+    }
+    let parent = match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    fs::create_dir_all(&parent).map_err(|e| io(&parent, e))?;
+    let name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".into());
+    let stage = parent.join(format!(".{name}.exporting-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    if let Err(e) = export_into(bundle, &stage, manifest) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
+    if output.exists() {
+        fs::remove_dir(output).map_err(|e| io(output, e))?;
+    }
+    fs::rename(&stage, output).map_err(|e| {
+        let _ = fs::remove_dir_all(&stage);
+        io(output, e)
+    })
+}
+
+fn export_into(bundle: &Path, output: &Path, manifest: &BundleManifest) -> Result<(), ExportError> {
     let validation = manifest.validate();
     if !validation.is_valid() {
         return Err(ExportError::Invalid(format!(
@@ -723,6 +761,46 @@ mod tests {
         assert!(output.join("snaps/scenecast-export-0.f1.html").exists());
         assert!(output.join("snaps/scenecast-export-0.json").exists());
         assert!(validate_referenced_files(&output, &exported).is_valid());
+    }
+
+    #[test]
+    fn an_export_with_a_redacted_text_left_leaves_nothing_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("bundle");
+        let output = tmp.path().join("output");
+        fs::create_dir_all(bundle.join("custom")).unwrap();
+        fs::write(bundle.join("custom/page.html"), "<p>Contoso 4471</p>").unwrap();
+        fs::write(
+            bundle.join("redact.json"),
+            r#"{"text":[{"from":"Contoso 4471"}]}"#,
+        )
+        .unwrap();
+        let mut manifest = BundleManifest::starter("Fixture");
+        manifest.graph.scenes[0].live = Some(LivePage {
+            app: "fixture".into(),
+            snapshot: "custom/page.html".into(),
+            title: None,
+            reference: None,
+            sha256: None,
+        });
+        let err = export_live(&bundle, &output, &manifest)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("redacted text") && !err.contains("Contoso"),
+            "{err}"
+        );
+        assert!(!output.exists());
+        assert_eq!(
+            fs::read_dir(tmp.path()).unwrap().count(),
+            1,
+            "only the bundle"
+        );
+        // Clean, it lands in place, and nothing else is left beside it.
+        fs::write(bundle.join("custom/page.html"), "<p>fine</p>").unwrap();
+        export_live(&bundle, &output, &manifest).unwrap();
+        assert!(output.join("index.html").exists());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
 
     #[test]
