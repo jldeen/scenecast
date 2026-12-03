@@ -454,6 +454,28 @@ export default flow => {
     };
     const g2 = await own();
     check('replica: a step group shows its own answer\'s steps', g2 && g2.expanded && /Pricing the delay/.test(g2.text) && !/supplier alert/.test(g2.text), JSON.stringify(g2));
+    // The other way in does the same (compile/controls.mjs): the take pressed Enter, she clicks Send; the take clicked
+    // Send, she presses Enter; the take pressed Escape, she clicks Close. With the real mouse and keyboard.
+    {
+      const landing = async (app, state, act) => {
+        await p2.evaluate(([a, s]) => window.d1.go(a, s), [app, state]); await p2.evaluate(() => window.d1.idle());
+        await act(); await sleep(300); await p2.evaluate(() => window.d1.idle());
+        return p2.evaluate(a => window.d1.state.states[a], app);
+      };
+      const clickOn = sel => async () => { const r = await p2.evaluate(s => window.d1.locate({ sel: s }), sel); if (r) await p2.mouse.click(r.x, r.y); };
+      const keyIn = (sel, key) => async () => { const r = await p2.evaluate(s => window.d1.locate({ sel: s }), sel); if (r) await p2.mouse.click(r.x, r.y); await p2.keyboard.press(key); };
+      const typedBy = kind => Object.entries(S).find(([, s]) => (s.on || []).some(t => kind === 'enter' ? t.enter && !t.paired : t.click && t.typedFrom && !t.paired))?.[0];
+      const enterTyped = typedBy('enter'), sendTyped = typedBy('send'), escState = byApp('admin').find(i => S[i].esc);
+      const pairs = [
+        ['Send where the take pressed Enter', 'chat', enterTyped, keyIn('[aria-label="Message"]', 'Enter'), clickOn('button[aria-label="Send"]')],
+        ['Enter where the take clicked Send', 'chat', sendTyped, clickOn('button[aria-label="Send"]'), keyIn('[aria-label="Message"]', 'Enter')],
+        ['Close where the take pressed Escape', 'admin', escState, () => p2.keyboard.press('Escape'), clickOn('button[aria-label="Close details"]')],
+      ];
+      for (const [name, app, state, recorded, other] of pairs) {
+        const want = state && await landing(app, state, recorded), got = state && await landing(app, state, other);
+        check(`replica: ${name}`, !!state && want !== state && got === want, JSON.stringify({ state, want, got }));
+      }
+    }
     // A frame the next screen has and this one doesn't is put in by the move, and loads before the move is done,
     // however slowly it arrives (the admin center's hidden frames: two runs differed by whether they had loaded).
     {
