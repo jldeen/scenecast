@@ -269,7 +269,8 @@ for (const f of readdirSync(snapsDir)) {
     const name = d.key === 'main' ? `${id}.html` : `${id}.${d.key}.html`;
     // Each frame's scrollbars as its picture showed them (bars.mjs).
     // What the pointer left in the capture (a tooltip, a hovered menu row) is taken out: leftovers.mjs.
-    const left = stripHoverLeftovers(rewriteDoc(d, id, byKey));
+    // (A capture chip cards take their card from keeps its tooltip.)
+    const left = stripHoverLeftovers(rewriteDoc(d, id, byKey), { keepTooltips: (flow.chipCards || []).some(c => c.fallback && c.fallback.snap === id) });
     if (left.tooltips || left.highlighted) report.leftovers = (report.leftovers || []).concat(`${name}: ${[left.tooltips && `${left.tooltips} tooltip(s)`, left.highlighted && 'a hovered row'].filter(Boolean).join(', ')}`);
     writeFileSync(join(OUT, 'snaps', name), withBars(left.html, barsOf(d.meta), d.meta.theme));
   }

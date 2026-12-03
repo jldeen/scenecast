@@ -13,3 +13,12 @@ test('a tooltip left open in a capture goes, with its control\'s open mark; a me
   assert.equal(r.highlighted, true);
   assert.deepEqual(stripHoverLeftovers('<p>none</p>'), { html: '<p>none</p>', tooltips: 0, highlighted: false });
 });
+
+test("a Fluent tooltip Floating UI placed goes with its portal; one rendered in place and hidden stays", () => {
+  const inPlace = '<div role="tooltip" class="fui-Tooltip__content" id="t1">AI-generated content may be incorrect</div>';
+  const placed = '<div class="fui-FluentProvider" data-portal-node="true"><div role="tooltip" id="t2" class="fui-Tooltip__content" style="position: absolute; transform: translate3d(310px, 381px, 0px);" data-popper-placement="top-end"><span>contracts</span></div><span hidden=""></span></div>';
+  const r = stripHoverLeftovers(`<body><p>${inPlace}</p>${placed}</body>`);
+  assert.equal(r.tooltips, 1);
+  assert.equal(r.html, `<body><p>${inPlace}</p></body>`);
+  assert.equal(stripHoverLeftovers(placed, { keepTooltips: true }).html, placed);
+});

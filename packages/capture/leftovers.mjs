@@ -10,8 +10,30 @@ function isTooltip(tag, body) {
   return /\sdata-open=""/.test(tag) && /\bpointer-events-none\b/.test((/\sclass="([^"]*)"/.exec(tag) || [])[1] || '')
     && !/\srole="(menu|dialog|alertdialog|listbox)"|<a\s|<button\s|<input\s/.test(body);
 }
-export function stripHoverLeftovers(html) {
+// A Fluent tooltip placed by Floating UI (an inline translate, data-popper-placement): Teams' "contracts" over the chat
+// row the recorder clicked. (Fluent's tooltips rendered in place and hidden carry no position, and stay.)
+const PLACED_TIP = /<div\b(?=[^>]*\srole="tooltip")(?=[^>]*\sstyle="[^"]*translate)[^>]*>/g;
+function stripPlacedTooltips(html) {
   let out = html, n = 0, from = 0;
+  for (;;) {
+    PLACED_TIP.lastIndex = from;
+    const m = PLACED_TIP.exec(out);
+    if (!m) break;
+    let st = m.index, en = elementEnd(out, m.index);
+    // Its portal node too, when nothing else there shows (Fluent leaves a hidden <span> next to it).
+    const root = out.lastIndexOf('<div', st - 1);
+    if (root >= 0 && /\sdata-portal-node="true"/.test(out.slice(root, out.indexOf('>', root) + 1)) && out.slice(out.indexOf('>', root) + 1, st).trim() === '') {
+      const rEnd = elementEnd(out, root);
+      if (out.slice(en, rEnd).replace(/<span hidden=""><\/span>/g, '').replace(/<\/div>$/, '').trim() === '') { st = root; en = rEnd; }
+    }
+    out = out.slice(0, st) + out.slice(en);
+    from = st; n++;
+  }
+  return { html: out, n };
+}
+export function stripHoverLeftovers(html, { keepTooltips = false } = {}) {
+  const placed = keepTooltips ? { html, n: 0 } : stripPlacedTooltips(html);
+  let out = placed.html, n = placed.n, from = 0;
   for (;;) {
     POSITIONER.lastIndex = from;
     const m = POSITIONER.exec(out);
