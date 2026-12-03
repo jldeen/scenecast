@@ -57,7 +57,7 @@ try {
   writeFileSync(join(raw, 'snaps', 'part.json'), JSON.stringify({ docs: [{
     key: 'main', parent: null, frameUrl: '', urls: [], inline: {},
     meta: { title: 'Part', url: 'https://fixture.invalid/', viewport: { w: 800, h: 600, dpr: 1 }, colorScheme: 'light', customElements: [] },
-    html: '<!doctype html><html><head><style>.card{animation:spin 1s}.root-123{color:green}@media screen{.card{color:red}.other{color:blue}}@keyframes spin{from{opacity:0}to{opacity:1}}</style></head><body><div class="card root-123">source part</div></body></html>',
+    html: '<!doctype html><html><head><style>.card{animation:spin 1s}.root-123{color:green}@media screen{.card{color:red}.other{color:blue}}@keyframes spin{from{opacity:0}to{opacity:1}}@media (prefers-color-scheme: dark){.card{color:white}}</style></head><body><div class="card root-123">source part</div></body></html>',
   }] }));
   mkdirSync(join(raw, 'streams', 's1'));
   for (const n of [0, 1]) writeFileSync(join(raw, 'streams', 's1', `${n}.json`), JSON.stringify({
@@ -128,6 +128,26 @@ try {
   run(binary, ['build', '--demo', demo]);
   assert.match(readFileSync(join(demo, 'data', 'snaps', 'start.html'), 'utf8'), /source part, again/);
   assert.deepEqual(output(demo), clean('clean-2'), 'one capture changed: as a clean build');
+  // The other changes a cached build has to follow, each against a clean build of the same inputs.
+  // Each change shows in the output (else the comparison proves nothing).
+  let prev = output(demo);
+  const changed = what => { const now = output(demo); assert.notDeepEqual(now, prev, `${what} changed the output`); prev = now; };
+  const over = join(demo, 'flow.overrides.mjs');
+  writeFileSync(over, readFileSync(over, 'utf8').replace('flow.clickPages =', "flow.edits = [{ replace: ['source part, again', 'source part, edited'] }];\n    flow.clickPages ="));
+  run(binary, ['build', '--demo', demo]);
+  assert.match(readFileSync(join(demo, 'data', 'snaps', 'start.html'), 'utf8'), /source part, edited/);
+  changed('a one-word edit');
+  assert.deepEqual(output(demo), clean('clean-3'), 'a one-word edit: as a clean build');
+  blob('https://fixture.invalid/img.svg', 'svg', '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
+  writeFileSync(join(raw, 'urls.json'), JSON.stringify(urls));
+  run(binary, ['build', '--demo', demo]);
+  changed('an asset captured again');
+  assert.deepEqual(output(demo), clean('clean-4'), 'an asset captured again: as a clean build');
+  const cfg = JSON.parse(readFileSync(join(demo, 'demo.json'), 'utf8'));
+  writeFileSync(join(demo, 'demo.json'), JSON.stringify({ ...cfg, variant: { ...(cfg.variant || {}), theme: 'dark' } }, null, 2));
+  run(binary, ['build', '--demo', demo]);
+  changed('another theme');
+  assert.deepEqual(output(demo), clean('clean-5'), 'another theme: as a clean build');
   // A token planted in a capture is caught whether the capture is new or its content was scanned before, the same as
   // without the cache.
   const token = ['ghp', '_', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('');
