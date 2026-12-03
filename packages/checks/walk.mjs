@@ -277,12 +277,12 @@ async function reachAll() {
 
 // ---- 4. composer: each field the path sends from, by every way in.
 const composer = { tried: 0, passed: 0, skipped: 0, tries: [] };
-async function composerTry(f, entry, how) {
+async function composerTry(f, entry, how, input = 'type') {
   await withPage(async page => {
-    const row = { field: `${f.app} "${matcherName(f.field).slice(0, 60)}"`, entry, send: how };
+    const row = { field: `${f.app} "${matcherName(f.field).slice(0, 60)}"`, entry, send: how, input };
     composer.tries.push(row);
     const k = keyOf(f.app);
-    const stop = what => { row.what = what; fail('composer', row.arrived || f.app, `${entry}, ${how}`, what); };
+    const stop = what => { row.what = what; fail('composer', row.arrived || f.app, `${entry}, ${input}, ${how}`, what); };
     if (!k) return stop(`${f.app} has no presenter key`);
     await page.keyboard.press(MOD + 'Key' + k.toUpperCase()); await settle(page); await park(page);
     if (entry === 'New') {
@@ -314,7 +314,9 @@ async function composerTry(f, entry, how) {
     if (!r) return stop(`no field "${matcherName(f.field).slice(0, 60)}" on ${row.arrived}`);
     await page.mouse.move(r.x, r.y, { steps: 3 }); await page.mouse.click(r.x, r.y); await settle(page);
     if (norm(await fieldText(page, f.field, f.app))) { await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.press('Backspace'); await settle(page); }
-    await page.keyboard.type(f.text, { delay: SPEED > 1 ? 2 : 12 }); await settle(page);
+    // How she puts the prompt in: types it (any keys: the replica types the script), or ⌥P.
+    if (input === 'P') await page.keyboard.press(MOD + 'KeyP'); else await page.keyboard.type(f.text, { delay: SPEED > 1 ? 2 : 12 });
+    await page.waitForFunction(() => !Object.values(window.d1.state.filling || {}).some(Boolean) && !window.d1.filling, null, { timeout: 60000 }).catch(() => {}); await settle(page);
     const got = norm(await fieldText(page, f.field, f.app));
     row.typed = await page.evaluate(a => window.d1.state.states[a], f.app);
     if (got !== norm(f.text)) return stop(`typed the script on ${row.arrived}; the box holds ${JSON.stringify(got.slice(0, 60))}${got.length > 60 ? '…' : ''}, not the script (replica on ${row.typed})`);
@@ -341,7 +343,7 @@ try {
   await Promise.all([
     PARTS.has('walk') && timed('walk', walkPath),
     (PARTS.has('reach') || PARTS.has('exits')) && timed('reach+exits', reachAll),
-    PARTS.has('composer') && timed('composer', () => Promise.all(fields.flatMap(f => ['app key from cold', 'New', 'back from another app'].flatMap(e => ['Send', 'Enter'].map(h => composerTry(f, e, h)))))),
+    PARTS.has('composer') && timed('composer', () => Promise.all(fields.flatMap(f => ['app key from cold', 'New', 'back from another app'].flatMap(e => ['Send', 'Enter'].flatMap(h => ['type', 'P'].map(i => composerTry(f, e, h, i))))))),
   ].filter(Boolean));
 } finally { await browser.close().catch(() => {}); }
 

@@ -601,7 +601,7 @@ function onKey(e, app, doc) {
     else if (c === 'ArrowRight') switchApp(1);
     else if (c === 'ArrowLeft') switchApp(-1);
     else if (APP_KEYS[c]) activate(APP_KEYS[c]);
-    else if (c === 'KeyP') fill(app);
+    else if (c === 'KeyP') { const d = app && app.iframe.contentDocument, a = d && d.activeElement; const ta = d && ((a && a !== d.body && typeAlongOf(app, a, d)) || scriptFor(app, null, d)); if (ta) void typeAlong(app, ta); else fill(app); }
     else if (c === 'KeyN') next(app);
     else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); return; }
@@ -616,6 +616,14 @@ function onKey(e, app, doc) {
     if (cel && ov.el.contains(cel) && isOverlayClose(cel)) { e.preventDefault(); e.stopPropagation(); run(app, { to: ec.to, scroll: 'keep' }, {}); return; }
     const ex = ov && exitOf(app);
     if (ex) { e.preventDefault(); e.stopPropagation(); leave(app, ex); return; }
+  }
+  // Type-along: in a field with a scripted text, any ordinary key types the script (as ⌥P does), so she can just
+  // click and type. The script is the screen's own (fill) or the one on the screen her typing leads to.
+  if (flow.typeAlong !== false && app && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    // While the script types, and once it's in, her keys don't add to it: the box holds exactly the script.
+    if (app.filling || (app.scripted && app.scripted.el === e.target && textOf(e.target) === norm(app.scripted.value))) { e.preventDefault(); e.stopPropagation(); return; }
+    const ta = !busy && typeAlongOf(app, e.target, doc);
+    if (ta) { e.preventDefault(); e.stopPropagation(); void typeAlong(app, ta); return; }
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !busy && app) {
     const hit = findTransition(app, 'enter', e.target, doc) || findShared(app, 'enter', e.target, doc);
@@ -1869,11 +1877,11 @@ async function jump(n) {
 }
 
 // ⌥P types the scripted text (fill[].value) into the field she's in, or the screen's first field, at a steady pace.
-async function fill(app) {
+async function fill(app, given) {
   if (busy) return;
   const st = S[app.state] || {};
   const doc = app.iframe.contentDocument;
-  const fills = st.fill || [];
+  const fills = given ? [given] : st.fill || [];
   let f = null, el = null;
   for (const c of fills) { const e = findEl(doc, c); if (e && (e === e.ownerDocument.activeElement || e.contains(e.ownerDocument.activeElement))) { f = c; el = e; break; } }
   if (!f) for (const c of fills) { const e = findEl(doc, c); if (e) { f = c; el = e; break; } }
@@ -1894,18 +1902,66 @@ async function fill(app) {
       await sleep(T(f.ms || (ch === ' ' ? 34 : /[.,?]/.test(ch) ? 120 : 24)));
     }
     while (busy) await sleep(10);
+    app.scripted = { el, value: f.value };
   } catch (e) { note(e); } finally { app.filling = false; }
 }
 
-// ⌥N does the screen's next scripted step (a click, a fill + Enter, or a switch to the next app).
+// The field she's typing in (or, for ⌥P, the one she's in or the screen's first field) and its scripted text: the
+// screen's own fill for that field, or, when typing there leads to another screen (a type transition, recorded or
+// shared), the script of that screen or of the screen whose typing leads there. Nothing once the script is in.
+function scriptFor(app, field, doc) {
+  const own = (S[app.state] || {}).fill || [];
+  const mine = field ? own.find(c => { const e = findEl(doc, c); return e && (e === field || e.contains(field) || field.contains(e)); }) : own[0];
+  if (mine) { const el = findEl(doc, mine); return el && textOf(el) === norm(mine.value) ? null : { spec: mine, to: null }; }
+  const fields = field ? [field] : [...doc.querySelectorAll('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]')];
+  for (const fl of fields) {
+    const hit = findTransition(app, 'type', fl, doc) || findShared(app, 'type', fl, doc);
+    const to = hit && hit.t.to;
+    if (!to) continue;
+    const src = [S[to], ...Object.values(S).filter(st => (st.on || []).some(x => x.type && x.to === to))].find(st => st && (st.fill || []).length);
+    if (src) return { spec: { ...hit.t.type, value: src.fill[0].value }, to, keep: [hit.t.type, ...(hit.t.alt || [])], el: hit.el || fl };
+  }
+  return null;
+}
+function typeAlongOf(app, target, doc) {
+  const field = target && target.closest && target.closest('input, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"]');
+  return field ? scriptFor(app, field, doc) : null;
+}
+// Types the script; when typing here leads to another screen, goes there first (keeping the field), then types.
+async function typeAlong(app, ta) {
+  if (ta.to && ta.to !== app.state) {
+    await run(app, { to: ta.to, keep: ta.keep, scroll: 'keep' }, { el: ta.el, doc: ta.el.ownerDocument });
+    while (busy) await sleep(10);
+  }
+  await fill(app, ta.to ? ta.spec : undefined);
+}
+
+// ⌥N does the screen's next scripted step (a click, a fill + Enter, or a switch to the next app): the screen's own
+// `next`, else the recorded path's step after this screen (typing types the script, and the Enter after it sends).
+function pathNext(app) {
+  const p = flow.path || [], i = p.findIndex(s => s.checkpoint === app.state);
+  if (i < 0 || i + 1 >= p.length) return null;
+  const s = p[i + 1];
+  if (s.app && s.app !== app.id) return { app: s.app };
+  if (s.click) return { click: s.click };
+  if (s.type) return { type: s.type, text: s.text, then: p[i + 2] && p[i + 2].enter ? p[i + 2].enter : null };
+  if (s.enter) return { enter: s.enter };
+  return null;
+}
 async function next(app) {
   if (busy) return;
   const st = S[app.state] || {};
-  const n = st.next;
+  const n = st.next || pathNext(app);
   if (!n) return;
   const doc = app.iframe.contentDocument;
   if (n.app) return activate(n.app);
   if (n.click) { const el = findEl(doc, n.click); if (el) el.click(); return; }
+  if (n.type) {
+    const el = findEl(doc, n.type); if (!el) return;
+    const ta = scriptFor(app, el, doc);
+    if (ta) await typeAlong(app, ta); else if (n.text && !textOf(el)) await fill(app, { ...n.type, value: n.text });
+    return;
+  }
   if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
 }
 
@@ -1933,7 +1989,7 @@ const moduleApi = {
   // A step to another of an app's screens, as a transition there would (a focus point's `via`).
   morph: async (id, st) => { busy++; try { await go(apps[id], st, { scroll: 'target' }); } finally { busy--; } },
   // The screen's next scripted step (⌥N), and whether it has one (the presenter guide's clicker).
-  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && a.state && (S[a.state] || {}).next); },
+  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && a.state && ((S[a.state] || {}).next || pathNext(a))); },
   // The editor's changes: forget fetched captures (the server serves them with the new edits), and load each app's
   // screen again as it is now.
   invalidate: () => { texts.clear(); parsedSnaps.clear(); },
