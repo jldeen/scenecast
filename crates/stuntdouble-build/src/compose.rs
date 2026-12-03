@@ -81,6 +81,9 @@ fn blocks(css: &str) -> Vec<&str> {
             } else if c == q {
                 quote = None;
             }
+        } else if c == b'\\' {
+            // An escaped character in a selector (Tailwind's `.content-\[\"\"\]`) isn't a quote or a brace.
+            i += 1;
         } else if c == b'"' || c == b'\'' {
             quote = Some(c);
         } else if c == b'{' {
@@ -378,6 +381,14 @@ mod tests {
         );
         assert_eq!(compose(html, "missing", "div", "", "").unwrap(), None);
         assert!(compose("<div>anchor", "anchor", "div", "", "").is_err());
+    }
+
+    #[test]
+    fn escaped_quotes_in_selectors_do_not_hide_later_rules() {
+        // Tailwind writes `content-['']` as `.content-\[\'\'\]`: outside a string, so not a quote.
+        let source = "<style>@layer utilities {.before\\:content-\\[\\\"\\\"\\]::before { content: \"\"; }\n.x-gap-4 { gap: 1rem; }}</style>";
+        let css = css_for("<div class=\"x-gap-4\"></div>", source, "").unwrap();
+        assert!(css.contains(".x-gap-4 { gap: 1rem; }"), "{css}");
     }
 
     #[test]
