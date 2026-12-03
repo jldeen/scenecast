@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { unscrollCells, cssFor, commonStyles } from './compose.mjs';
+import { unscrollCells, cssFor, commonStyles, felaNames, isolateFela, isolateFelaValue, isolateFelaCss } from './compose.mjs';
 
 test('a cell\'s captured scroll is dropped; a list\'s stays', () => {
   const html = '<div role="grid" data-d1-scroll="40,0"><div class="c" role="gridcell" data-d1-scroll="0,16"><a>opt_1</a></div>'
@@ -36,4 +36,16 @@ test('an app\'s hover CSS is added unless every screen of the app has it', () =>
   const b = '<style>@layer utilities { .px-2 { padding: 8px; } }</style>';
   const source = '<style>@layer utilities { .px-2 { padding: 8px; } .bg-x { background: red; } }</style>';
   assert.equal(cssFor('<i class="px-2 bg-x"></i>', source, commonStyles([a, b])), '@layer utilities {.bg-x { background: red; }}');
+});
+
+test("a part's Fela classes and their rules get its prefix: another page load gave the same names other rules", () => {
+  const src = '<style data-fela-type="RULE">.dg{position:relative}.he .ui-icon__filled{display:block}.ck{margin:0}@media (min-width: 1.5rem){.x{padding:0}}</style><style>.ck{color:red}</style>';
+  const names = felaNames(src);
+  assert.deepEqual([...names.fela].sort(), ['ck', 'dg', 'he', 'x']);
+  assert.equal(isolateFelaValue('ui-toolbar__item dg ck', names, 'p-'), 'ui-toolbar__item p-dg ck p-ck');
+  assert.equal(isolateFela('<b class="he x"></b>', names, 'p-'), '<b class="p-he p-x"></b>');
+  const css = isolateFelaCss(src, names, 'p-');
+  assert.ok(css.includes('.p-dg{position:relative}') && css.includes('.p-he .ui-icon__filled{') && css.includes('(min-width: 1.5rem){.p-x{') && css.includes('<style>.ck{color:red}'));
+  // The scoped rules go with the part even where the screen has a rule of the same (unprefixed) name.
+  assert.equal(cssFor(isolateFela('<b class="dg"></b>', names, 'p-'), css, '<style data-fela-type="RULE">.dg{display:inline-block}</style>'), '.p-dg{position:relative}');
 });

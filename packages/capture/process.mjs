@@ -13,7 +13,7 @@ import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { partOf, safeZone, carriedParts } from './hover-parts.mjs';
-import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, commonStyles } from './compose.mjs';
+import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, commonStyles, felaNames, isolateFela, isolateFelaValue, isolateFelaCss } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { barsOf, withBars } from './bars.mjs';
 import { compileEdits, applyEdits, applyEditsJson } from '@stuntdouble/core/lib/edits.mjs';
@@ -497,7 +497,10 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
     const d = snap.docs.find(x => (x.frameUrl || '').split('?')[0] === fu) || snap.docs.find(x => x.key === 'main');
     srcHtml = isolateHover(rewriteDoc(d, 'hov-' + hp.page, {}), prefix);
   }
-  const fixPart = (h, rec) => isolateHover(edit(rewritePart(h, rec), 'hover:' + hp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[hp.app], rec.frameUrl).replace(/\sdata-d1-hpart="\d+"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, ''), prefix);
+  // The hover audit's own Fela classes and rules (compose.mjs, isolateFela).
+  const fela = felaNames(srcHtml);
+  srcHtml = isolateFelaCss(srcHtml, fela, prefix);
+  const fixPart = (h, rec) => isolateFela(isolateHover(edit(rewritePart(h, rec), 'hover:' + hp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[hp.app], rec.frameUrl).replace(/\sdata-d1-hpart="\d+"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, ''), prefix), fela, prefix);
   const seen = new Map(); const appSeen = appSeenOf[hp.app]; const used = []; let n = 0;
   // Old audits (Teams) didn't time the tooltip itself: use the page's usual tooltip delay (the median time of
   // hovers that showed only a tooltip).
@@ -550,7 +553,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
       const ops = r.ops.map(o => {
         const op = { ...o, path: (o.path || []).slice(scope.length) };
         if (o.kind === 'add') { op.html = fixPart(partOf(rec, o.part), rec); used.push(op.html); delete op.part; }
-        if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: fixClassValue(o.set.class, prefix) }; op.was = { ...o.was, class: fixClassValue(o.was.class, prefix) }; used.push(`<i class="${op.set.class}">`); }
+        if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: isolateFelaValue(fixClassValue(o.set.class, prefix), fela, prefix) }; op.was = { ...o.was, class: isolateFelaValue(fixClassValue(o.was.class, prefix), fela, prefix) }; used.push(`<i class="${op.set.class}">`); }
         return op;
       });
       if (ops.length) add({ id: `${hp.page}-${rec.n}`, page: hp.page, frame: hp.frame || null, delay: ms(rec.firstMs), anchor: clean(r.anchor), anchorRect: r.anchorRect, scope, ops, bySize: bySize ? { w: r.anchorRect.w, h: r.anchorRect.h, target: clean(r.target) } : undefined }, rec);
@@ -558,7 +561,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
     for (const [i, q] of (r.portals || []).entries()) {
       const trig = q.trigger;
       const html = fixPart(partOf(rec, q.part), rec);
-      const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix));
+      const shells = q.shells.map(t => isolateFela(isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix), fela, prefix));
       // Not a popup: a part of the page that changed far from the pointer (a whole section), with no position.
       if (!q.pos || q.text.length > 400 || holdsTrigger(q) || safeZone(partOf(rec, q.part)) || carried.drop(q.part)) { report.dropped = (report.dropped || 0) + 1; continue; }
       // An icon with no text of its own, one of several alike, whose popup the element around it already has
@@ -624,7 +627,22 @@ report.clicks = {};
   const prefix = `d1c${k}-`;
   const recs = readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => r.kind === 'click');
   const out = hoverOut[cp.app]; out.clicks = out.clicks || []; out.css = out.css || {};
-  const fixPart = (h, rec) => isolateHover(edit(rewritePart(h, rec), 'click:' + cp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[cp.app], rec.frameUrl).replace(/\sdata-d1-(hpart|ctl)="[^"]*"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, '').replace(/\sfocusgroup="[^"]*"/g, ''), prefix);
+  // CSS: from the page at the end of the click audit (its lazy styles have loaded by then), the hover audit's copy,
+  // the snapshots cp.css names, and the stylesheets the clicks brought in.
+  const fu = (recs[0] || {}).frameUrl;
+  const sources = [];
+  for (const id of ['hov-click-' + cp.page, 'hov-' + cp.page, ...(cp.css || [])]) {
+    const snapFile = join(RAW, 'snaps', id + '.json');
+    if (!existsSync(snapFile)) continue;
+    const snap = JSON.parse(readFileSync(snapFile, 'utf8'));
+    const d = (cp.frame && (snap.docs.find(x => fu && (x.frameUrl || '').split('?')[0] === fu) || snap.docs.find(x => x.key === cp.frame))) || snap.docs.find(x => x.key === 'main') || snap.docs[0];
+    sources.push({ id, html: isolateHover(rewriteDoc(d, id, {}), prefix) });
+  }
+  // The click audit's own Fela classes and rules (compose.mjs, isolateFela): its page, not the hover audit's.
+  const audit = sources.find(x => x.id === 'hov-click-' + cp.page);
+  const fela = audit ? felaNames(audit.html) : felaNames('');
+  if (audit) audit.html = isolateFelaCss(audit.html, fela, prefix);
+  const fixPart = (h, rec) => isolateFela(isolateHover(edit(rewritePart(h, rec), 'click:' + cp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[cp.app], rec.frameUrl).replace(/\sdata-d1-(hpart|ctl)="[^"]*"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, '').replace(/\sfocusgroup="[^"]*"/g, ''), prefix), fela, prefix);
   const used = []; let n = 0; let lazy = '';
   // One click per control: a re-recording's floor (an older take's names, "Worked for 30s") and a fresh pick can find
   // the same control, and the replica only ever opens the first click for it.
@@ -650,12 +668,12 @@ report.clicks = {};
     ops = ops.map(o => {
       const op = { ...o };
       if (o.kind === 'add') { op.html = fixPart(partOf(rec, o.part), rec); used.push(op.html); delete op.part; }
-      if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: fixClassValue(o.set.class, prefix) }; op.was = { ...o.was, class: fixClassValue(o.was.class, prefix) }; used.push(`<i class="${op.set.class}">`); }
+      if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: isolateFelaValue(fixClassValue(o.set.class, prefix), fela, prefix) }; op.was = { ...o.was, class: isolateFelaValue(fixClassValue(o.was.class, prefix), fela, prefix) }; used.push(`<i class="${op.set.class}">`); }
       return op;
     }).filter(o => !(o.kind === 'add' && /^<([a-z]+)[^>]*\shidden=""[^>]*><\/\1>$/.test(o.html)));
     const portals = (r.portals || []).map(q => {
       const html = fixPart(partOf(rec, q.part), rec);
-      const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix).replace(/\sdata-d1-[a-z]+="[^"]*"/g, ''));
+      const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix).replace(/\sdata-d1-[a-z]+="[^"]*"/g, '')).map(t => isolateFela(t, fela, prefix));
       used.push(html, ...shells);
       return { html, shells, trigger: null, triggerRect: rec.ctl.rect, pos: q.pos, rect: q.rect, text: q.text, modal: q.modal, vp: rec.viewport };
     });
@@ -681,17 +699,7 @@ report.clicks = {};
       out.clicks.push(copy); n++;
     }
   }
-  // CSS: from the page at the end of the click audit (its lazy styles have loaded by then), the hover audit's copy,
-  // the snapshots cp.css names, and the stylesheets the clicks brought in.
-  const fu = (recs[0] || {}).frameUrl;
-  let srcHtml = '';
-  for (const id of ['hov-click-' + cp.page, 'hov-' + cp.page, ...(cp.css || [])]) {
-    const snapFile = join(RAW, 'snaps', id + '.json');
-    if (!existsSync(snapFile)) continue;
-    const snap = JSON.parse(readFileSync(snapFile, 'utf8'));
-    const d = (cp.frame && (snap.docs.find(x => fu && (x.frameUrl || '').split('?')[0] === fu) || snap.docs.find(x => x.key === cp.frame))) || snap.docs.find(x => x.key === 'main') || snap.docs[0];
-    srcHtml += isolateHover(rewriteDoc(d, id, {}), prefix);
-  }
+  let srcHtml = sources.map(x => x.html).join('');
   srcHtml += lazy;
   const baseFile = join(OUT, 'snaps', cp.base + (cp.frame ? '.' + cp.frame : '') + '.html');
   if (srcHtml && used.length) out.css['click-' + cp.page] = cssFor(used.join('\n'), srcHtml, appStyles(cp.app, cp.frame));
