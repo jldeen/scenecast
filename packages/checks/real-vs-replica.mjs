@@ -199,7 +199,8 @@ writePartial();
 emit('compare-start', { items: items.length, threshold: THRESHOLD, fallback, lanes: LANES });
 async function compareOne(it, lane) {
   const row = { id: it.id, kind: it.kind, state: it.state, app: it.app, snap: it.snap, z: it.z, click: it.click ? it.click.name : undefined, real: it.real, viewport: viewportOf(it) };
-  if (!it.real) return Object.assign(row, { pct: null, pass: true, note: 'no real screenshot for this state' });
+  // Nothing to compare it with: not compared (pass null), never a match.
+  if (!it.real) return Object.assign(row, { pct: null, pass: null, note: 'no real screenshot for this state' });
   if (!it.state || !S[it.state]) return Object.assign(row, { pct: null, pass: false, error: 'no state for it in the flow' });
   let r;
   try { r = await render({ ...it, viewport: viewportOf(it) }, lane); } catch (e) { r = { error: String(e.message || e).slice(0, 300) }; }

@@ -111,7 +111,8 @@ pub struct ItemResult {
     pub id: String,
     pub kind: String,
     pub z: u32,
-    pub pass: bool,
+    /// None: not compared (no real screenshot to compare it with).
+    pub pass: Option<bool>,
     pub pct: Option<f64>,
     #[serde(rename = "firstPct")]
     pub first_pct: Option<f64>,

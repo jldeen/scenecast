@@ -471,7 +471,11 @@ pub fn fidelity(args: &FidelityArgs) -> Result<i32> {
             serde_json::json!({"event": "done", "pass": outcome.passed(), "stop": outcome.stop, "html": outcome.report_html})
         );
     } else {
-        let within = r.items.iter().filter(|i| i.pass && i.pct.is_some()).count();
+        let within = r
+            .items
+            .iter()
+            .filter(|i| i.pass == Some(true) && i.pct.is_some())
+            .count();
         let compared = r.items.iter().filter(|i| i.pct.is_some()).count();
         let worst = r
             .items

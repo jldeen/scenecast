@@ -37,7 +37,7 @@ const items = last.items.map(it => {
 // Residual: what still differs at all (any region), worst first, with what was found about it.
 const residual = items.filter(i => i.pct > 0 || !i.pass).sort((a, b) => (b.pct || 0) - (a.pct || 0)).map(i => ({
   id: i.id, pct: i.pct, pass: i.pass, where: i.regions.slice(0, 4).map(g => ({ x: g.x, y: g.y, w: g.w, h: g.h, pixels: g.px })),
-  why: now(i.id).length ? now(i.id).map(d => d.summary) : [i.pass ? 'within the threshold: small differences (anti-aliasing, a shadow, a caret)' : 'not diagnosed (compare only, or the round limit)'],
+  why: now(i.id).length ? now(i.id).map(d => d.summary) : i.pass === null ? [i.note || 'not compared'] : [i.pass ? 'within the threshold: small differences (anti-aliasing, a shadow, a caret)' : 'not diagnosed (compare only, or the round limit)'],
   fixed: [...new Set(earlier(i.id).filter(d => d.patch).map(d => d.cause))],
 }));
 const fallbackNow = last.fallback || [];

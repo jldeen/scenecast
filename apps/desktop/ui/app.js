@@ -767,7 +767,10 @@ function reviewHead(d, s, f, slot) {
       const beats = nb > 1 ? ` in ${plural(nb, 'beat')}` : '';
       const talk = s.focusPoints ? ' \u00b7 talk track on its screens' : '';
       const views = r.viewsDiffer ? ` \u00b7 ${viewsWords(r.viewsDiffer)}` : '';
-      if (!r.differ && !r.viewsDiffer) return { title: 'Your replica matches the real product', sub: `${plural(r.screens, 'screen')}${beats} \u00b7 every one matches${talk}`, side: slot };
+      // A screen with no recorded picture to compare it with isn't a match: it's said, never green.
+      const unchecked = Math.max(0, r.screens - r.matching - r.differ);
+      if (!r.differ && !r.viewsDiffer && !unchecked) return { title: 'Your replica matches the real product', sub: `${plural(r.screens, 'screen')}${beats} \u00b7 every one matches${talk}`, side: slot };
+      if (!r.differ && unchecked) return { title: `${plural(unchecked, 'screen')} not compared`, sub: `${r.matching} of ${r.screens} match the real product \u00b7 ${unchecked === 1 ? 'one has' : `${unchecked} have`} no recorded picture to compare with${views}${talk}`, side: slot };
       if (!r.differ) return { title: 'Every screen matches', sub: `${r.matching} of ${r.screens} match the real product${views}${talk}`, side: slot };
       return { title: `${plural(r.differ, 'screen')} ${r.differ === 1 ? 'needs' : 'need'} a look`, sub: `${r.matching} of ${r.screens} match the real product${beats}${views}${talk}`, side: slot };
     }
