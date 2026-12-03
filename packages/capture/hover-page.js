@@ -315,11 +315,14 @@
         if (o.kind === 'attr') { while (el.parentElement && el.parentElement !== document.body && !el.parentElement.contains(target) && el.parentElement.children.length === 1) el = el.parentElement; }
         if (seenTop.has(el)) continue;
         seenTop.add(el);
+        // The page around the pointer (Base UI marking the app's root inert while a card is open) isn't a popup.
+        if (o.kind === 'attr' && el.contains(target)) continue;
         const vis = visible(el) || [...el.querySelectorAll('*')].some(visible);
         if (!vis) continue;
         const shells = []; for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) shells.unshift(openTag(p));
         const all = [el, ...el.querySelectorAll('*')];
-        const pos = all.find(e => /translate/.test(e.style.transform || '') || ((e.style.left || e.style.top) && /absolute|fixed/.test(getComputedStyle(e).position)));
+        // A positioner placed by translate first: a menu's modal layers (inset: 0 over the whole window) come before it.
+        const pos = all.find(e => /translate/.test(e.style.transform || '')) || all.find(e => (e.style.left || e.style.top) && /absolute|fixed/.test(getComputedStyle(e).position));
         const ids2 = all.map(e => e.id).filter(Boolean);
         let trigger = null;
         for (const id of ids2) { trigger = document.querySelector('[aria-describedby~="' + CSS.escape(id) + '"],[aria-labelledby~="' + CSS.escape(id) + '"]'); if (trigger) break; }
@@ -449,7 +452,8 @@
         if (!(visible(el) || [...el.querySelectorAll('*')].some(visible))) continue;
         const shells = []; for (let p2 = el.parentElement; p2 && p2 !== document.body && p2 !== document.documentElement; p2 = p2.parentElement) shells.unshift(openTag(p2));
         const all = [el, ...el.querySelectorAll('*')];
-        const pos = all.find(e => /translate/.test(e.style.transform || '') || ((e.style.left || e.style.top || e.style.inset) && /absolute|fixed/.test(getComputedStyle(e).position)));
+        // A positioner placed by translate first: a menu's modal layers (inset: 0 over the whole window) come before it.
+        const pos = all.find(e => /translate/.test(e.style.transform || '')) || all.find(e => (e.style.left || e.style.top || e.style.inset) && /absolute|fixed/.test(getComputedStyle(e).position));
         portals.push({ part: mark(el), shells, pos: pos ? { rect: rect(pos), transform: pos.style.transform || '', left: pos.style.left, top: pos.style.top, placement: pos.getAttribute('data-popper-placement') || pos.getAttribute('data-placement') || '', path: pathFrom(el, pos) } : null, rect: rect(el), text: norm(el.innerText).slice(0, 300), modal: !!el.querySelector('[aria-modal=true],dialog[open]') || el.getAttribute('aria-modal') === 'true' });
       }
       if (portals.length) res.portals = portals;

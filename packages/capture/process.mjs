@@ -460,6 +460,12 @@ const filterInteractionOps = (ops, hover) => process.env.SCENECAST_RUST_ASSETS =
   : ops.filter(o => !(o.kind === 'remove' && o.restTag !== '#text' && !o.restText)
     && !(o.kind === 'attr' && Object.keys(o.set).every(k => k === 'style') && styleBookkeeping(o))
     && !(o.kind === 'attr' && (hover ? /^(g|svg|path|circle|rect|ellipse|line|polygon|polyline|stop|lineargradient|radialgradient)$/i : /^(g|svg|path|circle|rect)$/i).test(o.tag || '') && Object.keys(o.set).every(k => k === 'style')));
+// A record's parts, by their data-d1-hpart number: the audit numbers them as it finds them but lists them in page
+// order (a card's portal, numbered 0, came after the app's root, numbered 1, which got the wrong one's markup).
+const partOf = (rec, i) => (rec.parts || []).find(h => new RegExp(`^<[^>]*\\sdata-d1-hpart="${i}"`).test(h || '')) ?? rec.parts[i];
+// A part of the page the pointer is in that only changed an attribute (Base UI marks the app's root inert while a
+// card is open) is the page, not a popup.
+const holdsTrigger = q => q.kind === 'attr' && q.rect && q.triggerRect && q.rect.x <= q.triggerRect.x && q.rect.y <= q.triggerRect.y && q.rect.x + q.rect.w >= q.triggerRect.x + q.triggerRect.w && q.rect.y + q.rect.h >= q.triggerRect.y + q.triggerRect.h;
 report.hovers = {};
 const hoverOut = Object.fromEntries(flow.apps.map(a => [a.id, { css: {}, defs: [] }]));
 const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
@@ -509,7 +515,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
     // An empty placeholder the previous hover left behind (Fluent's hidden tooltip <span>) going away is not part of
     // this hover: the replica never had it.
     // Likewise an empty hidden placeholder this hover leaves somewhere (Fluent puts one next to each tooltip).
-    if (r.ops) r.ops = r.ops.filter(o => !(o.kind === 'add' && /^<([a-z]+)[^>]*\shidden=""[^>]*><\/\1>$/.test((rec.parts[o.part] || '').replace(/\sdata-d1-hpart="\d+"/g, ''))));
+    if (r.ops) r.ops = r.ops.filter(o => !(o.kind === 'add' && /^<([a-z]+)[^>]*\shidden=""[^>]*><\/\1>$/.test((partOf(rec, o.part) || '').replace(/\sdata-d1-hpart="\d+"/g, ''))));
     // Script bookkeeping in inline styles (CSS anchor names, custom properties, a style emptied on the item hovered
     // before) changes nothing on screen by itself and would replay on fixed items in a list.
     // Style ticks on SVG parts are an animation running on the page, not the hover.
@@ -529,7 +535,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
       if (!scope.length && !r.ops.some(o => !(o.path || []).length) && new Set(r.ops.map(o => o.path[0])).size > 1 && r.anchorRect.w * r.anchorRect.h > 0.05 * vp[0] * vp[1]) { report.dropped = (report.dropped || 0) + 1; r.ops = []; }
       const ops = r.ops.map(o => {
         const op = { ...o, path: (o.path || []).slice(scope.length) };
-        if (o.kind === 'add') { op.html = fixPart(rec.parts[o.part], rec); used.push(op.html); delete op.part; }
+        if (o.kind === 'add') { op.html = fixPart(partOf(rec, o.part), rec); used.push(op.html); delete op.part; }
         if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: fixClassValue(o.set.class, prefix) }; op.was = { ...o.was, class: fixClassValue(o.was.class, prefix) }; used.push(`<i class="${op.set.class}">`); }
         return op;
       });
@@ -537,10 +543,10 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
     }
     for (const [i, q] of (r.portals || []).entries()) {
       const trig = q.trigger;
-      const html = fixPart(rec.parts[q.part], rec);
+      const html = fixPart(partOf(rec, q.part), rec);
       const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix));
       // Not a popup: a part of the page that changed far from the pointer (a whole section), with no position.
-      if (!q.pos || q.text.length > 400) { report.dropped = (report.dropped || 0) + 1; continue; }
+      if (!q.pos || q.text.length > 400 || holdsTrigger(q)) { report.dropped = (report.dropped || 0) + 1; continue; }
       // An icon with no text of its own, one of several alike, whose popup the element around it already has
       // (a chip's icon inside the chip's button): the element around it carries it.
       if (!usable(trig) && recs.some(o => o !== rec && (o.res.portals || []).some(x => x.text === q.text && usable(x.trigger)))) { report.dropped = (report.dropped || 0) + 1; continue; }
@@ -625,12 +631,12 @@ report.clicks = {};
     let ops = filterInteractionOps(r.ops || [], false);
     ops = ops.map(o => {
       const op = { ...o };
-      if (o.kind === 'add') { op.html = fixPart(rec.parts[o.part], rec); used.push(op.html); delete op.part; }
+      if (o.kind === 'add') { op.html = fixPart(partOf(rec, o.part), rec); used.push(op.html); delete op.part; }
       if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: fixClassValue(o.set.class, prefix) }; op.was = { ...o.was, class: fixClassValue(o.was.class, prefix) }; used.push(`<i class="${op.set.class}">`); }
       return op;
     }).filter(o => !(o.kind === 'add' && /^<([a-z]+)[^>]*\shidden=""[^>]*><\/\1>$/.test(o.html)));
     const portals = (r.portals || []).map(q => {
-      const html = fixPart(rec.parts[q.part], rec);
+      const html = fixPart(partOf(rec, q.part), rec);
       const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix).replace(/\sdata-d1-[a-z]+="[^"]*"/g, ''));
       used.push(html, ...shells);
       return { html, shells, trigger: null, triggerRect: rec.ctl.rect, pos: q.pos, rect: q.rect, text: q.text, modal: q.modal, vp: rec.viewport };
