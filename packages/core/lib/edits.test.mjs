@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compileEdits, applyEdits, editWords, renamesIn } from './edits.mjs';
 
+test('a long control\'s recorded start is renamed too', () => {
+  const out = editWords({ anchor: { textStarts: 'Contract Policy Analyst runs the', labelStarts: 'Open Contract Policy Analyst' } }, compileEdits([{ replace: ['Contract Policy Analyst', 'Contract Policy Expert'] }]));
+  assert.deepEqual(out, { anchor: { textStarts: 'Contract Policy Expert runs the', labelStarts: 'Open Contract Policy Expert' } });
+});
 test('a rename is masked only on the captures it applies to', () => {
   const edits = [{ replace: ['Old', 'New'], in: ['s2'] }, { replace: ['Bot', 'Agent'] }, { replace: ['A', 'B'], in: ['stream:answer'] }, { remove: 'x' }];
   assert.deepEqual(renamesIn(edits, 's1').map(r => r.from), ['Bot', 'A']);
