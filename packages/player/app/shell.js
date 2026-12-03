@@ -1581,8 +1581,7 @@ async function fill(app) {
 }
 
 // ⌥N does the screen's next scripted step (a click, a fill + Enter, or a switch to the next app).
-// The recorded path's step after the screen showing (⌥N on a screen without a `next` of its own), as in frontier-7382's
-// pathNext; a screen the path visits more than once takes the visit at or after the last path screen shown. On a
+// The recorded path's step after the screen showing (⌥N on a screen without a `next` of its own); a screen the path visits more than once takes the visit at or after the last path screen shown. On a
 // screen off the path (a tab or nav page she clicked), ⌥N goes back to the path screen she left.
 let pathAt = 0;
 const pathIndex = (st, from) => { const p = flow.path || [], at = f => p.findIndex((s, k) => k >= f && s.checkpoint === st); const i = at(Math.max(0, from)); return i >= 0 ? i : at(0); };
@@ -1642,7 +1641,7 @@ const moduleApi = {
   // A step to another of an app's screens, as a transition there would (a focus point's `via`).
   morph: async (id, st) => { busy++; try { await go(apps[id], st, { scroll: 'target' }); } finally { busy--; } },
   // The screen's next scripted step (⌥N), and whether it has one (the presenter guide's clicker).
-  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && a.state && ((S[a.state] || {}).next || (flow.path || []).some((s, i, p) => s.checkpoint === a.state && i + 1 < p.length))); },
+  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && a.state && ((S[a.state] || {}).next || pathNext(a))); },
   // The editor's changes: forget fetched captures (the server serves them with the new edits), and load each app's
   // screen again as it is now.
   invalidate: () => { texts.clear(); parsedSnaps.clear(); },
