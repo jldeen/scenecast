@@ -534,10 +534,7 @@ fn build_with_raw(
     let mut code = if synced.is_valid() { 0 } else { 1 };
     write_replacements(dir, &report, &marks)?;
     // The proof: no form of any mark, and no redaction marker ("[REDACTED]"), in anything the build wrote (data/ and
-    // the manifest). The manifest gets the same swap first (it's written from the flow, after data/).
-    if !marks.is_empty() {
-        crate::redact::redact_tree(&dir.join("manifest.json"), &marks.originals())?;
-    }
+    // the manifest; the sync swapped the manifest's, as it does on every write).
     on(BuildProgress::Stage("redact-check"));
     let checked = crate::redact::check(dir, &[data.clone(), dir.join("manifest.json")])?;
     if !checked.pass() {

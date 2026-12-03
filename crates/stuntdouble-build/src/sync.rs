@@ -35,6 +35,8 @@ pub enum SyncError {
     Flow(String),
     #[error(transparent)]
     Manifest(#[from] stuntdouble_format::BundleIoError),
+    #[error(transparent)]
+    Redact(#[from] crate::redact::RedactError),
 }
 
 /// What a sync found and wrote.
@@ -346,11 +348,35 @@ pub fn sync_manifest(dir: &Path) -> Result<SyncReport, SyncError> {
             .map(ToString::to_string),
     );
 
-    let before = fs::read_to_string(manifest_path(dir)).unwrap_or_default();
-    let after = format!(
+    // What the presenter redacted never reaches the manifest, whichever command writes it (a build or a sync): every
+    // form swapped for its neutral text, then checked, and a manifest that still has one isn't written.
+    let originals = crate::redact::Marks::for_demo(dir)?.originals();
+    let mut after = format!(
         "{}\n",
         serde_json::to_string_pretty(&manifest).map_err(stuntdouble_format::BundleIoError::from)?
     );
+    if !originals.is_empty() {
+        let (text, swaps) = crate::redact::redact_text(&after, &originals, false);
+        if swaps > 0 {
+            manifest =
+                serde_json::from_str(&text).map_err(stuntdouble_format::BundleIoError::from)?;
+            after = format!(
+                "{}\n",
+                serde_json::to_string_pretty(&manifest)
+                    .map_err(stuntdouble_format::BundleIoError::from)?
+            );
+        }
+        let leaks = crate::redact::marks_in("manifest.json", after.as_bytes(), &originals);
+        if !leaks.is_empty() {
+            report.errors.extend(
+                leaks
+                    .iter()
+                    .map(|l| format!("a redacted text is still in {l}")),
+            );
+            return Ok(report);
+        }
+    }
+    let before = fs::read_to_string(manifest_path(dir)).unwrap_or_default();
     if before != after {
         stuntdouble_format::write_manifest(dir, &manifest)?;
         report.written = true;
@@ -592,6 +618,48 @@ mod tests {
 
         // Unchanged inputs: nothing rewritten.
         assert!(!sync_manifest(d).unwrap().written);
+    }
+
+    #[test]
+    fn a_sync_never_writes_what_was_redacted() {
+        let temp = project();
+        let d = temp.path();
+        fs::write(
+            d.join("redact.json"),
+            r#"{"text":[{"from":"Contoso 4471"}]}"#,
+        )
+        .unwrap();
+        let path = d.join("flow.json");
+        let mut flow: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        flow["title"] = "Contoso 4471 delays".into();
+        flow["states"]["chat-start"]["on"][0]["enter"]["sel"] =
+            "[aria-label=\"Ask CONTOSO 4471\"]".into();
+        fs::write(&path, serde_json::to_vec(&flow).unwrap()).unwrap();
+        // As a build writes it, then a sync on its own (scenecast sync): the same swap each time.
+        for _ in 0..2 {
+            let r = sync_manifest(d).unwrap();
+            assert!(r.is_valid(), "{:?}", r.errors);
+            let text = fs::read_to_string(manifest_path(d)).unwrap();
+            assert!(!text.to_lowercase().contains("contoso"), "{text}");
+            assert!(text.contains("Vefewof 4863 delays"), "{text}");
+        }
+        assert!(!sync_manifest(d).unwrap().written);
+        // A form the swap can't reach (base64): the sync fails, naming where, and the manifest isn't written.
+        let before = fs::read_to_string(manifest_path(d)).unwrap();
+        flow["title"] = "Q29udG9zbyA0NDcx".into();
+        fs::write(&path, serde_json::to_vec(&flow).unwrap()).unwrap();
+        let r = sync_manifest(d).unwrap();
+        assert!(
+            !r.is_valid() && r.errors.iter().any(|e| e.contains("manifest.json")),
+            "{:?}",
+            r.errors
+        );
+        assert!(
+            !r.errors
+                .iter()
+                .any(|e| e.to_lowercase().contains("contoso"))
+        );
+        assert_eq!(fs::read_to_string(manifest_path(d)).unwrap(), before);
     }
 
     #[test]
