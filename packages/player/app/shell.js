@@ -6,7 +6,7 @@ import { morphDocument, morphNode, morphChildren, pathOf, atPath, wasInserted } 
 import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
-import { presenterSwap, presenterNow } from './presenter-swap.js';
+import { presenterSwap, presenterNow, presenterCookie } from './presenter-swap.js';
 import { relaxSel, layoutOnlyOp, cssNotOnPage } from './select.js';
 
 const baseUrl = new URL('.', location.href);
@@ -28,7 +28,7 @@ const swap = presenterCfg && presenterSwap({ recorded: presenterCfg.recorded, no
 // before its assets are made inline. The cookie names who presents now; a saved photo stays in presenter.json.
 const presenter = swap && presenterNow(presenterCfg, location.search);
 const cookie = presenter && { name: presenter.name, photo: presenter.photo && !presenter.photo.startsWith('data:') ? presenter.photo : null, saved: !!(presenter.photo && presenter.photo.startsWith('data:')) };
-if (!offline) document.cookie = `d1-presenter=${cookie ? encodeURIComponent(JSON.stringify(cookie)) : ''}; path=/; SameSite=Strict${cookie ? '' : '; max-age=0'}`;
+if (!offline) document.cookie = `${presenterCookie(location.port)}=${cookie ? encodeURIComponent(JSON.stringify(cookie)) : ''}; path=/; SameSite=Strict${cookie ? '' : '; max-age=0'}`;
 if (offline && swap) offline.transform = (t, key) => /^(snaps|streams|bundle)\//.test(key) ? swap(t, { json: key.endsWith('.json') }) : t;
 const getText = url => { if (!texts.has(url)) texts.set(url, offline ? Promise.resolve().then(() => url.includes('/snaps/') && url.endsWith('.html') ? offline.document(url) : offline.text(url)) : fetch(url).then(r => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.text(); })); return texts.get(url); };
 const getJson = url => getText(url).then(t => JSON.parse(t));

@@ -96,6 +96,10 @@ export function presenterSwap(cfg) {
     return t;
   };
 }
+// The cookie that tells the server who presents now, one per server (its port): two replicas open on one machine
+// don't overwrite each other's presenter. Two tabs of the same replica share it: a second presenter link in another
+// tab swaps the first tab's next loads too (out of scope: one presenter per replica at a time).
+export const presenterCookie = port => `d1-presenter-${port || ''}`;
 // Who presents now: ?presenter=Name (and ?presenter-photo=url) in the link, else the demo's choice.
 export function presenterNow(cfg, search) {
   const q = new URLSearchParams(search || '');

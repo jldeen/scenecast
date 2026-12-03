@@ -17,7 +17,7 @@ import { join, normalize, extname, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openApp } from './launch.mjs';
 import { diffFlow, flowFromBundle, applyFlowOverrides, withEngineModule } from './app/bundle-flow.js';
-import { presenterSwap } from './app/presenter-swap.js';
+import { presenterSwap, presenterCookie } from './app/presenter-swap.js';
 import { readFocusJson, readEditorOverrides, checkFocusJson, checkEditorOverrides, writeJsonAtomic, FOCUS_JSON, EDITOR_JSON } from '@stuntdouble/core/lib/overrides.mjs';
 import { textRe } from '@stuntdouble/core/lib/edits.mjs';
 import { loadDemo, arg } from '@stuntdouble/core/lib/demo.mjs';
@@ -109,12 +109,12 @@ function edited(path, f) {
   return applyEdits(readFileSync(f, 'utf8'), live.pending, m ? decodeURIComponent(m[1]) : sm ? `stream:${decodeURIComponent(sm[1])}` : null);
 }
 
-// The swap for this request's presenter (the d1-presenter cookie: who presents now), on captured pages, stream frames
+// The swap for this request's presenter (this server's d1-presenter-<port> cookie: who presents now), on captured pages, stream frames
 // and hover data. One per presenter, kept.
 const swaps = new Map();
 function presenterFor(req, path, f) {
   if (!/\.(html|json)$/.test(f) || !(path.startsWith('/snaps/') || path.startsWith('/streams/') || path.startsWith('/bundle/'))) return null;
-  const c = /(?:^|;\s*)d1-presenter=([^;]*)/.exec(req.headers.cookie || '');
+  const c = new RegExp(`(?:^|;\\s*)${presenterCookie(PORT)}=([^;]*)`).exec(req.headers.cookie || '');
   if (!c) return null;
   const pjf = join(demo.dir, 'presenter.json'), key = c[1] + '|' + (existsSync(pjf) ? statSync(pjf).mtimeMs : 0);
   if (!swaps.has(key)) {
@@ -324,7 +324,7 @@ createServer(async (req, res) => {
   const immutable = path.startsWith('/assets/');
   res.writeHead(200, { 'content-type': TYPES[extname(f)] || 'application/octet-stream', 'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache', 'access-control-allow-origin': '*' });
   let body = edited(path, f);
-  // Who's presenting: the shell's d1-presenter cookie (presenter-swap.js), on every capture the page loads, its
+  // Who's presenting: the shell's d1-presenter-<port> cookie (presenter-swap.js), on every capture the page loads, its
   // frames' documents too (they load by address, not through the shell).
   const swap = presenterFor(req, path, f);
   if (swap) body = swap(body ?? readFileSync(f, 'utf8'), { json: extname(f) === '.json' });

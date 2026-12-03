@@ -61,7 +61,7 @@ export async function presenterSwapTest({ DEMO, check, BIN = binary() }) {
     check('presenter: alone, it prints who recorded and who presents now', r.code === 0 && /Recorded: Jessica/.test(r.out) && /Now: +Robin Vale/.test(r.out) && /Kept: +Kestrel/.test(r.out), r.out);
     // 4 · A story name kept: "Jessica Kestrel" presented, "Kestrel" is the story's supplier. It stays as it is.
     writeFileSync(pjFile, JSON.stringify({ ...pj(), recorded: { ...pj().recorded, name: 'Jessica Kestrel', set: true } }, null, 2) + '\n');
-    const cookie = 'd1-presenter=' + encodeURIComponent(JSON.stringify({ name: 'Robin Vale' }));
+    const cookie = `d1-presenter-${port}=` + encodeURIComponent(JSON.stringify({ name: 'Robin Vale' }));
     const story = builtFiles(DEMO).filter(f => /^data\/(snaps|streams)\//.test(f.file) && f.text.includes('Kestrel moved'));
     const serve = async () => story.length ? (await fetch(url + story[0].file.slice('data/'.length), { headers: { cookie } })).text() : '';
     const kept = await serve();
