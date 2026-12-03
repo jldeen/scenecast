@@ -14,6 +14,13 @@
 //     dots?: 18,             // the pane's first background layer is a dot grid that pans and zooms with the map
 //     release?: 1.08,        // held rules (`hold`) let go when she zooms out below this
 //     buttons?: { in: '<selector>', out: '<selector>', step: 1.25 },
+//     reset?: { sel, text? },  // a control (the "All agents" breadcrumb) that puts the view back as the screen came,
+//                            // once she has wheeled, dragged or zoomed (a screen's own transition for it wins)
+//     empty?: { as?: { sel, text? } },  // a click on the map's empty space (not on a bubble or a control): does
+//                            // what `as` does on this screen (its recorded "Zoom out"), else puts the view back
+//     views?: { <state>: { zoom?, dx?, dy? } },   // that screen comes zoomed by `zoom` around the pane's middle and
+//                            // moved by dx, dy (px), with every rule applied (a zoomed-in screen whose labels show and
+//                            // whose bottom title fits)
 //     counter?: { pow: 0.5, min: 0.9, max: 1.2 },  // {counter} = clamp(rel^pow, min, max) / k
 //     rules: [ { sel, at?: 1.5 | [from, to], step?: 0.5, hold?: '<selector>',
 //                style?: { prop: template }, swap?: [classesBelow, classesAbove], inert?: true,
@@ -104,7 +111,7 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
     const view = parseView(svg ? el.getAttribute('transform') : el.style.transform);
     if (!view) return null;
     const fit = fitScale(e, { w: pane.clientWidth, h: pane.clientHeight }, { w: el.offsetWidth || (e.size || [])[0], h: el.offsetHeight || (e.size || [])[1] });
-    st = { el, pane, svg, view, fit, held: (e.rules || []).map(r => !!(r.hold && doc.querySelector(r.hold))), engaged: false };
+    st = { el, pane, svg, view, initial: { ...view }, fit, held: (e.rules || []).map(r => !!(r.hold && doc.querySelector(r.hold))), engaged: false };
     all.st.set(e.i, st);
     return st;
   }
@@ -165,7 +172,39 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
     return true;
   }
 
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+  const hits = (target, m) => { for (let el = target; el && el.matches; el = el.parentElement) if (el.matches(m.sel || '*') && (m.text === undefined || norm(el.innerText) === m.text)) return el; return null; };
+  const CONTROL = 'button, a[href], [role=button], [role=link], input, select, textarea';
+  function resetView(app, doc, e) {
+    const st = stateOf(app, doc, e); if (!st || !st.engaged) return false;
+    st.view = { ...st.initial }; st.engaged = false;
+    apply(doc, e, st);
+    return true;
+  }
+  const emptyAt = (target, e) => !!(e.empty && target && target.closest && target.closest(e.pane) && !target.closest(CONTROL));
+
   return {
+    // On arrival: a screen with its own view (views) comes zoomed and moved that way, its rules applied.
+    land(app, doc) {
+      for (const e of forApp(app, doc)) {
+        const v = e.views && e.views[app.state]; if (!v) continue;
+        const st = stateOf(app, doc, e); if (!st) continue;
+        if (v.zoom) st.view = zoomAt(st.view, v.zoom, st.pane.clientWidth / 2, st.pane.clientHeight / 2, { min: 0, max: Infinity });
+        st.view = { ...st.view, x: st.view.x + (v.dx || 0), y: st.view.y + (v.dy || 0) };
+        st.initial = { ...st.view };
+        try { apply(doc, e, st); } catch (x) { note(x); }
+      }
+    },
+    // A click on the map's empty space: { as } (do what that control does here), true (the view put back), or null.
+    empty(ev, app, doc) {
+      for (const e of forApp(app, doc)) {
+        if (!emptyAt(ev.target, e)) continue;
+        if (e.empty.as) return { as: e.empty.as, reset: () => resetView(app, doc, e) };
+        return resetView(app, doc, e) || null;
+      }
+      return null;
+    },
+    isEmpty(target, app, doc) { return forApp(app, doc).find(e => emptyAt(target, e)) ? true : false; },
     // A wheel over a map zooms it around the pointer (and doesn't scroll the page, as in the app).
     wheel(ev, app, doc) {
       const e = inPane(app, doc, ev.target); if (!e) return false;
@@ -198,6 +237,7 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
     // A zoom button off the recorded path zooms around the pane's middle (true: handled).
     button(ev, app, doc) {
       if (!ev.target.closest) return false;
+      for (const e of forApp(app, doc)) if (e.reset && hits(ev.target, e.reset) && resetView(app, doc, e)) return true;
       for (const e of forApp(app, doc)) {
         const b = e.buttons; if (!b) continue;
         const dir = b.in && ev.target.closest(b.in) ? 1 : b.out && ev.target.closest(b.out) ? -1 : 0;
@@ -212,7 +252,7 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
     // Whether a click there is a zoom button's (d1.clickAt's dry run, without zooming).
     isButton(target, app, doc) {
       if (!target || !target.closest) return false;
-      return forApp(app, doc).some(e => e.buttons && ((e.buttons.in && target.closest(e.buttons.in)) || (e.buttons.out && target.closest(e.buttons.out))) && !!stateOf(app, doc, e));
+      return forApp(app, doc).some(e => (e.buttons && ((e.buttons.in && target.closest(e.buttons.in)) || (e.buttons.out && target.closest(e.buttons.out))) && !!stateOf(app, doc, e)) || (e.reset && hits(target, e.reset) && (stateOf(app, doc, e) || {}).engaged));
     },
     // For the checks: each entry on the app's screen, its view and each rule's t.
     info(app, doc) {

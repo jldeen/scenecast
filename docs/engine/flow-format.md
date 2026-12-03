@@ -258,7 +258,8 @@ Sizes stay through morphs and go back on ⌥0 and beat jumps.
 A map the app pans and zooms by script (React Flow's viewport, a circle pack's layer) is still in a capture. A
 `panZoom` entry, written in `flow.overrides.mjs` from the app's own source, gives it back: the wheel zooms around the
 pointer, a drag pans (the click that ends a pan clicks nothing), and the parts that change with the zoom follow the
-app's rules. Nothing changes until she wheels, drags or presses a zoom button; a morph puts the capture's view back.
+app's rules. Nothing changes until she wheels, drags or presses a zoom button (or the screen has its own `views`
+entry); a morph puts the capture's view back.
 
 ```js
 { app: 'waypoint', frame, states,      // states: only these screens (default: wherever pane is)
@@ -270,6 +271,11 @@ app's rules. Nothing changes until she wheels, drags or presses a zoom button; a
   release: 1.08,             // held rules let go below this
   counter: { pow: 0.5, min: 0.9, max: 1.2 },               // {counter} = clamp(rel^pow, min, max) / k
   buttons: { in: '<selector>', out: '<selector>', step: 1.25 },  // zoom buttons off the recorded path
+  reset: { sel: 'button', text: 'All agents' },  // puts the view back as the screen came, after a wheel or a drag
+  empty: { as: { sel: 'button[aria-label="Zoom out"]' } },  // a click on empty map space: what `as` does on this
+                             // screen (its recorded step), else the view put back
+  views: { 'waypoint-05-zoom-into-caldova-iq': { zoom: 1, dx: 0, dy: -40 } },  // this screen comes zoomed and moved
+                             // so, with every rule applied (labels held there show on arrival)
   rules: [ { sel, at: 0.8 | [from, to], step: 0.5, hold: '<selector>', inert: true,
              style: { opacity: '{0..1}', transform: 'scale({counter}) translate(-50%, {-14|-21}px)' },
              swap: ['h-5 w-5', 'h-[34px] w-[34px]'],
@@ -324,7 +330,7 @@ a labelled `section` or `region`, a `tablist`, `toolbar`, `dialog` …, `player/
 was recorded on (navigation is one region: the sidebar's Issues and a breadcrumb's Issues are the same). A recorded exit (Escape, Close) back to the screen an overlay was opened from shortens the trail
 there, so Back doesn't reopen it. It adds
 the **default exits** at run time, from the page as it is: on a screen with an open dialog, drawer or menu that has
-no `esc`, Escape, its Close (X) and a click outside it go back to the screen it was opened from (the last screen
+no `esc`, Escape, its Close (X) and a click outside it (its dimmed backdrop too) go back to the screen it was opened from (the last screen
 before it without one; after a jump, the nearest recorded screen before it without one); a click outside a dialog on
 a control with a transition of its own (the left nav under a drawer's backdrop) does that instead. **Back** controls
 (`aria-label` Back or Go back, with nothing recorded) and the browser's Back go to the app's screen before (after a
@@ -417,6 +423,8 @@ the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms ou
 
 ## Changes
 
+- **1** (frontier-7382-map): added, optional: `panZoom` `reset`, `empty` and `views`. A click on a dialog's own
+  see-through box around its panel, or on a hidden backdrop layer inside it, is a click outside it.
 - **1** (frontier-7382-nav): added, optional: `shareControls`, `apps[].shared` (`from`, `when`, `alt`),
   transitions' `paired`, states' `escClose`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`, `current`, `zoom`) and
   `to`, and `disabled` (the control is); `d1.dead`, `d1.trail`.

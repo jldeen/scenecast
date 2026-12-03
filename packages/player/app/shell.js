@@ -9,7 +9,7 @@ import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow, presenterCookie, swapTargets } from './presenter-swap.js';
 import { relaxSel, layoutOnlyOp, cssNotOnPage } from './select.js';
 import { createPanZoom } from './pan-zoom.js';
-import { regionKey, sameRegion, trailAfter, openerOf, backOf as trailBack, isOverlayClose, togglePatch, patchScore, applyPatch } from './nav.js';
+import { bgAlpha, regionKey, sameRegion, trailAfter, openerOf, backOf as trailBack, isOverlayClose, togglePatch, patchScore, applyPatch } from './nav.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -325,6 +325,7 @@ function trailLand(app, stateId, how) {
   learnRegions(app).catch(note);
   learnToggles(app).catch(note);
   syncSend(app);
+  try { pz.land(app, app.iframe.contentDocument); } catch (e) { note(e); }
 }
 // ---- toggles made from a recorded pair (flow.apps[].toggles, compile/controls.mjs togglePairs) ----------------
 // Toggle sidebar recorded on one screen collapses it on any other with the same control: the attributes the
@@ -446,7 +447,8 @@ function resolveClick(app, doc, target, x, y) {
   const tg = findToggle(app, target, doc);
   if (tg) return { how: 'toggle', ...tg };
   const ov = overlayOf(app, doc);
-  const outside = ov && !ov.el.contains(target);
+  // Outside: not in the overlay, or on its own backdrop (a dimmed layer the dialog draws behind its panel).
+  const outside = ov && (!ov.el.contains(target) || isBackdrop(target, ov.el));
   const c = clkFind(app, doc, target);
   const snap = (S[app.state] || {}).snap;
   const here = c && (flow.clickPages || []).some(cp => cp.app === app.id && cp.base === snap && cp.page === c.d.page);
@@ -475,6 +477,23 @@ function resolveClick(app, doc, target, x, y) {
     if (cur) return { how: 'current', to: cur.to };
   }
   return null;
+}
+// A dialog's own backdrop: the dialog's box around its panel, or a hidden-from-readers layer inside it that covers
+// most of it, with no control on it.
+function isBackdrop(target, ovEl) {
+  if (!target.closest || target.closest(INTERACTIVE)) return false;
+  // The overlay itself, around its panel, when its own box is a see-through dimmed layer (not an opaque panel such
+  // as a drawer's surface, whose padding is still the panel).
+  if (target === ovEl) {
+    if (bgAlpha(ovEl.ownerDocument.defaultView.getComputedStyle(ovEl).backgroundColor) < 0.95) return true;
+  }
+  const o = ovEl.getBoundingClientRect(), area = o.width * o.height;
+  for (let e = target; e && e !== ovEl; e = e.parentElement) {
+    if (e.getAttribute('aria-hidden') !== 'true') continue;
+    const r = e.getBoundingClientRect();
+    if (area && r.width * r.height >= 0.8 * area) return true;
+  }
+  return false;
 }
 // Presenter-only: controls that did nothing (d1.dead, d1.misses, for the checks; nothing on screen or in the console).
 const dead = [];
@@ -507,6 +526,13 @@ function onClick(e, app, doc) {
   const down = app.downAt && app.downAt.isConnected && e.target.contains && e.target !== app.downAt && e.target.contains(app.downAt) ? app.downAt : e.target;
   let hit = findTransition(app, 'click', down, doc);
   if (!hit && pz.button(e, app, doc)) { e.preventDefault(); e.stopPropagation(); return; }
+  // A click on a map's empty space: what its `as` control does on this screen (Zoom out), else the view put back.
+  const em = !hit && pz.empty(e, app, doc);
+  if (em) {
+    e.preventDefault(); e.stopPropagation();
+    if (em.as) { const el = findEl(doc, em.as), t = el && (findTransition(app, 'click', el, doc) || findShared(app, 'click', el, doc)); if (t) setTimeout(() => run(app, t.t, { el, doc }), 0); else em.reset(); }
+    return;
+  }
   if (!hit) {
     // Not on the recorded path: a pane, menu or expander the click audit recorded opens and closes in place.
     // Recorded clicks fit the page as it rests, so the control's own hover changes come off first (they can move
@@ -2240,7 +2266,7 @@ window.d1 = {
     while (t && t.localName === 'iframe') { const r = t.getBoundingClientRect(); px -= r.x; py -= r.y; d = t.contentDocument; t = d.elementFromPoint(px, py); }
     // The same resolution a real click gets (resolveClick): how says which (transition, shared, through, click,
     // exit, back), to where it goes.
-    const own = findTransition(app, 'click', t, d); if (!own) hvClear(app); const r = own ? { how: 'transition', ...own } : pz.isButton(t, app, d) ? { how: 'zoom' } : t && resolveClick(app, d, t, px, py); if (!own) hvRehover(app);
+    const own = findTransition(app, 'click', t, d); if (!own) hvClear(app); const r = own ? { how: 'transition', ...own } : pz.isButton(t, app, d) ? { how: 'zoom' } : pz.isEmpty(t, app, d) ? { how: 'zoom' } : t && resolveClick(app, d, t, px, py); if (!own) hvRehover(app);
     const hit = r && r.t ? r : null, c = r && r.how === 'click' ? r.c : null;
     // step: the click goes to another screen (a flag or a scoped change stays on this one).
     const step = (!!hit && !!(hit.t.stream || hit.t.query || (!hit.t.flag && !hit.t.scope && hit.t.to))) || !!(r && (r.how === 'exit' || r.how === 'back'));

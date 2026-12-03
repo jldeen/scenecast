@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseView, viewTransform, zoomAt, wheelFactor, ruleT, fill, fitScale, counterScale } from './app/pan-zoom.js';
+import { parseView, viewTransform, zoomAt, wheelFactor, ruleT, fill, fitScale, counterScale, createPanZoom } from './app/pan-zoom.js';
 
 test('reads and writes translate(x, y) scale(k), in a style or an SVG transform', () => {
   assert.deepEqual(parseView('translate(-84px, -50px) scale(0.75)'), { x: -84, y: -50, k: 0.75 });
@@ -51,4 +51,36 @@ test('templates: ranges, picks, the scale and the counter-scale', () => {
   const c = { counter: { pow: 0.5, min: 0.9, max: 1.2 } };
   assert.ok(Math.abs(counterScale(c, 1.25, 0.75) - 1.49071) < 1e-5);
   assert.ok(Math.abs(counterScale(c, 3, 1.8) - 1.2 / 1.8) < 1e-12);
+});
+
+// A map in a pane, enough of a page for the player's side: its own view per screen, a reset control and empty space.
+function mapPage() {
+  const PANE = '[aria-label="Map"]', SEL = '[aria-label="Map"] > div';
+  const el = { style: { transform: 'translate(0px, 0px) scale(1)' }, namespaceURI: 'http://www.w3.org/1999/xhtml', offsetWidth: 1000, offsetHeight: 500, isConnected: true, matches: () => false };
+  const pane = { clientWidth: 1000, clientHeight: 500, style: {}, querySelectorAll: () => [], matches: s => s === PANE, querySelector: s => s === SEL ? el : null, closest: s => s === PANE ? pane : null, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  const doc = { querySelector: s => s === PANE ? pane : null, addEventListener() {}, removeEventListener() {} };
+  const node = (props, inPane = true) => ({ parentElement: null, matches: () => false, closest: s => (inPane && s === PANE ? pane : null), ...props });
+  return { PANE, SEL, el, doc, empty: node({}), allAgents: node({ innerText: 'All agents', matches: s => s === 'button', closest: s => s === PANE ? pane : s.includes('button') ? {} : null }) };
+}
+test('a screen comes with its own view; All agents and empty space put a zoom back', () => {
+  const m = mapPage();
+  const flow = { panZoom: [{ app: 'w', pane: m.PANE, sel: m.SEL, min: 0.5, max: 3, rules: [], views: { s5: { dy: -40 } }, reset: { sel: 'button', text: 'All agents' }, empty: {} }] };
+  const pz = createPanZoom({ flow, frameKeyOf: () => null });
+  const app = { id: 'w', state: 's5', morphGen: 1 };
+  pz.land(app, m.doc);
+  assert.equal(m.el.style.transform, 'translate(0px, -40px) scale(1)');
+  assert.equal(pz.empty({ target: m.empty }, app, m.doc), null);               // nothing to put back yet
+  assert.equal(pz.button({ target: m.allAgents }, app, m.doc), false);
+  pz.wheel({ target: m.empty, deltaY: -100, deltaMode: 0, clientX: 500, clientY: 250, preventDefault() {}, stopPropagation() {} }, app, m.doc);
+  assert.notEqual(m.el.style.transform, 'translate(0px, -40px) scale(1)');
+  assert.equal(pz.isButton(m.allAgents, app, m.doc), true);
+  assert.equal(pz.button({ target: m.allAgents }, app, m.doc), true);
+  assert.equal(m.el.style.transform, 'translate(0px, -40px) scale(1)');
+  pz.wheel({ target: m.empty, deltaY: -100, deltaMode: 0, clientX: 500, clientY: 250, preventDefault() {}, stopPropagation() {} }, app, m.doc);
+  assert.equal(pz.empty({ target: m.empty }, app, m.doc), true);
+  assert.equal(m.el.style.transform, 'translate(0px, -40px) scale(1)');
+  // With a control to stand for (Zoom out's step), empty space hands it back to the player.
+  flow.panZoom[0].empty = { as: { sel: 'button[aria-label="Zoom out"]' } };
+  const pz2 = createPanZoom({ flow, frameKeyOf: () => null });
+  assert.deepEqual(pz2.empty({ target: m.empty }, { ...app, morphGen: 2 }, m.doc).as, { sel: 'button[aria-label="Zoom out"]' });
 });

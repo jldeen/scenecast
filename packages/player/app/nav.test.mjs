@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { regionKey, sameRegion, trailAfter, openerOf, backOf, isOverlayClose, togglePatch, patchScore, applyPatch } from './nav.js';
+import { bgAlpha, regionKey, sameRegion, trailAfter, openerOf, backOf, isOverlayClose, togglePatch, patchScore, applyPatch } from './nav.js';
 
 // Enough of an element for regionKey: a tag, attributes and a parent; matches() only knows the selectors used here.
 const el = (tag, attrs = {}, parent = null) => ({
@@ -87,4 +87,12 @@ test('a toggle recorded on one screen makes the same change on another', () => {
   assert.equal(applyPatch(other.body, patch, 'ab'), 0);
   assert.equal(applyPatch(other.body, patch, 'ba'), 2);
   assert.equal(other.body.children[0].children[1].getAttribute('class'), 'ml-220');
+});
+
+test('a backdrop is see-through in any colour syntax', () => {
+  assert.equal(bgAlpha('oklab(0.129 -0.0039 -0.0418 / 0.4)'), 0.4);
+  assert.equal(bgAlpha('rgba(15, 23, 42, 0.2)'), 0.2);
+  assert.equal(bgAlpha('oklch(0.2 0 0 / 40%)'), 0.4);
+  assert.equal(bgAlpha('rgb(255, 255, 255)'), 1);
+  assert.equal(bgAlpha('transparent'), 0);
 });

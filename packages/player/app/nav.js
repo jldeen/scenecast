@@ -95,3 +95,12 @@ export function applyPatch(root, patch, dir) {
   }
   return n;
 }
+
+// A computed background colour's alpha: rgba(…, a), or any colour function's "/ a" (oklab, oklch, color()).
+export function bgAlpha(c) {
+  if (!c || c === 'transparent') return 0;
+  const slash = /\/\s*([\d.]+)(%?)\s*\)\s*$/.exec(c);
+  if (slash) return slash[2] ? +slash[1] / 100 : +slash[1];
+  const rgba = /^rgba\(([^)]+)\)$/.exec(c);
+  return rgba && rgba[1].split(',')[3] !== undefined ? +rgba[1].split(',')[3] : 1;
+}
