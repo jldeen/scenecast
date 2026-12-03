@@ -778,6 +778,52 @@ pub fn redact_tree(root: &Path, originals: &[String]) -> Result<(usize, usize), 
     Ok((files, swaps))
 }
 
+/// Every file and folder under a built tree whose name has a mark, renamed to the same name redacted (the deepest
+/// first), as [`redact_text`] swaps the references to it in the manifest and in other files. Never for raw captures.
+/// Returns how many were renamed.
+pub fn redact_names(root: &Path, originals: &[String]) -> Result<usize, RedactError> {
+    if originals.is_empty() || !root.is_dir() {
+        return Ok(0);
+    }
+    let mut all = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| io(&dir, e))? {
+            let path = entry.map_err(|e| io(&dir, e))?.path();
+            if path.is_dir() && !path.is_symlink() {
+                stack.push(path.clone());
+            }
+            all.push(path);
+        }
+    }
+    all.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    let mut n = 0;
+    for path in all {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let (to, swaps) = redact_text(&name, originals, false);
+        if swaps == 0 {
+            continue;
+        }
+        let dest = path.with_file_name(to);
+        if dest.exists() {
+            return Err(RedactError::Image(format!(
+                "a redacted file name is taken already: {}",
+                label_path(root, &dest)
+            )));
+        }
+        fs::rename(&path, &dest).map_err(|e| io(&path, e))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn label_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// A mark found where it must not be: the file (`a.zip!inner/file` inside a zip), the byte offset, and the mark's
 /// label. Never the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -907,6 +953,14 @@ pub fn find_leaks(roots: &[PathBuf], originals: &[String]) -> Result<Vec<Leak>, 
                 scan_zip(&name, &bytes, &list, originals, &mut out)?;
             }
             scan_bytes(&name, &bytes, &list, originals, &mut out);
+            // Its path too (a snap named for what was redacted): reported without the name.
+            let mut in_name = Vec::new();
+            scan_bytes(&name, name.as_bytes(), &list, originals, &mut in_name);
+            let root_name = root.file_name().unwrap_or_default().to_string_lossy();
+            out.extend(in_name.into_iter().map(|l| Leak {
+                file: format!("{root_name}: a file name"),
+                ..l
+            }));
         }
     }
     Ok(out)

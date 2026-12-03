@@ -473,6 +473,7 @@ fn build_with_raw(
         on(BuildProgress::Stage("redact"));
         crate::redact::paint_images(&data, &marks)?;
         crate::redact::redact_tree(&data, &marks.originals())?;
+        crate::redact::redact_names(&data, &marks.originals())?;
     }
     on(BuildProgress::Stage("scrub-built"));
     // What the JavaScript build swapped secrets for: the only neutral-looking values the scan may pass over.
