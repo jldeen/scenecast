@@ -210,7 +210,9 @@
       // element or is inside it is theirs, and one that holds it when it's that element's nearest control (a button
       // around a recorded label; never a pane around the controls in it) (c.floor: their ids).
       const targets = opt.floor && opt.floor.length ? H.floorTargets(opt.floor) : [];
-      for (const e of root.querySelectorAll(opt.sel || INTERACTIVE)) {
+      // And the controls quick record found by their own hover listeners (recorder.js recQuickListeners).
+      const listens = !opt.sel && window.__sdListens ? [...window.__sdListens].filter(e => e.isConnected && root.contains(e)) : [];
+      for (const e of [...root.querySelectorAll(opt.sel || INTERACTIVE), ...listens]) {
         if (!visible(e)) continue;
         const r = e.getBoundingClientRect();
         const x = Math.round(r.x + Math.min(r.width / 2, 40)), y = Math.round(r.y + r.height / 2);

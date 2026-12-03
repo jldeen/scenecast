@@ -43,7 +43,7 @@ enum Command {
     /// Is everything ready to record? A fast check per item (receiver, browser and profile, recorder, each app's tab:
     /// open, light, on its start screen) that fixes only what fails and never relaunches a running browser.
     Preflight(Passthrough),
-    /// Record the demo once in the browser (start [--resume] [--no-auto] | status | stop | side <kind>).
+    /// Record the demo once in the browser (start [--resume] [--no-auto] [--quick | --no-quick] | status | stop | side <kind>).
     Record(Passthrough),
     /// Build the recorder extension for Edge and Chrome (load it unpacked once; Documents/Scenecast/Recorder Extension
     /// by default).

@@ -178,13 +178,19 @@ export function hostOps(cb, { log = () => {}, base = null } = {}) {
   };
   for (const p of cb.ctx.pages()) watch(p);
   cb.ctx.on('page', watch);
+  // Quick record (the recorder's quick sweep): background windows that may never write (cb.background), their events
+  // marked side: quick, and what they had held.
+  globalThis.__stuntdoubleBg = cb.background ? {
+    open: async opts => { const p = await cb.background(opts); sideOf.set(p, 'quick'); return p; },
+    log: () => cb.backgroundLog(),
+  } : undefined;
   // A tab by part of its address (the demo's match), as the recorder finds one.
   // Each one found is remembered: a tab that left for another host (an off-plan landing) has neither the address nor
   // its mark (sessionStorage is per site), and the walker still needs its picture and its way back.
   const known = new Map();
   const markOf = p => Promise.race([p.evaluate(() => sessionStorage.getItem('d1tab')), new Promise(r => setTimeout(() => r(null), 3000))]).then(m => typeof m === 'string' && m ? m : null, () => null);
   const tabOf = async spec => {
-    const pages = cb.ctx.pages().filter(p => /^https?:/.test(p.url()));
+    const pages = cb.ctx.pages().filter(p => /^https?:/.test(p.url()) && !p.__sdBg);
     if (!spec) return pages[0];
     const marks = await Promise.all(pages.map(markOf));
     const i = pickTab(pages.map(p => ({ url: p.url() })), spec, marks), hit = i >= 0 ? pages[i] : null;
