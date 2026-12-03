@@ -37,6 +37,8 @@ function blocks(css) {
     if (c === '"' || c === "'") { q = c; continue; }
     if (c === '{') depth++;
     else if (c === '}') { depth--; if (depth === 0) { out.push(css.slice(start, i + 1).trim()); start = i + 1; } }
+    // A statement (`@import …;`, `@layer a, b;`) ends at its semicolon.
+    else if (c === ';' && !depth) start = i + 1;
   }
   return out;
 }

@@ -96,6 +96,9 @@ fn blocks(css: &str) -> Vec<&str> {
             }
         } else if c == b'"' || c == b'\'' {
             quote = Some(c);
+        } else if c == b';' && depth == 0 {
+            // A statement (`@import …;`, `@layer a, b;`) ends at its semicolon.
+            start = i + 1;
         } else if c == b'{' {
             depth += 1;
         } else if c == b'}' {
@@ -462,7 +465,7 @@ mod tests {
 
     #[test]
     fn comments_neither_open_nor_close_a_block() {
-        let source = "<style>/* } { */ .a { color: red; } /* ' */ .b { color: blue; } .c /* x */ .d { color: green; }</style>";
+        let source = "<style>@charset \"UTF-8\"; /* } { */ .a { color: red; } @layer x, y; /* ' */ .b { color: blue; } .c /* x */ .d { color: green; }</style>";
         assert_eq!(
             css_for(r#"<i class="a b d"></i>"#, source, "").unwrap(),
             ".a { color: red; }\n.b { color: blue; }\n.c /* x */ .d { color: green; }"

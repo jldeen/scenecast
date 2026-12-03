@@ -26,8 +26,9 @@ test('a rule the page has in the same layer isn\'t added again; an isolated copy
   assert.equal(cssFor('<i class="px-2 d1c0-gap-4"></i>', source, target), '@layer utilities {.d1c0-gap-4 { gap: 1rem; }}');
 });
 
-test('a comment inside a selector stays in it', () => {
+test('a comment inside a selector stays in it; a statement before a rule ends at its semicolon', () => {
   assert.equal(cssFor('<i class="d"></i>', '<style>.c /* x */ .d { color: green; }</style>', ''), '.c /* x */ .d { color: green; }');
+  assert.equal(cssFor('<i class="a"></i>', '<style>@import url(x.css); /* c */ .a{color:red} @layer a, b; .a{color:blue}</style>', ''), '.a{color:red}\n.a{color:blue}');
 });
 
 test('an app\'s hover CSS is added unless every screen of the app has it', () => {
