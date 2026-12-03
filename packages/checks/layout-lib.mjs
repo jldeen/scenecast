@@ -10,7 +10,7 @@
 
 // In the page: what's clipped, overflowing or off the window on the app's screen. Keys are paths from the body, so
 // the same box can be matched at another size.
-export function scanLayout(app) {
+export function scanLayout(app, clipVerdict) {
   const W = innerWidth, H = innerHeight, out = { w: W, h: H, dpr: devicePixelRatio, clipped: [], overflow: [], popups: [], stage: null };
   const top = window.d1.doc(app);
   const frameEl = top.defaultView.frameElement;
@@ -45,16 +45,12 @@ export function scanLayout(app) {
       const over = e.scrollHeight - ch, side = e.scrollWidth - cw;
       if (over <= 4 && side <= 4) continue;
       const cs = win.getComputedStyle(e);
-      let hy = cs.overflowY === 'hidden' || cs.overflowY === 'clip';
-      const hx = cs.overflowX === 'hidden' || cs.overflowX === 'clip';
-      // A height the capture wrote on the box (a list row the app had measured): content taller than it spills over
-      // whatever comes next, cut as surely as a hidden overflow.
-      const frozen = !hy && cs.overflowY === 'visible' && over > 4 && /(^|;)\s*(height|max-height)\s*:\s*[\d.]+px/.test(e.getAttribute('style') || '');
-      if (frozen) hy = true;
-      if (!((hy && over > 4) || (hx && side > 4))) continue;
-      if (cs.webkitLineClamp && cs.webkitLineClamp !== 'none') continue;
-      if (cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap') continue;
-      if (cs.visibility === 'hidden' || +cs.opacity < 0.05) continue;
+      const v = clipVerdict({ over, side, overflowX: cs.overflowX, overflowY: cs.overflowY, style: e.getAttribute('style') || '', lineClamp: cs.webkitLineClamp, ellipsis: cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap', hidden: cs.visibility === 'hidden' || +cs.opacity < 0.05 });
+      if (!v) continue;
+      const { hy, hx, spills } = v;
+      // Its height from the capture: written on it, or on a parent it fills (a virtualized row the app had measured).
+      let frozen = v.frozen;
+      for (let a = e.parentElement, k = 0; !frozen && a && k < 3; a = a.parentElement, k++) frozen = /(^|;)\s*(height|max-height)\s*:\s*[\d.]+px/.test(a.getAttribute('style') || '') && Math.abs(a.clientHeight - ch) <= 2;
       const r = e.getBoundingClientRect();
       if (r.bottom + oy < 0 || r.top + oy > H || r.right + ox < 0 || r.left + ox > W) continue;
       // Only what's cut shows: text below or beside the box that would draw if it weren't clipped.
@@ -72,8 +68,18 @@ export function scanLayout(app) {
         if (scrolls) continue;
         if ((hy && tr.top >= r.bottom - 1) || (hx && tr.left >= r.right - 1)) cut = norm(t.data).slice(0, 40);
       }
+      // Or a control or picture past the edge (a card's buttons, an icon row).
+      if (!cut) for (const c of e.querySelectorAll('button, a[href], input, img, svg, [role=button]')) {
+        if (c.closest('svg') !== c && c.localName !== 'svg' && c.closest('svg')) continue;
+        const cr = c.getBoundingClientRect(); if (cr.width < 4 || cr.height < 4) continue;
+        let scrolls = false;
+        for (let a = c.parentElement; a && a !== e; a = a.parentElement) { const acs = win.getComputedStyle(a); if (/auto|scroll/.test(acs.overflowY + acs.overflowX)) { scrolls = true; break; } }
+        if (scrolls) continue;
+        if ((hy && cr.top >= r.bottom - 1) || (hx && cr.left >= r.right - 1)) cut = norm(c.innerText || c.getAttribute('aria-label') || c.getAttribute('alt') || c.localName).slice(0, 40);
+        if (cut) break;
+      }
       if (!cut) continue;
-      out.clipped.push({ key: key + '|' + pathOf(e), what: (e.getAttribute('role') || e.localName) + (frozen ? ' (fixed height, spills)' : ''), cls: String(e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className).slice(0, 60), text: norm(e.innerText).slice(0, 50), cut, at: { x: Math.round(r.x + ox), y: Math.round(r.y + oy) }, box: { w: cw, h: ch }, content: { w: e.scrollWidth, h: e.scrollHeight } });
+      out.clipped.push({ key: key + '|' + pathOf(e), frozen, what: (e.getAttribute('role') || e.localName) + (spills ? ' (fixed height, spills)' : frozen ? ' (height from the capture)' : ''), cls: String(e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className).slice(0, 60), text: norm(e.innerText).slice(0, 50), cut, at: { x: Math.round(r.x + ox), y: Math.round(r.y + oy) }, box: { w: cw, h: ch }, content: { w: e.scrollWidth, h: e.scrollHeight } });
     }
     for (const p of d.querySelectorAll('[data-side][data-open], [data-popper-placement], [role=menu], [role=listbox], [role=tooltip], [role=dialog]')) {
       const r = p.getBoundingClientRect(), cs = win.getComputedStyle(p);
@@ -85,13 +91,34 @@ export function scanLayout(app) {
   return out;
 }
 
+// Whether a box clips what's in it, from what the page computes for it: null, or which way it clips (hy, hx), whether
+// its height came from the capture (frozen: a px height or max-height written on the box, as a measured list row or a
+// card the capture sized has) and whether it spills (that height with the overflow visible: what's past it draws over
+// whatever comes next). A box that scrolls (auto, scroll) doesn't clip: she scrolls it. Line clamps and one-line
+// ellipses are cut on purpose.
+export function clipVerdict({ over, side, overflowX, overflowY, style = '', lineClamp, ellipsis, hidden }) {
+  if (hidden || (lineClamp && lineClamp !== 'none') || ellipsis) return null;
+  const px = /(^|;)\s*(height|max-height)\s*:\s*[\d.]+px/.test(style);
+  let hy = overflowY === 'hidden' || overflowY === 'clip';
+  const hx = overflowX === 'hidden' || overflowX === 'clip';
+  const spills = !hy && overflowY === 'visible' && over > 4 && px;
+  if (spills) hy = true;
+  if (!((hy && over > 4) || (hx && side > 4))) return null;
+  return { hy, hx, frozen: px, spills };
+}
+// The page expression that scans an app's screen (page.evaluate(scanExpr(app))): scanLayout with clipVerdict.
+export const scanExpr = app => `(${scanLayout})(${JSON.stringify(app)}, ${clipVerdict})`;
+
 // The problems on a screen at a size: `at` from scanLayout there, `base` (optional) at the recorded size. A clip or
-// a sideways scroll the recorded size also has is the app's own; the stage and popups have no excuse.
+// a sideways scroll the recorded size also has is the app's own (but not a height the capture froze); the stage and
+// popups have no excuse.
 export function layoutProblems(at, base) {
   const had = new Set(base ? [...base.clipped, ...base.overflow].map(c => c.key) : []);
   const out = [];
   if (at.stage && (Math.abs(at.stage.w - at.w) > 2 || Math.abs(at.stage.h - at.h) > 2 || Math.abs(at.stage.x) > 2 || Math.abs(at.stage.y) > 2)) out.push({ kind: 'stage', what: `the app's frame is ${at.stage.w}×${at.stage.h} at ${at.stage.x},${at.stage.y} in a ${at.w}×${at.h} window` });
-  for (const c of at.clipped) if (!had.has(c.key)) out.push({ kind: 'clipped', key: c.key, what: `${c.what} "${c.text}" cut to ${c.box.w}×${c.box.h} (content ${c.content.w}×${c.content.h})${c.cut ? `, hides "${c.cut}"` : ''}` });
+  // A clip the recorded size also has is the app's own, unless its height came from the capture: live, that box
+  // grew with what's in it.
+  for (const c of at.clipped) if (!had.has(c.key) || c.frozen) out.push({ kind: 'clipped', key: c.key, what: `${c.what} "${c.text}" cut to ${c.box.w}×${c.box.h} (content ${c.content.w}×${c.content.h})${c.cut ? `, hides "${c.cut}"` : ''}` });
   for (const o of at.overflow) if (!had.has(o.key)) out.push({ kind: 'overflow', key: o.key, what: `${o.where} is ${o.by} px wider than the window` });
   for (const p of at.popups) out.push({ kind: 'popup', key: p.key, what: `"${p.text}" off the window (${p.x},${p.y} ${p.w}×${p.h})` });
   return out;

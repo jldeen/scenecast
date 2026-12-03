@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { cpus } from 'node:os';
 import { loadDemo, bundleFlow, arg } from '@stuntdouble/core/lib/demo.mjs';
 import { matrixOf, parseSize, contextFor, resizePage, specOf, sizeTable, PRESETS } from './matrix.mjs';
-import { scanLayout, layoutProblems, boxesOf, reflowProblems } from './layout-lib.mjs';
+import { scanExpr, layoutProblems, boxesOf, reflowProblems } from './layout-lib.mjs';
 import { offBoxes, describeOff } from './popover-place.mjs';
 import { scanPopups, popupOff } from './walk-lib.mjs';
 import { MOD } from './drive.mjs';
@@ -61,7 +61,7 @@ async function arrive(page, id) {
 // One screen's problems: the layout, and the popups the screen has open against their controls.
 async function problemsOn(page, id, baseScan) {
   const app = S[id].app;
-  const scan = await page.evaluate(scanLayout, app);
+  const scan = await page.evaluate(scanExpr(app));
   const probs = layoutProblems(scan, baseScan);
   const pops = await page.evaluate(a => window.d1.popovers(a), app).catch(() => []);
   for (const o of offBoxes(pops)) probs.push({ kind: 'popup', what: describeOff(o) });
@@ -79,7 +79,7 @@ async function pass(size, label, ids, onScreen) {
     finally { await page.context().close(); }
   }));
 }
-await pass(base, 'recorded', visit, async (page, id) => { baseScans[id] = await page.evaluate(scanLayout, S[id].app); });
+await pass(base, 'recorded', visit, async (page, id) => { baseScans[id] = await page.evaluate(scanExpr(S[id].app)); });
 
 // 2. Each size: every screen, opened at it.
 const rows = [];

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseSize, matrixOf, specOf } from './matrix.mjs';
-import { layoutProblems, reflowProblems } from './layout-lib.mjs';
+import { layoutProblems, reflowProblems, clipVerdict } from './layout-lib.mjs';
 
 test('sizes: a zoomed window is a smaller CSS viewport at a higher density, as Chrome reports it', () => {
   // Her Chrome at 110% on 127.0.0.1: 1454×674 at devicePixelRatio 2.2.
@@ -33,4 +33,22 @@ test('reflow: a box that kept its size from before a resize, outermost only; one
   // The map kept its laptop width; a nav she collapsed on the way (114) is narrower than either fresh open.
   const resized = { '|a': b(1440, 600), '|a/b': b(1300, 300), '|c': b(404, 200), '|nav': b(114, 492) };
   assert.deepEqual(reflowProblems(resized, fresh, prev).map(p => p.key), ['|a']);
+});
+
+test('clips: a card taller than a box the capture sized fails even at the recorded size; a pane that scrolls does not clip', () => {
+  // Teams' chat at her laptop size: <div style="height: 463px; overflow: hidden"> holding a 682 px adaptive card.
+  const frozenBox = clipVerdict({ over: 682 - 463, side: 0, overflowX: 'hidden', overflowY: 'hidden', style: 'display: flex; height: 463px;' });
+  assert.equal(frozenBox.frozen, true);
+  const clip = { key: '|body:0/div:1', frozen: true, what: 'div', text: 'INV-2026-08034', box: { w: 614, h: 463 }, content: { w: 614, h: 682 }, cut: 'Open document' };
+  const base = { w: 1600, h: 900, stage: null, clipped: [clip], overflow: [], popups: [] };
+  assert.deepEqual(layoutProblems({ ...base, w: 1454, h: 674 }, base).map(p => p.kind), ['clipped']);
+  // The same box sized by its stylesheet is the app's own where the recorded size has it too.
+  assert.deepEqual(layoutProblems({ ...base, clipped: [{ ...clip, frozen: false }] }, base), []);
+  // The chat's viewport (overflow auto) scrolls the card; the hidden box around it is as tall as the viewport.
+  assert.equal(clipVerdict({ over: 3494 - 463, side: 0, overflowX: 'auto', overflowY: 'auto' }), null);
+  assert.equal(clipVerdict({ over: 0, side: 0, overflowX: 'hidden', overflowY: 'hidden' }), null);
+  // A row with a measured height and its overflow visible spills over the next one.
+  assert.equal(clipVerdict({ over: 120, side: 0, overflowX: 'visible', overflowY: 'visible', style: 'height: 96px' }).spills, true);
+  // Line clamps and one-line ellipses are cut on purpose.
+  assert.equal(clipVerdict({ over: 40, side: 0, overflowX: 'hidden', overflowY: 'hidden', lineClamp: '2' }), null);
 });
