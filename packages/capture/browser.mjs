@@ -316,8 +316,9 @@ export const probe = page => page.evaluate(async () => {
   return r;
 });
 
-// In a background window: a WebSocket's and a data channel's send do nothing (Fetch never sees them), counted.
-export const MUTE_SENDS = `(() => { try { for (const C of [window.WebSocket, window.RTCDataChannel]) { if (!C || C.prototype.__sdMuted) continue; C.prototype.send = function () { window.__sdSendsDropped = (window.__sdSendsDropped || 0) + 1; }; C.prototype.__sdMuted = true; } } catch (e) {} })()`;
+// In a background window (and its workers): a WebSocket's and a data channel's send do nothing (Fetch never sees
+// them), counted.
+export const MUTE_SENDS = `(() => { const g = globalThis; try { for (const C of [g.WebSocket, g.RTCDataChannel]) { if (!C || C.prototype.__sdMuted) continue; C.prototype.send = function () { g.__sdSendsDropped = (g.__sdSendsDropped || 0) + 1; }; C.prototype.__sdMuted = true; } } catch (e) {} })()`;
 const urlOf = t => typeof t === 'string' ? t : t && t.url || 'about:blank';
 const PROBE_URL = 'data:text/html,<title>capture probe</title><body style="margin:0;background:%23fff">';
 
@@ -616,6 +617,7 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
     }
     return url !== e.request.url ? { url } : null;
   };
+  let onWorker = null;
   const onResponse = async (e, from = {}) => {
     for (const h of hooks) {
       if (!h.response) continue;
@@ -627,7 +629,7 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   const refetch = async () => {
     const req = [...hooks].filter(h => !h.response).flatMap(h => h.patterns), res = [...hooks].filter(h => h.response).flatMap(h => h.patterns);
     if (!req.length && !res.length) { if (everyTarget) await everyTarget.set(null); return; }
-    if (!everyTarget) everyTarget = await fetchEveryTarget(at, { onPaused, onResponse, log });
+    if (!everyTarget) everyTarget = await fetchEveryTarget(at, { onPaused, onResponse, onAttach: (t, exec) => onWorker ? onWorker(t, exec) : null, log });
     // A request that matches both is paused twice: before it goes (the guard), and at its response (Leave out).
     await everyTarget.set([...(req.some(p => p.urlPattern === '*' && !p.resourceType) ? [{ urlPattern: '*', requestStage: 'Request' }] : req), ...res]);
   };
@@ -707,7 +709,22 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   // its dialogs are dismissed and its popups closed.
   // Its stylesheets, scripts, fonts and images come from what the browser already fetched while it's been up (any
   // window's 200s, kept in memory up to 256 MB): fetched once, not again from the tenant for each window.
-  const bgTabs = new Set(), bgLog = { held: [], reads: 0, served: 0 }, bgCache = new Map();
+  // Its workers too: a dedicated one's requests come from its tab; a service or shared worker is the browser's (no
+  // tab), and a background page can post it a message that makes it write. So while a background window is open,
+  // every non-read from a service or shared worker of a background window's site, or from nothing anyone can name,
+  // is failed as well (one of hers through that worker would be too, while the sweep runs; logged, by: its kind). A
+  // socket's handshake doesn't reach Fetch (measured: it opens), so a worker of a background window, or of its site,
+  // has its send muted as it starts, as the page's is; a handshake that does reach Fetch is failed.
+  const bgTabs = new Set(), bgOrigins = new Map(), bgPages = new Set(), bgLog = { held: [], reads: 0, served: 0 }, bgCache = new Map();
+  const originOf = x => { try { const u = new URL(x); return /^https?:$/.test(u.protocol) ? u.origin : null; } catch (e) { return null; } };
+  const bgOpen = () => [...bgPages].some(p => !p.isClosed());
+  const bgSites = () => { const s = new Set(); for (const p of bgPages) if (!p.isClosed()) { const o = originOf(p.url()); if (o) s.add(o); } for (const o of bgOrigins.keys()) s.add(o); return s; };
+  const ofBg = from => !!from.tab && (bgTabs.has(from.tab) || (!!from.opener && bgTabs.has(from.opener)));
+  const sharedOfBg = from => !from.tab && bgOpen() && (!from.target || (/^(service_worker|shared_worker)$/.test(from.target.type) && bgSites().has(originOf(from.target.url))) || !/worker$/.test(from.target.type));
+  onWorker = async (t, exec) => {
+    if (!bgOpen()) return;
+    if (t.tab ? bgTabs.has(t.tab) || (t.opener && bgTabs.has(t.opener)) : bgSites().has(originOf(t.url))) await exec(MUTE_SENDS);
+  };
   let bgHold = null, bgCacheBytes = 0;
   const ASSET = /^(stylesheet|script|font|image)$/i, DROP = /^(content-encoding|content-length|transfer-encoding|set-cookie)$/i;
   const keepAsset = async r => {
@@ -722,17 +739,22 @@ export async function openCaptureBrowser({ profile = null, channel = 'chrome', w
   async function background(opts) {
     if (!bgHold) ctx.on('response', keepAsset);
     if (!bgHold) bgHold = await addHook({ patterns: [{ urlPattern: '*', requestStage: 'Request' }], on: async ({ method }, url, from = {}) => {
-      if (!from.tab || !(bgTabs.has(from.tab) || (from.opener && bgTabs.has(from.opener)))) return null;
-      bgTabs.add(from.tab);
+      const mine = ofBg(from), shared = !mine && sharedOfBg(from);
+      if (!mine && !shared) return null;
       const m = String(method || 'GET').toUpperCase();
+      const socket = /^websocket$/i.test(from.resourceType || '') || /^wss?:/i.test(url);
+      if (shared && !socket && READS.has(m)) return null;
+      if (mine) { bgTabs.add(from.tab); const o = originOf(from.page); if (o) bgOrigins.set(o, true); }
       if (m === 'GET' && ASSET.test(from.resourceType || '') && bgCache.has(url)) { bgLog.served++; bgLog.reads++; return { respond: bgCache.get(url) }; }
-      if (READS.has(m)) { bgLog.reads++; return null; }
+      if (READS.has(m) && !socket) { bgLog.reads++; return null; }
       let u = null; try { u = new URL(url); } catch (e) {}
-      bgLog.held.push({ method: m, host: u ? u.host : '?', path: u ? pathShape(u.pathname) : '', at: new Date().toISOString() });
+      bgLog.held.push({ method: socket ? 'WEBSOCKET' : m, host: u ? u.host : '?', path: u ? pathShape(u.pathname) : '', at: new Date().toISOString(), by: mine ? (from.target && /worker$/.test(from.target.type) ? from.target.type : 'page') : from.target ? from.target.type : 'unknown' });
       return { fail: true };
     } });
     const p = await open('about:blank', opts);
     bgTabs.add(p.__sdTarget);
+    bgPages.add(p);
+    p.on('close', () => bgPages.delete(p));
     p.__sdBg = true;
     const s = await raw(p);
     await s.send('Network.enable').catch(() => {});
