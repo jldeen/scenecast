@@ -40,7 +40,7 @@ const recAppOfPage = p => { if (REC.quick && REC.quick.pages.has(p)) return REC.
 const recAppOfState = s => { const st = REC.states && REC.states[String(s || '').replace(/^click-/, '')]; return st ? st.app : REC.active; };
 if (!H.leaveGated) {
   const snap0 = H.snap, post0 = H.post;
-  H.snap = async (p, id, opts) => { if (REC.unrestored) throw new Error(`a screen wasn't put back: ${REC.unrestored.state} after its ${REC.unrestored.after} (${REC.unrestored.left})`);
+  H.snap = async (p, id, opts) => { if (REC.lost) throw new Error(`a screen wasn't saved: ${REC.lost.state} (${REC.lost.why})`); if (REC.unrestored) throw new Error(`a screen wasn't put back: ${REC.unrestored.state} after its ${REC.unrestored.after} (${REC.unrestored.left})`);
     // A page's first save after it loads (a new screen's; a list's or a sweep's after the click audit reloaded it,
     // admin's bell back without its count yet) waits for the counts its recording shows (capCounts): else a note.
     { const C = recCounts(); if (C) { const app = recAppOfPage(p); const r = await C.gate(p, app, id).catch(() => null); if (r && r.missing.length) for (const m of r.missing) REC.notes.push(`${app}: "${m.base}" shows no count; the recording has "${m.name}"`); } } const N = recNotice(); if (N) await N.gate(p, recAppOfPage(p), id); const O = recOwn(); if (O) await O.gate(p, recAppOfPage(p), id); const L = recLeave(); if (L) await L.gate(p, recAppOfPage(p), id); return snap0(p, id, opts); };
@@ -266,7 +266,12 @@ async function recPutBackOff(A, state, after, want, d, first, fix, now, pic) {
 }
 async function recAddState(A, id, sig) {
   const tSnap = Date.now();
-  await H.snap(A.page, id, { clean: true });
+  // A screen that couldn't be saved stops the saving: the browser is on it, the recording isn't, and anything recorded
+  // from here would start from the wrong screen.
+  try { await H.snap(A.page, id, { clean: true }); } catch (e) {
+    if (!REC.lost && !REC.unrestored) { REC.lost = { state: id, why: String(e.message || e).slice(0, 200) }; REC.notes.push(`${id}: its capture wasn't saved (${REC.lost.why}): the take stopped saving there`); rlogr(`${id}: not saved; nothing more is saved`); }
+    throw e;
+  }
   (REC.openFp = REC.openFp || {})[id] = await A.page.mainFrame().evaluate(OPEN_STATE).catch(() => null);
   // Quick record: where the screen is and its words, for the background window to tell it got there.
   if (REC.quick) REC.quick.look[id] = { href: (REC.openFp[id] || {}).href || A.page.url(), text: await A.page.mainFrame().evaluate(QUICK_TEXT).catch(() => '') };
@@ -904,7 +909,7 @@ OPS.recordStart = async c => {
   if (REC.on) return { error: 'already recording' };
   const opts = { everyMs: 400, settleMs: 2500, typeIdleMs: 1200, streamMinMs: 1500, streamMinFrames: 4, streamMaxMs: 10000, maxS: 240, busy: [], ignore: [], ...(c.record || {}) };
   opts.groups = { button: 'button[aria-expanded][aria-controls]', ...(opts.groups || {}) };
-  Object.assign(REC, { on: true, resumed: undefined, held: null, time: { sweep: 0, capture: 0, confirm: 0, product: 0 }, stop: false, paused: false, opts, apps: [], states: {}, sigs: {}, streams: {}, beats: [], path: [], notes: [], drags: [], log: [], sides: { zoom: [], lists: [], hovers: [], clicks: [], drags: [], groups: [], chips: [] }, actions: 0, blocked: 0, t0: Date.now(), seq: 0, active: null, autoDone: new Set(), autos: [], autoQueue: [], seen: {}, side: null, zooms: c.zooms, tl: [], sweepWhy: 'start', hoverStats: {}, openFp: {}, putBack: [], unrestored: null });
+  Object.assign(REC, { on: true, resumed: undefined, held: null, time: { sweep: 0, capture: 0, confirm: 0, product: 0 }, stop: false, paused: false, opts, apps: [], states: {}, sigs: {}, streams: {}, beats: [], path: [], notes: [], drags: [], log: [], sides: { zoom: [], lists: [], hovers: [], clicks: [], drags: [], groups: [], chips: [] }, actions: 0, blocked: 0, t0: Date.now(), seq: 0, active: null, autoDone: new Set(), autos: [], autoQueue: [], seen: {}, side: null, zooms: c.zooms, tl: [], sweepWhy: 'start', hoverStats: {}, openFp: {}, putBack: [], unrestored: null, lost: null });
   REC.parallel = !!c.parallel;
   REC.quick = null;
   if (c.resume) return recResume(c);
@@ -1033,7 +1038,7 @@ function recTiming() {
     ...(REC.quick ? { quickSecs: r(quick), quickStopSecs: r(REC.quick.stopMs) } : {}),
   };
 }
-OPS.recordStatus = async () => REC.on ? { recording: true, quick: recQuickSay(), unrestored: REC.unrestored || undefined, gateWait: (recOwn() && recOwn().waiting()) || (recNotice() && recNotice().waiting()) || undefined, held: REC.held ? { why: REC.held.why, secs: Math.round((Date.now() - REC.held.since) / 1000) } : undefined, at: REC.at, atSecs: REC.atSince ? Math.round((Date.now() - REC.atSince) / 1000) : null, resumed: REC.resumed, timing: recTiming(), busy: !!REC.busyNow || REC.autoQueue.length > 0, side: REC.side || undefined, autos: REC.autos.length, chromeSecs: Math.round((Date.now() - REC.t0) / 1000), typing: REC.apps.filter(a => a.typing && !a.typing.done).map(a => a.id), actions: REC.actions, blocked: REC.blocked, active: REC.active, states: Object.fromEntries(REC.apps.map(a => [a.id, a.state])), count: Object.keys(REC.states).length, streams: Object.keys(REC.streams).length, log: REC.log.slice(-8), steps: REC.path.length, recent: REC.path.slice(-8) } : { recording: false };
+OPS.recordStatus = async () => REC.on ? { recording: true, quick: recQuickSay(), unrestored: REC.unrestored || undefined, lost: REC.lost || undefined, gateWait: (recOwn() && recOwn().waiting()) || (recNotice() && recNotice().waiting()) || undefined, held: REC.held ? { why: REC.held.why, secs: Math.round((Date.now() - REC.held.since) / 1000) } : undefined, at: REC.at, atSecs: REC.atSince ? Math.round((Date.now() - REC.atSince) / 1000) : null, resumed: REC.resumed, timing: recTiming(), busy: !!REC.busyNow || REC.autoQueue.length > 0, side: REC.side || undefined, autos: REC.autos.length, chromeSecs: Math.round((Date.now() - REC.t0) / 1000), typing: REC.apps.filter(a => a.typing && !a.typing.done).map(a => a.id), actions: REC.actions, blocked: REC.blocked, active: REC.active, states: Object.fromEntries(REC.apps.map(a => [a.id, a.state])), count: Object.keys(REC.states).length, streams: Object.keys(REC.streams).length, log: REC.log.slice(-8), steps: REC.path.length, recent: REC.path.slice(-8) } : { recording: false };
 OPS.recordStop = async () => {
   if (!REC.on) return { error: 'not recording' };
   // What the page still holds (a click it's waiting to do: the loop picks it up a second or more later on a busy app)
