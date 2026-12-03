@@ -217,6 +217,11 @@ function findTransition(app, kind, target, doc) {
 }
 
 // ---- events --------------------------------------------------------------------------------------------------
+// The step group button a click on target opens or closes (a recorded click on it wins when nothing is playing).
+function grpToggles(app, doc, target) {
+  const gsel = grpBtnSel(app), gb = gsel && target.closest && target.closest(gsel);
+  return gb && (gb.getAttribute('aria-expanded') === 'true' ? grpState(app).live.some(r => r.btn === gb) : grpCanOpen(app, gb)) && (busy || !findTransition(app, 'click', target, doc)) ? gb : null;
+}
 function onClick(e, app, doc) {
   if (S[app.state]?.fallback) { fallbackInput(e, app, doc); return; }
   const a = e.target.closest && e.target.closest('a[href]');
@@ -232,8 +237,8 @@ function onClick(e, app, doc) {
   }
   // A step group opens and closes even while an answer is still coming in. A recorded click on the same button (the
   // path opened it as its own screen) wins when nothing is playing.
-  const gsel = grpBtnSel(app), gb = gsel && e.target.closest && e.target.closest(gsel);
-  if (gb && (gb.getAttribute('aria-expanded') === 'true' ? grpState(app).live.some(r => r.btn === gb) : grpCanOpen(app, gb)) && (busy || !findTransition(app, 'click', e.target, doc))) {
+  const gb = grpToggles(app, doc, e.target);
+  if (gb) {
     e.preventDefault(); e.stopPropagation(); hvClear(app); grpToggle(app, gb); hvRehover(app); return;
   }
   if (busy) { if (!isBox) { e.preventDefault(); e.stopPropagation(); } return; }
@@ -787,20 +792,25 @@ function clkCopy(doc, el) {
 }
 // A click on a control that's open closes it; so does a menu item or a Close button in what it opened.
 function clkOnOpen(app, doc, target) {
+  const rec = clkClosedBy(app, doc, target);
+  if (rec) clkUndo(app, rec, true);
+  return !!rec;
+}
+// The open click a click on target closes (its control again, its reopen control, an item or Close inside it), or null.
+function clkClosedBy(app, doc, target) {
   const st = clkState(app);
   for (const rec of [...st.open].reverse()) {
     if (rec.doc !== doc) continue;
     const inEl = x => x && x.isConnected && (x === target || x.contains(target));
-    if ((inEl(rec.toggleEl) || inEl(rec.toggleAlt)) && rec.d.restore !== 'reopen' && rec.d.restore !== 'auto') { clkUndo(app, rec, true); return true; }
-    if (inEl(rec.reopenEl)) { clkUndo(app, rec, true); return true; }
+    if ((inEl(rec.toggleEl) || inEl(rec.toggleAlt)) && rec.d.restore !== 'reopen' && rec.d.restore !== 'auto') return rec;
+    if (inEl(rec.reopenEl)) return rec;
     const inside = [...rec.nodes, ...rec.added].some(n => n.contains(target));
     if (inside) {
       const item = target.closest('[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],button[aria-label="Close"],button[aria-label^="Close "],button[aria-label="Dismiss"]');
-      if (item) { clkUndo(app, rec, true); return true; }
-      return false;
+      return item ? rec : null;
     }
   }
-  return false;
+  return null;
 }
 // Menus and flyouts close when she clicks anywhere else, like the real ones.
 function clkDismiss(app, doc, target) {
@@ -1660,10 +1670,12 @@ window.d1 = {
   clickAt(x, y, id) {
     const app = apps[id || active]; let d = app.iframe.contentDocument, px = x, py = y, t = d.elementFromPoint(px, py);
     while (t && t.localName === 'iframe') { const r = t.getBoundingClientRect(); px -= r.x; py -= r.y; d = t.contentDocument; t = d.elementFromPoint(px, py); }
+    // What onClick does first: a "+N" chip, a step group, closing an open click.
+    const chip = !!(t && t.closest && t.closest('[data-d1-plus]')), group = !chip && !!(t && grpToggles(app, d, t)), closes = !chip && !group && !!(t && clkClosedBy(app, d, t));
     const hit = findTransition(app, 'click', t, d); if (!hit) hvClear(app); const c = hit ? null : clkFind(app, d, t); if (!hit) hvRehover(app);
     // step: the click goes to another screen (a flag or a scoped change stays on this one).
     const step = !!hit && !!(hit.t.stream || hit.t.query || (!hit.t.flag && !hit.t.scope && hit.t.to));
-    return { target: t && t.localName, busy, transition: hit && JSON.stringify(hit.t).slice(0, 120), step, click: c && c.d.id, defs: clickDefs(app).length };
+    return { target: t && t.localName, busy, transition: hit && JSON.stringify(hit.t).slice(0, 120), step, click: c && c.d.id, chip, group, closes, defs: clickDefs(app).length, does: chip || group || closes || !!hit || !!c };
   },
   // Step groups: which are open, and every group button on the screen with its state (for the checks).
   groups: id => { const st = grpState(apps[id || active]); return { open: [...st.open], live: st.live.map(r => r.key) }; },
