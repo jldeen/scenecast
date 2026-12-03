@@ -283,6 +283,32 @@ scale, `{rel}` the zoom × the fitted view; an empty value takes the style off. 
 0.5 and the second from it; `inert` sets `inert` below it; `label` adds a span with the attribute's text (the regex's
 first group) from it. The `pan-zoom` check wheels each map to its max and min and drags it.
 
+### Shared controls (`shareControls`)
+
+On by default (`flow.shareControls`, set before the hand edits run; `false` in demo.json `engine.shareControls` or in
+the hand edits turns it off). The recording walks each control once, on one screen; the real app's controls work on
+every screen that shows them. After the hand edits, the compiler (`compile/controls.mjs`):
+
+- **pairs equivalent controls** on each screen: a recorded Enter in a field gets the form's Send button (`click`,
+  with `typedFrom` the field), a recorded Send click gets Enter in its field; a recorded `esc` gets the overlay's
+  Close (X) button, a recorded Close click gets `esc`. Each added transition has `paired: 'enter' | 'click' | 'esc'`.
+- **shares each recorded click and typing** with the app's other screens: `apps[].shared`, transitions with
+  `from` (the screen it was recorded on), `when` (the screens it's shared with) and `alt` (the same control's other
+  matchers). The same control is the same matcher, or the same role and name (a link "Agents" by its label or its
+  text). A screen's own transition for the control wins (it isn't in `when`), and so does a recorded click on that
+  screen (`clickPages`). Not shared: in-place controls (Toggle, Collapse, Expand, Show, Hide, Close, More, Copy …),
+  scoped and flag transitions, and sending (Enter, Send): typing on another screen goes to a typed screen, which
+  sends. A control recorded to different places takes the nearest recording before the screen (else the first
+  after it), and only forward in the story.
+
+The player fires a shared transition only where its control is on screen and not outside an open overlay. It adds
+the **default exits** at run time, from the page as it is: on a screen with an open dialog, drawer or menu that has
+no `esc`, Escape, its Close (X) and a click outside it go back to the screen it was opened from (the last screen
+before it without one; after a jump, the nearest recorded screen before it without one); a click outside a dialog on
+a control with a transition of its own (the left nav under a drawer's backdrop) does that instead. **Back** controls
+(`aria-label` Back or Go back, with nothing recorded) and the browser's Back go to the app's screen before. A click
+on a control with none of these does nothing on screen; it's listed in `d1.dead` for the checks.
+
 ### Overrides-only fields
 
 | Field | What |
@@ -352,7 +378,8 @@ captures) or is only served live.
 `go(app, state)` (a fresh load: panes and sizes reset), `morph(app, state)` (like a transition: they stay),
 `locate(matcher, app)`, `reveal(matcher, app)`, `focused(matcher, app)`, `idle()`, `doc(app)`, `fill()`, `next()`,
 `hovers(app)`, `hoverAt(x, y, app)`, `clicks(app)`, `clickAt(x, y, app)`, `openAt(name, app)`, `clickFit(name, app)`,
-`groups(app)`, `groupButtons(app)`, `flags(app)`,
+`groups(app)`, `groupButtons(app)`, `flags(app)`, `dead` (controls clicked with nothing to do), `trail(app)` (the
+screens Back goes through),
 `sizes(app)`. `?speed=N` in the URL runs the replica's clock N× faster (hover delays, stream pace, timers), for
 the checks; `?pace=N` sets the stream pace for a person.
 
@@ -365,6 +392,9 @@ the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms ou
 
 ## Changes
 
+- **1** (frontier-7382-nav): added, optional: `shareControls`, `apps[].shared` (`from`, `when`, `alt`),
+  transitions' `paired`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`) and
+  `to`; `d1.dead`, `d1.trail`.
 - **1** (after scenecast 0.5.7): added, optional: `panZoom` (maps that pan and zoom: Caldova's agent map).
 - **1**: added, optional: focus points' `via` (from replica-kit's LTG1189/LTG1194 replicas); `source: "plan"` points
   in `focus.json`, from Make it from my script.

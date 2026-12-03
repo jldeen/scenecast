@@ -1,0 +1,151 @@
+// Controls that work wherever they are (flow.shareControls, on unless false). The recording walks each control once,
+// on one screen; the real app's controls work on every screen that shows them. After the hand edits, the compiler:
+// 1. pairs equivalent controls on each screen: a recorded Enter in a field makes the form's Send button do the same
+//    (and the reverse), and a recorded Escape makes the overlay's Close (X) do the same (and the reverse);
+// 2. shares each recorded click, Enter and typing with the app's other screens (apps[].shared, with `when`): the
+//    player fires one only where its control is on screen, isn't covered by an open overlay, and the screen has no
+//    transition of its own for it. Controls are the same by matcher, or by role and name.
+// The player adds the default exits at run time (an overlay with neither recorded closes back to where it was opened
+// from; Back goes to the screen before): they need the page as it is. docs/engine/flow-format.md, "Shared controls".
+
+const SEND = { sel: 'button[aria-label="Send message"], button[aria-label="Send"], button[aria-label^="Send "], button[type="submit"]' };
+const OVERLAY = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"], [popover]';
+export const CLOSE = { sel: 'button[aria-label="Close"], button[aria-label^="Close "], button[aria-label="Dismiss"], button[aria-label^="Dismiss "]', in: OVERLAY };
+// Controls that change the screen they're on (a sidebar, a section, a window): their recorded target is that
+// screen's other half, never another screen's.
+const IN_PLACE = /^(toggle|collapse|expand|show|hide|close|dismiss|minimi[sz]e|maximi[sz]e|enter full ?screen|exit full ?screen|more|copy)\b/i;
+const KINDS = ['click', 'enter', 'type'];
+
+const kindOf = t => KINDS.find(k => t[k]);
+const attr = (sel, name) => { const m = new RegExp(`\\[${name}="([^"]*)"\\]`).exec(sel || ''); return m ? m[1] : undefined; };
+function roleOf(m) {
+  const sel = m.sel || '';
+  const r = attr(sel, 'role') || (/\[role=([\w-]+)\]/.exec(sel) || [])[1];
+  if (r) return r;
+  const tag = (/^([a-z][\w-]*)/i.exec(sel) || [])[1];
+  return tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' || tag === 'textarea' || (tag === 'div' && /aria-label/.test(sel)) ? 'textbox' : tag || '';
+}
+export function nameOf(m) {
+  const n = m.label ?? attr(m.sel, 'aria-label') ?? m.text ?? m.textStarts ?? attr(m.sel, 'placeholder') ?? m.testid ?? attr(m.sel, 'data-testid');
+  return n === undefined ? '' : String(n).replace(/\s+/g, ' ').trim();
+}
+// The same control: its role and name (a link "Agents" by its label or its text), else the matcher itself.
+export function controlKey(kind, m) {
+  const name = nameOf(m);
+  return name ? `${kind}|${m.frame || ''}|${roleOf(m)}|${name.toLowerCase()}` : `${kind}|${JSON.stringify(m)}`;
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isSend = m => /send/i.test(nameOf(m)) || /type="submit"/.test(m.sel || '');
+const isClose = m => /^(close|dismiss)\b/i.test(nameOf(m));
+const goes = t => !!(t.to || t.stream || t.query);
+
+// 1. Enter ↔ Send, Escape ↔ Close, on each screen.
+export function pairEquivalents(flow) {
+  const added = [];
+  for (const [id, st] of Object.entries(flow.states || {})) {
+    const on = st.on || [];
+    const has = (kind, pred) => on.some(t => t[kind] && pred(t[kind]));
+    for (const t of on.filter(t => t.enter && goes(t))) {
+      if (has('click', isSend)) continue;
+      const send = findSendFor(flow, st.app, t) || SEND;
+      const { enter, ...rest } = t;
+      on.push({ ...rest, click: send, typedFrom: enter, paired: 'enter' }); added.push(`${id}: Send → like Enter`);
+    }
+    for (const t of on.filter(t => t.click && isSend(t.click) && goes(t) && !t.paired)) {
+      if (on.some(o => o.enter)) continue;
+      const field = t.typedFrom || (on.find(o => o.type) || {}).type || (st.fill && st.fill[0] && { sel: st.fill[0].sel });
+      if (!field) continue;
+      const { click, typedFrom, ...rest } = t;
+      on.push({ ...rest, enter: field, paired: 'click' }); added.push(`${id}: Enter → like Send`);
+    }
+    if (st.esc && !has('click', isClose)) { on.push({ click: CLOSE, to: st.esc, scroll: 'keep', paired: 'esc' }); added.push(`${id}: Close → like Escape`); }
+    const close = !st.esc && on.find(t => t.click && isClose(t.click) && t.to && !t.scope);
+    if (close) { st.esc = close.to; added.push(`${id}: Escape → like Close`); }
+    if (on.length) st.on = on;
+  }
+  return added;
+}
+// The Send button recorded on another screen of the app, for the same answer or the same field.
+function findSendFor(flow, app, t) {
+  for (const st of Object.values(flow.states)) {
+    if (st.app !== app) continue;
+    for (const o of st.on || []) if (o.click && isSend(o.click) && !o.paired && ((o.stream && o.stream === t.stream) || (o.to && o.to === t.to) || (o.typedFrom && same(o.typedFrom, t.enter)))) return o.click;
+  }
+  return null;
+}
+
+// 2. Each app's recorded controls, shared with its other screens.
+export function shareControls(flow) {
+  const S = flow.states || {};
+  const ids = Object.keys(S);
+  const at = id => ids.indexOf(id);
+  const land = t => t.to || (t.stream && flow.streams && flow.streams[t.stream] && flow.streams[t.stream].to) || null;
+  let n = 0;
+  for (const app of flow.apps || []) {
+    const mine = ids.filter(id => S[id].app === app.id && !S[id].fallback);
+    // Each control: every screen it was recorded on, and what it did there.
+    const groups = new Map();
+    for (const id of mine) for (const t of S[id].on || []) {
+      const kind = kindOf(t);
+      // Emptying a field goes back to that screen's own empty version: not shared.
+      if (!kind || t.scope || t.flag || t.when || t.hover || !goes(t)) continue;
+      const m = t[kind];
+      if (kind === 'click' && (IN_PLACE.test(nameOf(m)) || !nameOf(m))) continue;
+      // What she sends depends on what she typed: sending stays with the screens it was recorded on (typing on
+      // another screen goes to a typed screen, which sends).
+      if (kind === 'enter' || (kind === 'click' && (t.typedFrom || isSend(m)))) continue;
+      const key = controlKey(kind, m);
+      if (!groups.has(key)) groups.set(key, { kind, matchers: [], sources: [] });
+      const g = groups.get(key);
+      if (!g.matchers.some(x => same(x, m))) g.matchers.push(m);
+      g.sources.push({ id, t, target: land(t) || JSON.stringify(t.query) });
+    }
+    const shared = [];
+    for (const [key, g] of groups) {
+      const targets = [...new Set(g.sources.map(s => s.target))];
+      const by = new Map();
+      for (const id of mine) {
+        if (g.sources.some(s => s.id === id)) continue;
+        // A screen's own transition for the control wins.
+        if ((S[id].on || []).some(t => t[g.kind] && controlKey(g.kind, t[g.kind]) === key)) continue;
+        let src;
+        if (targets.length === 1) src = g.sources[0];
+        else {
+          // Recorded to different places: the nearest recording before this screen (else the first after it), and
+          // only forward in the story (the composer on an earlier New page, never back to a finished section).
+          const i = at(id), before = g.sources.filter(s => at(s.id) <= i).sort((a, b) => at(b.id) - at(a.id));
+          src = before[0] || g.sources.filter(s => at(s.id) > i).sort((a, b) => at(a.id) - at(b.id))[0];
+          const to = src && land(src.t);
+          if (!src || (to && at(to) < i)) continue;
+        }
+        if (land(src.t) === id) continue;
+        if (!by.has(src)) by.set(src, []);
+        by.get(src).push(id);
+      }
+      const items = new Map();
+      for (const [src, when] of by) {
+        const { [g.kind]: m, paired, ...rest } = src.t;
+        const alt = g.matchers.filter(x => !same(x, m));
+        const item = { [g.kind]: m, ...(alt.length ? { alt } : {}), ...rest };
+        const k = JSON.stringify(item);
+        if (items.has(k)) items.get(k).when.push(...when);
+        else items.set(k, { ...item, from: src.id, when: [...when] });
+        n += when.length;
+      }
+      for (const item of items.values()) { item.when.sort((a, b) => at(a) - at(b)); shared.push(item); }
+    }
+    if (shared.length) app.shared = shared; else delete app.shared;
+  }
+  return n;
+}
+
+// On unless demo.json engine.shareControls or the hand edits say false. Set before the hand edits run, so a demo's
+// own wiring for the same thing can stand down where the engine does it (`if (!flow.shareControls) …`).
+export function controlsDefault(flow, cfg = {}) {
+  if (flow.shareControls === undefined) flow.shareControls = !(cfg.engine && cfg.engine.shareControls === false);
+}
+export function controlsStep(flow, cfg = {}) {
+  controlsDefault(flow, cfg);
+  if (flow.shareControls !== true) return null;
+  return { paired: pairEquivalents(flow), shared: shareControls(flow) };
+}
