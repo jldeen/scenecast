@@ -30,6 +30,8 @@ function blocks(css) {
   for (let i = 0; i < css.length; i++) {
     const c = css[i];
     if (q) { if (c === '\\') i++; else if (c === q) q = null; continue; }
+    // An escaped character in a selector (Tailwind's `.content-\[\"\"\]`) isn't a quote or a brace.
+    if (c === '\\') { i++; continue; }
     if (c === '"' || c === "'") { q = c; continue; }
     if (c === '{') depth++;
     else if (c === '}') { depth--; if (depth === 0) { out.push(css.slice(start, i + 1).trim()); start = i + 1; } }
