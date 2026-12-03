@@ -11,7 +11,8 @@ use serde_json::Value;
 
 use crate::{AppError, Update, engine};
 
-/// What the scrub found in one place: a credential stops the build; anything else was redacted.
+/// What the scrub found in one place: a credential stops the build; anything else (personal data) is only reported,
+/// left as captured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScrubFinding {
@@ -80,7 +81,7 @@ pub fn stage_label(stage: &str) -> &'static str {
         "fingerprint" => "Seeing what changed",
         "compile-flow" => "Putting the recorded flow together",
         "process" => "Building the replica's pages",
-        "scrub-built" => "Scrubbing the replica (secrets and personal data)",
+        "scrub-built" => "Scanning the replica for secrets",
         "sync" => "Writing the bundle manifest",
         _ => "Building",
     }

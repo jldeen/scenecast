@@ -358,12 +358,12 @@ pub fn is_neutral(s: &str) -> bool {
         })
 }
 
-/// A redaction marker ("[REDACTED]", "<removed>", "%5Bredacted%5D", …): never in a replica, where a hover shows it.
+/// A redaction marker ("[REDACTED]", "%5Bredacted%5D", …): never in a replica, where a hover shows it.
 fn markers() -> &'static regex::bytes::Regex {
     static RE: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
     RE.get_or_init(|| {
         regex::bytes::Regex::new(
-            r"(?i)(?:\[|%5b|<|&lt;|&#0*60;|\(|\{|\*\*\*)\s*(?:redacted|removed|scrubbed)\s*(?:\]|%5d|>|&gt;|&#0*62;|\)|\}|\*\*\*)",
+            r"(?i)(?:\[|%5b|<|&lt;|&#0*60;|\(|\{|\*\*\*)\s*redacted\s*(?:\]|%5d|>|&gt;|&#0*62;|\)|\}|\*\*\*)",
         )
         .expect("marker pattern")
     })
@@ -1083,7 +1083,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(
             tmp.path().join("a.html"),
-            "<a href=\"/x?tid=%5BREDACTED%5D\">x</a> [Redacted] &lt;removed&gt; data-sc-redacted",
+            "<a href=\"/x?tid=%5BREDACTED%5D\">x</a> [Redacted] &lt;redacted&gt; (removed) data-sc-redacted",
         )
         .unwrap();
         let leaks = find_leaks(&[tmp.path().to_path_buf()], &[]).unwrap();

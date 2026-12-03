@@ -44,9 +44,11 @@ function png(w, h, rgba) {
 }
 const TEAL = [0, 128, 128, 255];
 const TEXT = 'Contoso 4471', LABEL = 'Projects';
-// A portal link as Azure writes it: an encoded subscription id in the path (marked while recording), a tenant id and a
-// signature in the query (the scrub's own finds).
+// A portal link as Azure writes it: an encoded subscription id in the path (marked while recording), a tenant id (shown
+// text: never changed unless marked) and a signature (a secret: swapped for a value of the same shape) in the query.
+// And her own account in the user menu: personal data, left exactly as captured.
 const SEG = '4l4JyRSjQx6bchkWNEKU0w', TID = '72f988bf-86f1-41af-91ab-2d7cd011db47', SIG = 'q8ZtR2mVx0LkP4nYw7Hs3JcB';
+const ME = 'jessica@caldova.com';
 const PORTAL = `https://portal.example/#@fixture/resource/subscriptions/${SEG}/overview?tid=${TID}&amp;sig=${SIG}`;
 
 let srv = null, browser = null;
@@ -79,7 +81,7 @@ try {
   writeFileSync(join(raw, 'snaps', 'chat.json'), JSON.stringify({ docs: [{
     key: 'main', parent: null, frameUrl: '', urls: ['https://fixture.invalid/icon.png'], inline: {},
     meta: { title: `${TEXT} · Fixture`, url: 'https://fixture.invalid/', viewport: { w: 1200, h: 800, dpr: 1 }, colorScheme: 'light', customElements: [] },
-    html: `<!doctype html><html><head><style>body{margin:0;font:16px/1.4 Arial,sans-serif}.side{padding:20px}.brand img{display:block}.sec{font:inherit;padding:4px 12px}</style></head><body><nav aria-label="Sidebar" class="side"><div class="brand"><img src="d1res://0" alt="" width="40" height="40"> <span class="label">Fixture</span></div><button class="sec label" aria-expanded="true" aria-label="${LABEL}">${LABEL}</button><ul class="proj"><li>Kestrel</li><li>${TEXT}</li></ul></nav><main><h1 class="hello">Hi Jessica, what are we working on?</h1><p title="${TEXT.toUpperCase()}">Supplier <b>Contoso</b> 4471 moved the ship date.</p><a href="https://fixture.invalid/po?vendor=${encodeURIComponent(TEXT)}">PO-450101</a><p data-vendor="${TEXT.toLowerCase()}">${TEXT}</p><a id="portal" href="${PORTAL}" title="Subscription ${SEG}" style="background:url(/x/${SEG}.png) no-repeat">Open in the portal</a></main></body></html>`,
+    html: `<!doctype html><html><head><style>body{margin:0;font:16px/1.4 Arial,sans-serif}.side{padding:20px}.brand img{display:block}.sec{font:inherit;padding:4px 12px}</style></head><body><nav aria-label="Sidebar" class="side"><div class="brand"><img src="d1res://0" alt="" width="40" height="40"> <span class="label">Fixture</span></div><button class="sec label" aria-expanded="true" aria-label="${LABEL}">${LABEL}</button><ul class="proj"><li>Kestrel</li><li>${TEXT}</li></ul></nav><main><h1 class="hello">Hi Jessica, what are we working on?</h1><p title="${TEXT.toUpperCase()}">Supplier <b>Contoso</b> 4471 moved the ship date.</p><a href="https://fixture.invalid/po?vendor=${encodeURIComponent(TEXT)}">PO-450101</a><p data-vendor="${TEXT.toLowerCase()}">${TEXT}</p> <div id="me" title="${ME}">Jessica · ${ME}</div><a id="portal" href="${PORTAL}" title="Subscription ${SEG}" style="background:url(/x/${SEG}.png) no-repeat">Open in the portal</a></main></body></html>`,
   }] }));
   mkdirSync(join(raw, 'streams', 'answer'));
   ['Kestrel moved the date for Cont', `Kestrel moved the date for ${TEXT} by six days. See subscription ${SEG}.`].forEach((t, n) => writeFileSync(join(raw, 'streams', 'answer', `${n}.json`), JSON.stringify({ n, t: n * 100, urls: [], inline: {}, html: `<body><div class="msg-ai"><p>${t}</p></div></body>` })));
@@ -125,7 +127,7 @@ try {
   // ---- built ------------------------------------------------------------------------------------------------------
   const built = run(['build', '--demo', demo]);
   assert.match(built.stdout, /redact: 3 mark\(s\), 1 image region\(s\): none of it in the build/, built.stdout);
-  const originals = [TEXT, LABEL, SEG, TID, SIG];
+  const originals = [TEXT, LABEL, SEG, SIG];
   const forms = o => [o, o.toLowerCase(), o.toUpperCase(), encodeURIComponent(o), o.replace(/ /g, '+'), JSON.stringify(o).slice(1, -1), Buffer.from(o).toString('base64').slice(0, 12)];
   const absent = (root, what) => {
     for (const f of files(root)) {
@@ -150,12 +152,15 @@ try {
   // The portal link stays believable: the segment is a segment of the same shape, the tenant id a GUID, the signature a
   // signature; no marker anywhere (a hover shows the href in the status bar).
   const href = /<a id="portal" href="([^"]*)"/.exec(html)[1];
-  assert.equal(href, `https://portal.example/#@fixture/resource/subscriptions/${shape(SEG)}/overview?tid=${neutral(TID)}&amp;sig=${neutral(SIG)}`);
-  assert.match(neutral(TID), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.equal(href, `https://portal.example/#@fixture/resource/subscriptions/${shape(SEG)}/overview?tid=${TID}&amp;sig=${neutral(SIG)}`);
+  assert.ok(html.includes(`<div id="me" title="${ME}">Jessica · ${ME}</div>`), 'her account, as captured');
   assert.match(shape(SEG), /^\d[a-z]\d[A-Za-z]{7}\d[A-Za-z]{9}\d[a-z]$/);
   assert.ok(html.includes(`url(/x/${shape(SEG)}.png)`) && frames.some(f => f.includes(`subscription ${shape(SEG)}.`)), 'css url() and a frame');
   for (const f of files(join(demo, 'data'))) assert.ok(!/redacted\]|\[redacted|removed\]/i.test(readFileSync(f, 'latin1')), f);
-  PASS('a marked URL path segment, the tenant id and the signature are neutral values of the same shape; no marker');
+  const repl = JSON.parse(readFileSync(join(demo, '.out', 'replacements.json'), 'utf8'));
+  assert.equal(repl.automatic.shownText, 0);
+  assert.ok(repl.reportedOnly.personalData >= 2 && repl.marked.texts === 3, JSON.stringify(repl));
+  PASS('only what was marked changed: the path segment has the same shape; the tenant id and her email are as captured; no marker; nothing automatic in shown text');
 
   // ---- in the replica: the block's box, the logo's pixels ---------------------------------------------------------
   url = await serve(['serve']);
@@ -196,6 +201,16 @@ try {
   assert.match(bad.stderr, /leak\.txt:\d+ a redaction marker \(marker\)/);
   assert.ok(!/contoso|projects/i.test(bad.stdout + bad.stderr + readFileSync(join(demo, '.out', 'redact-report.json'), 'utf8')));
   PASS('the export has none of it; the check fails on a planted original by file:offset, never showing it');
+
+  // A marker in a capture (a page that showed "[REDACTED]" itself, or an old recorder's): the build fails, saying where.
+  const snapFile = join(raw, 'snaps', 'chat.json');
+  writeFileSync(snapFile, readFileSync(snapFile, 'utf8').replace('Open in the portal', 'Open [REDACTED]'));
+  const marked = run(['build', '--demo', demo], false);
+  assert.equal(marked.status, 1, marked.stdout + marked.stderr);
+  assert.match(marked.stderr, /data\/snaps\/chat\.html:\d+ a redaction marker \(marker\)/);
+  writeFileSync(snapFile, readFileSync(snapFile, 'utf8').replace('Open [REDACTED]', 'Open in the portal'));
+  run(['build', '--demo', demo]);
+  PASS('a [REDACTED] marker in built output fails the build');
 
   // The quick check's item.
   const quick = spawnSync(binary, ['quick', '--demo', demo, '--only', 'redact'], { env, encoding: 'utf8', timeout: 300000 });

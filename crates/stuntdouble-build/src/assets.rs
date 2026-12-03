@@ -621,9 +621,16 @@ fn quiet(text: &str) -> String {
         .into_owned()
 }
 
+/// How many secret values (URL signatures and tokens, bearer tokens, JWTs) the asset scrub has swapped in this process:
+/// the build reports them (`.out/replacements.json`).
+pub static SECRET_VALUES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A value the scrub swaps: neutral text of the same shape (`redact::neutral`), known again by its check; one too
 /// short to be known again later (under 4 letters and digits) is emptied. Never a marker: a hover shows an href.
 fn neutral_or_empty(v: &str) -> String {
+    if !v.is_empty() {
+        SECRET_VALUES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     let n = crate::redact::neutral(v);
     if crate::redact::is_neutral(&n) {
         n

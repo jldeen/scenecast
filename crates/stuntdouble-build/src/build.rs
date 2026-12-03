@@ -150,6 +150,44 @@ fn write_report(dir: &Path, report: &ScrubReport) -> Result<(), BuildError> {
     Ok(())
 }
 
+/// `.out/replacements.json`: every automatic replacement this build made. Shown text is never replaced automatically
+/// (personal data is only reported); a secret value in a URL or a header is swapped for one of the same shape. What
+/// the presenter marked (redact.json) is listed apart.
+fn write_replacements(dir: &Path, scrub: &ScrubReport, marks: &Marks) -> Result<(), BuildError> {
+    let js: serde_json::Value = fs::read(dir.join(".out").join("replacements-js.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let secret_values = crate::assets::SECRET_VALUES.load(std::sync::atomic::Ordering::Relaxed)
+        + js["secretValues"].as_u64().unwrap_or(0) as usize;
+    let built = |credential: bool| {
+        scrub
+            .findings
+            .iter()
+            .filter(|f| f.source == "built" && f.finding.credential == credential)
+            .count()
+    };
+    let value = serde_json::json!({
+        "automatic": {
+            "shownText": 0,
+            "secretValues": secret_values,
+            "credentialsInBuiltFiles": built(true),
+        },
+        "reportedOnly": { "personalData": built(false) },
+        "marked": {
+            "texts": marks.originals().len(),
+            "imageRegions": marks.regions.iter().map(|r| r.images.len()).sum::<usize>(),
+        },
+    });
+    let out = dir.join(".out");
+    fs::create_dir_all(&out)?;
+    fs::write(
+        out.join("replacements.json"),
+        format!("{}\n", serde_json::to_string_pretty(&value)?),
+    )?;
+    Ok(())
+}
+
 /// Synchronize the bundle and persist the development-override baseline after a valid sync.
 pub fn sync_with_baseline(dir: &Path) -> Result<SyncReport, BuildError> {
     let report = sync_manifest(dir)?;
@@ -348,6 +386,8 @@ fn build_with_raw(
         args.push("--compiled-flow".into());
     }
     on(BuildProgress::Stage("process"));
+    crate::assets::SECRET_VALUES.store(0, std::sync::atomic::Ordering::Relaxed);
+    let _ = fs::remove_file(dir.join(".out").join("replacements-js.json"));
     let mut env = vec![
         (OsString::from("REPLICA_RAW"), raw.as_os_str().to_owned()),
         (
@@ -493,6 +533,7 @@ fn build_with_raw(
     on(BuildProgress::Stage("sync"));
     let synced = sync_with_baseline(dir)?;
     let mut code = if synced.is_valid() { 0 } else { 1 };
+    write_replacements(dir, &report, &marks)?;
     // The proof: no form of any mark, and no redaction marker ("[REDACTED]"), in anything the build wrote (data/ and
     // the manifest). The manifest gets the same swap first (it's written from the flow, after data/).
     if !marks.is_empty() {

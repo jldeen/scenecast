@@ -165,7 +165,8 @@ const SECRET_PARAMS = /([?&;](?:access_token|id_token|token|sig|signature|code|s
 // Each becomes neutral text of the same shape (lib/redact.mjs neutral(): a token stays a token-shaped value, a GUID a
 // GUID), never a marker or a gap a hover would show in the status bar; a value too short to be known again later
 // (under 4 letters and digits) is emptied.
-const neutralOr = v => { const n = neutral(v); return isNeutral(n) ? n : ''; };
+let SECRET_VALUES = 0;
+const neutralOr = v => { if (v) SECRET_VALUES++; const n = neutral(v); return isNeutral(n) ? n : ''; };
 // A parameter's value: the part a later scan reads as the value (letters, digits, %._~+/=-) known again by its check,
 // the rest (a value that runs on past it) neutral too.
 const neutralValue = v => { const head = /^[A-Za-z0-9%._~+/=-]*/.exec(v)[0]; return neutralOr(head) + (v.length > head.length ? neutral(v.slice(head.length)) : ''); };
@@ -950,4 +951,6 @@ if (leaks.length && story.length) console.log(`error: ${story.length} story rule
 if (leaks.length) process.exit(1);
 // The manifest: what this build read (so an unchanged build is skipped and the server knows what's built in), and
 // what changed (for the quick check). Not written when --only built part of it.
+// Secret values this process swapped itself (the Rust half counts its own): for the build's replacements report.
+try { mkdirSync(demo.out, { recursive: true }); writeFileSync(join(demo.out, 'replacements-js.json'), JSON.stringify({ secretValues: SECRET_VALUES })); } catch (e) {}
 if (!args.some(a => a.startsWith('--only'))) writeFileSync(MANIFEST, JSON.stringify({ kit: KIT_VERSION, at: new Date().toISOString(), key: KEY, inputs: INPUTS, ms, changed, files: files0 }, null, 1));

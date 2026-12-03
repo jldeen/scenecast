@@ -103,9 +103,11 @@ Each runs on the project you're in (or `--demo <dir>`) and passes its other argu
 | `scenecast schema [--out <file>]` | The manifest's JSON Schema (v2), generated from the Rust types. |
 
 Builds inspect raw captures before processing and write `.out/scrub.json` without including matched values.
-Detected credentials stop the build; email addresses and labeled tenant IDs in built text are redacted unless
-their exact values appear in `demo.json` as `"scrub": { "allowlist": ["value"] }`. Credentials cannot be
-allowlisted. Scripts, inline event handlers and JavaScript URLs in built captures, including SVG and JSON-embedded
+Detected credentials (tokens, keys, cookies, passwords, signed-URL signatures, bearer tokens, JWTs) stop the build.
+Email addresses and tenant IDs are reported as information and never changed: nothing shown is replaced unless the
+presenter marked it ([Redaction](#redaction)). Token values in URL queries (`sig=`, `token=`, `code=`…) are swapped
+for a value of the same shape, never a marker; `.out/replacements.json` lists every automatic replacement a build
+made (none of them in shown text). Scripts, inline event handlers and JavaScript URLs in built captures, including SVG and JSON-embedded
 markup, fail the build; malformed
 UTF-8 in text capture files is rejected rather than skipped. Binary files are not inspected for PII.
 Treat the raw capture folder as sensitive even after building.
@@ -122,7 +124,7 @@ forces capture processing even when file sizes and modification times are unchan
 The build reads each file once, on every core (`SCENECAST_THREADS` sets how many): the same pass scans it for secrets
 and hashes it for the fingerprint. What the scan found is kept by content in `.out/scrub-cache.txt` (with the
 allowlist and the scanner's own version), so a capture already scanned isn't scanned again: a raw capture's findings
-are kept and reported every build; a built file is kept only when it's clean, so one with a finding is redacted every
+are kept and reported every build; a built file is kept only when it's clean, so one with a finding is scanned every
 time. The desktop app scans each capture as it arrives while you record, so the build after Stop finds them done.
 `SCENECAST_SCRUB_CACHE=off` turns the cache off. Stylesheets shared by several pages are rewritten once per build.
 
@@ -290,7 +292,8 @@ the server with its URL; its `events()` are the saved changes, until it stops.
 ### Redaction
 
 Something on screen nobody may see (a customer's name, an account number, a face): mark it and the build takes it out
-of the replica for good. Nothing is blurred or covered up: what was there is gone, so no tool can bring it back.
+of the replica for good. Only what you mark is changed: nothing is redacted automatically, and with nothing marked
+the replica shows exactly what was captured. Nothing is blurred or covered up: what was there is gone, so no tool can bring it back.
 
 - **A text:** in the editor, drag across it, then **Redact**; while recording, `scenecast record redact "Contoso 4471"`
   (or `scenecast redact add "Contoso 4471"`). Everywhere it's written (screens, answer frames, even a frame cut
@@ -308,10 +311,8 @@ Marks live in the demo's `redact.json`, on this computer only (it holds the orig
 and it's never in a bundle or an export). After the swap, the build searches every file it wrote for each original
 as written in any case, HTML-escaped, URL-encoded, JSON-escaped and in base64, and fails if one is there, listing
 `file:offset` and the mark as its first letter, length and a hash, never the text. Every export is searched the same
-way. The build's own secret scrub works the same way: a token, a signature, a tenant GUID or an email it finds
-becomes a neutral value of the same shape (a GUID stays a GUID), never a marker like `[REDACTED]`, which Chrome would
-show in its status bar on hover. The search fails on any such marker in a build or an export, whether or not the demo
-marks anything. `scenecast redact check` runs that search on its own (on an export folder or zip too), and `scenecast check` and
+way. A build or an export with a marker such as `[REDACTED]` anywhere in it fails too (Chrome shows an href in its
+status bar on hover), whether or not the demo marks anything. `scenecast redact check` runs that search on its own (on an export folder or zip too), and `scenecast check` and
 `quick` have it as **Redacted for good**. Text inside a picture can't be read: mark a region over it, or the image as
 an element.
 

@@ -56,5 +56,5 @@ test('neutral: same shape, known again, the same as the Rust half; markers are f
   assert.ok(isNeutral(n + '/~'), 'dots and slashes around it don\'t matter');
   const t = neutral('4l4JyRSjQx6bchkWNEKU0w%3D');
   assert.ok(t.endsWith('%3D') && t.length === 25 && isNeutral(t), t);
-  assert.equal(('<a href="?tid=[REDACTED]">' + '%5bRedacted%5D &lt;removed&gt;').match(MARKER).length, 3);
+  assert.equal(('<a href="?tid=[REDACTED]">' + '%5bRedacted%5D &lt;redacted&gt; (removed)').match(MARKER).length, 3);
 });

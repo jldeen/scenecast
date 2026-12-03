@@ -125,8 +125,8 @@ export function neutral(s) {
   }
   return chars.map((c, i) => cls[i] === 'k' ? c : '0').join('');
 }
-// A redaction marker ("[REDACTED]", "<removed>", "%5Bredacted%5D", …): never in a replica, where a hover shows it.
-export const MARKER = /(?:\[|%5b|<|&lt;|&#0*60;|\(|\{|\*\*\*)\s*(?:redacted|removed|scrubbed)\s*(?:\]|%5d|>|&gt;|&#0*62;|\)|\}|\*\*\*)/gi;
+// A redaction marker ("[REDACTED]", "<redacted>", "%5Bredacted%5D", …): never in a replica, where a hover shows it.
+export const MARKER = /(?:\[|%5b|<|&lt;|&#0*60;|\(|\{|\*\*\*)\s*redacted\s*(?:\]|%5d|>|&gt;|&#0*62;|\)|\}|\*\*\*)/gi;
 
 // A mark in a report: first character, length, hash; never the text.
 export const label = s => `${[...s][0] || '?'}… (${[...s].length} chars, #${createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 8)})`;
