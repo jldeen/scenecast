@@ -3,3 +3,5 @@ node_modules/
 .raw/
 capture/dist/
 .DS_Store
+# What was redacted (it holds the originals): kept on this computer only.
+redact.json

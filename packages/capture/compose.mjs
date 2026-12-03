@@ -24,39 +24,73 @@ export function around(html, at, tag) {
   }
   return null;
 }
-// Top-level CSS blocks (rules and at-rules with their bodies).
+// Top-level CSS blocks (rules and at-rules with their bodies). Escapes in selectors (Tailwind's
+// `.after\:content-\[\'\'\]`) and comments don't open or close anything.
 function blocks(css) {
   const out = []; let depth = 0, start = 0, q = null;
   for (let i = 0; i < css.length; i++) {
     const c = css[i];
     if (q) { if (c === '\\') i++; else if (c === q) q = null; continue; }
+    if (c === '\\') { i++; continue; }
+    // A comment between rules is left out; one inside a selector stays in it (`.a /* x */ .b` is still `.a … .b`).
+    if (c === '/' && css[i + 1] === '*') { const between = !depth && !css.slice(start, i).trim(); const e = css.indexOf('*/', i + 2); i = e < 0 ? css.length : e + 1; if (between) start = i + 1; continue; }
     if (c === '"' || c === "'") { q = c; continue; }
     if (c === '{') depth++;
     else if (c === '}') { depth--; if (depth === 0) { out.push(css.slice(start, i + 1).trim()); start = i + 1; } }
+    // A statement (`@import …;`, `@layer a, b;`) ends at its semicolon.
+    else if (c === ';' && !depth) start = i + 1;
   }
   return out;
 }
 const classesOf = html => new Set([...html.matchAll(/class="([^"]*)"/g)].flatMap(m => m[1].split(/\s+/).filter(Boolean)));
-const uses = (selector, classes) => [...selector.matchAll(/\.([A-Za-z0-9_-]+)/g)].some(m => classes.has(m[1]));
-// CSS from `sourceHtml` that `partHtml` needs and `targetHtml` lacks.
+// Escaped names (`.hover\:bg-muted`, `.px-2\.5`) are compared unescaped.
+const uses = (selector, classes) => [...selector.matchAll(/\.((?:[A-Za-z0-9_-]|\\.)+)/g)].some(m => classes.has(m[1].replace(/\\(.)/g, '$1')));
+// Every rule in a block, with the at-rules around it (`@layer utilities `, `@supports … `): Tailwind nests them.
+function leaves(b, wrappers, out) {
+  const head = b.slice(0, b.indexOf('{'));
+  if (/^@(media|supports|layer|container)/.test(head)) { for (const x of blocks(b.slice(b.indexOf('{') + 1, -1))) leaves(x, [...wrappers, head], out); }
+  else if (!head.startsWith('@')) out(wrappers, b);
+}
+// CSS from `sourceHtml` that `partHtml` needs and `targetHtml` lacks. A rule counts as there when the target has it in
+// the same at-rules: added again later in its layer, it would win over the target's own later ones (Tailwind's `md:`
+// and `hover:` variants come after the plain utility).
 export function cssFor(partHtml, sourceHtml, targetHtml) {
   const classes = classesOf(partHtml);
+  const key = (w, r) => w.join('\u0001') + '\u0002' + r;
   const have = new Set();
-  for (const m of targetHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) for (const b of blocks(m[1])) have.add(b);
-  const keep = new Set(); const frames = new Set();
-  const pick = b => {
-    const head = b.slice(0, b.indexOf('{'));
-    if (/^@(media|supports|layer|container)/.test(head)) { const inner = blocks(b.slice(b.indexOf('{') + 1, -1)).filter(x => uses(x.slice(0, x.indexOf('{')), classes)); return inner.length ? `${head}{${inner.join('\n')}}` : null; }
-    if (head.startsWith('@')) return null;
-    return uses(head, classes) ? b : null;
-  };
+  for (const m of targetHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) for (const b of blocks(m[1])) {
+    if (/^@keyframes/.test(b)) have.add(key([], b)); else leaves(b, [], (w, r) => have.add(key(w, r)));
+  }
+  const keep = [], seen = new Set(), frames = new Set();
   for (const m of sourceHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) for (const b of blocks(m[1])) {
     if (/^@keyframes/.test(b)) { frames.add(b); continue; }
-    const p = pick(b); if (p && !have.has(p)) keep.add(p);
+    leaves(b, [], (w, r) => { const k = key(w, r); if (uses(r.slice(0, r.indexOf('{')), classes) && !have.has(k) && !seen.has(k)) { seen.add(k); keep.push([w, r]); } });
   }
-  const text = [...keep].join('\n');
-  for (const k of frames) { const name = /^@keyframes\s+([^\s{]+)/.exec(k)[1]; if (text.includes(name) && !have.has(k)) keep.add(k); }
-  return [...keep].join('\n');
+  // Back in their at-rules, the ones in the same at-rules one after another under one copy of them.
+  const out = [];
+  for (let i = 0; i < keep.length;) {
+    let j = i; while (j < keep.length && keep[j][0].join('\u0001') === keep[i][0].join('\u0001')) j++;
+    out.push(keep[i][0].reduceRight((t, w) => `${w}{${t}}`, keep.slice(i, j).map(x => x[1]).join('\n')));
+    i = j;
+  }
+  const text = out.join('\n');
+  for (const k of frames) { const name = /^@keyframes\s+([^\s{]+)/.exec(k)[1]; if (text.includes(name) && !have.has(key([], k))) out.push(k); }
+  return out.join('\n');
+}
+// The CSS every one of `htmls` has (each rule in the same at-rules, and keyframes), as one <style>: the target for CSS
+// that goes into all of them (an app's hovers and clicks go into every screen of the app), so a rule one screen has
+// and another lacks is still added.
+export function commonStyles(htmls) {
+  const key = (w, r) => w.join('\u0001') + '\u0002' + r;
+  let common = null;
+  for (const html of htmls) {
+    const here = new Map();
+    for (const m of html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) for (const b of blocks(m[1])) {
+      if (/^@keyframes/.test(b)) here.set(key([], b), [[], b]); else leaves(b, [], (w, r) => here.set(key(w, r), [w, r]));
+    }
+    if (common) for (const k of common.keys()) { if (!here.has(k)) common.delete(k); } else common = here;
+  }
+  return '<style>' + [...(common || new Map()).values()].map(([w, r]) => w.reduceRight((t, h) => `${h}{${t}}`, r)).join('\n') + '</style>';
 }
 // Applies one compose step to a page or a streamed frame. Returns the new html, or null if the anchor isn't there.
 export function compose(html, step, part, partCss) {
@@ -90,4 +124,22 @@ export function ancestorsAt(html, at) {
     if (!VOID.has(tag) && !m[3]) stack.push({ tag, start: m.index });
   }
   return stack.map(s => s.start);
+}
+// A table or grid cell's scroll isn't kept: only a script or focus scrolls a cell (a person can't), and a capture's
+// automated click scrolls the clicked link's cell to show all of it (Playwright's scroll into view), where the
+// presenter's click doesn't: the replica's link then jumped left past its padding on the click.
+const CELL_TAG = /<(?:td|th)(?=[\s>])[^>]*>|<[a-z][\w-]*\s[^>]*?\brole="(?:gridcell|cell|columnheader|rowheader)"[^>]*>/gi;
+export function unscrollCells(html) {
+  if (!html.includes('data-d1-scroll')) return html;
+  return html.replace(CELL_TAG, t => t.includes('data-d1-scroll') ? t.replace(/\sdata-d1-scroll="[^"]*"/, '') : t);
+}
+
+// A side state's folder after another take: this take wrote its records over the first ones, numbered from 0000, and
+// any the last take had past them are still there (a screen that took a menu or two fewer), from that take's page
+// (Nov–Dec 2026, 7410: a background window's "Network Error" picture left in after a clean take). When the folder has
+// records from this take (startedMs: the take's start), those from before it are left out; a folder this take didn't
+// touch (a side state recorded on its own) keeps them all. files: [{ name, mtimeMs }] → the names to read.
+export function currentTake(files, startedMs) {
+  if (!startedMs || !files.some(f => f.mtimeMs >= startedMs)) return files.map(f => f.name);
+  return files.filter(f => f.mtimeMs >= startedMs).map(f => f.name);
 }

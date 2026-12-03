@@ -14,6 +14,7 @@
 //! - [`receiver`]: the receiver the recorder extension talks to, kept running for the demo that's open.
 //! - [`servers`]: the replica served for the editor or for presenting.
 //! - [`keys`]: the presenter's one-page key reference.
+//! - [`presenter`]: who's presenting (the engine's presenter.json, the one writer the CLI uses too).
 //! - [`rundown`]: the run of show: beats, keys, planned and rehearsed times, the slot.
 //! - [`export`]: a plain folder or a zip for another presenter.
 //! - [`share`]: one `.scenecast` file another presenter opens in Scenecast, ready to rehearse.
@@ -27,6 +28,8 @@ pub mod files;
 pub mod guide;
 pub mod keys;
 pub mod library;
+/// Who's presenting: the replica shows `now` in place of the recorded presenter on its next load.
+pub use scenecast_build::presenter;
 pub mod receiver;
 pub mod record;
 pub mod review;

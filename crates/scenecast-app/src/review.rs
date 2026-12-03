@@ -141,6 +141,54 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+impl Review {
+    /// The review as the window gets it: every picture (the shot, its filmstrip copy, each side by side, the report)
+    /// as an address on the app's `scenecast:` protocol, `base` followed by the path `files` hands out for it; null
+    /// where the window may not show it. The pictures' folders are allowed first: the recording's are outside the
+    /// library (`~/.scenecast/<id>/raw`). Until 0.5.8 the filmstrip's copy went out as a path on disk, which the
+    /// window can't load: every thumbnail on Review was a broken picture.
+    pub fn for_window(&self, files: &crate::files::FileScope, base: &str) -> Value {
+        for dir in &self.pictures {
+            files.allow(dir);
+        }
+        let url = |p: &Option<PathBuf>| {
+            Value::from(
+                p.as_deref()
+                    .and_then(|p| files.url_path(p))
+                    .map(|u| format!("{base}{u}")),
+            )
+        };
+        let screen = |s: &Screen| {
+            let mut v = serde_json::json!(s);
+            v["shot"] = url(&s.shot);
+            v["thumb"] = url(&s.thumb);
+            v["sideBySide"] = url(&s.side_by_side);
+            for (vv, view) in v["views"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .zip(&s.views)
+            {
+                vv["sideBySide"] = url(&view.side_by_side);
+            }
+            v
+        };
+        let mut v = serde_json::json!(self);
+        for (bv, b) in v["beats"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(&self.beats)
+        {
+            bv["screens"] = b.screens.iter().map(screen).collect();
+        }
+        v["others"] = self.others.iter().map(screen).collect();
+        v["report"] = url(&self.report);
+        v.as_object_mut().map(|o| o.remove("pictures"));
+        v
+    }
+}
+
 /// The demo's review, with keys spelled for `os`.
 pub fn read(dir: &Path, os: &str) -> Review {
     let raw = scenecast_build::build::raw_dir(dir).ok();
@@ -589,6 +637,96 @@ mod tests {
             (5, 5, 2, 2)
         );
         assert!(r.compared && r.fonts_ok);
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_demo_from_an_older_scenecast_shows_every_picture_in_the_window() {
+        // Laid out as 0.5.2 to 0.5.7 left it: the recording outside the library, no filmstrip copies yet, picture
+        // names with a `+` and a space. Until 0.5.8 the filmstrip's copy went to the window as a path on disk.
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo-0-5-2");
+        let tmp = tempfile::tempdir().unwrap();
+        let (lib, raw) = (
+            tmp.path().join("My demos"),
+            tmp.path().join("home/.scenecast/old-demo/raw"),
+        );
+        let dir = lib.join("old-demo");
+        copy(&fixture.join("demo"), &dir);
+        copy(&fixture.join("raw"), &raw);
+        let mut cfg = read_json(&dir.join("demo.json")).unwrap();
+        cfg["raw"] = Value::from(raw.to_string_lossy().into_owned());
+        write(&dir.join("demo.json"), cfg);
+
+        let r = read(&dir, "windows");
+        let files = crate::files::FileScope::default();
+        files.allow(&lib);
+        let base = "http://scenecast.localhost";
+        let v = r.for_window(&files, base);
+
+        let screens: Vec<&Value> = v["beats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b["screens"].as_array().unwrap())
+            .chain(v["others"].as_array().unwrap())
+            .collect();
+        assert_eq!(screens.len(), 3);
+        let png = |url: &Value| -> u32 {
+            let url = url.as_str().unwrap_or_else(|| panic!("no address: {v}"));
+            let path = files
+                .resolve(url.strip_prefix(base).expect("on the app's protocol"))
+                .unwrap_or_else(|| panic!("{url} doesn't resolve"));
+            png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
+                .read_info()
+                .unwrap()
+                .info()
+                .width
+        };
+        for s in &screens {
+            assert_eq!(png(&s["shot"]), 480, "{s}");
+            let thumb = s["thumb"].as_str().unwrap().strip_prefix(base).unwrap();
+            assert!(
+                files
+                    .resolve(thumb)
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .ends_with("raw/thumbs"),
+                "{s}"
+            );
+            assert!(png(&s["thumb"]) > 0, "{s}");
+            assert_eq!(png(&s["sideBySide"]), 300, "{s}");
+            for view in s["views"].as_array().unwrap() {
+                assert!(
+                    view["sideBySide"]
+                        .as_str()
+                        .unwrap()
+                        .contains("%2Bclick_ai%20project")
+                );
+                assert_eq!(png(&view["sideBySide"]), 300);
+            }
+        }
+        assert_eq!(screens[1]["views"].as_array().unwrap().len(), 1);
+        assert!(
+            files
+                .resolve(v["report"].as_str().unwrap().strip_prefix(base).unwrap())
+                .is_some()
+        );
+        assert!(v.get("pictures").is_none());
+        // Two beats start on the same screen: the first has none (Review says so, never "Matches").
+        let counts: Vec<usize> = r.beats.iter().map(|b| b.screens.len()).collect();
+        assert_eq!(counts, [0, 2, 1]);
     }
 
     #[test]

@@ -276,6 +276,25 @@ pub fn set_separate(dir: &Path, profile: Option<&str>) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Quick record in the separate browser (`demo.json` `capture.quick`): each screen's menus and hovers are captured in
+/// background windows while the recording goes on.
+pub fn set_quick(dir: &Path, on: bool) -> Result<(), AppError> {
+    let file = dir.join("demo.json");
+    let mut cfg: Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+    let Some(o) = cfg.as_object_mut() else {
+        return Err(AppError::Invalid("demo.json isn't an object".into()));
+    };
+    let c = o
+        .entry("capture")
+        .or_insert_with(|| Value::Object(Default::default()));
+    if !c.is_object() {
+        *c = Value::Object(Default::default());
+    }
+    c["quick"] = Value::from(on);
+    std::fs::write(&file, serde_json::to_string_pretty(&cfg)? + "\n")?;
+    Ok(())
+}
+
 /// The separate browser on the presenter's screen, once, to sign in to the demo's apps (`capture sign-in`). Returns
 /// what it says when she's done: `{ ok, … }`.
 pub fn capture_sign_in(dir: &Path) -> Result<Value, AppError> {
@@ -682,6 +701,11 @@ mod tests {
         let c = read();
         assert!(c.get("recorder").is_none());
         assert_eq!(c["capture"]["profile"], "demo-tenant");
+        set_quick(tmp.path(), true).unwrap();
+        assert_eq!(read()["capture"]["quick"], true);
+        assert_eq!(read()["capture"]["tenant"], "example.com");
+        set_quick(tmp.path(), false).unwrap();
+        assert_eq!(read()["capture"]["quick"], false);
     }
 
     #[test]

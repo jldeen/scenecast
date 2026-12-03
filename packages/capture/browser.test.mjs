@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { windowTrouble, otherWindow, platformWindow, landedOn, cookieExpiries, graphqlOperation, guardVerdict, profileInUse, SIGN_IN_HOST, profileDir, pinnedAuthorizeUrl, tenantsInKeys, tenantVerdict, hintedUrl, ownSignInPage, openFor, senderOrigin, staysHeld, allowedBy, postAction } from './browser.mjs';
+import { windowTrouble, otherWindow, platformWindow, landedOn, cookieExpiries, graphqlOperation, guardVerdict, backgroundVerdict, profileInUse, SIGN_IN_HOST, profileDir, pinnedAuthorizeUrl, tenantsInKeys, tenantFromAddress, tenantVerdict, hintedUrl, ownSignInPage, openFor, senderOrigin, staysHeld, allowedBy, postAction } from './browser.mjs';
 import { at } from '@stuntdouble/core/lib/at.mjs';
 import { captureOpts } from './host.mjs';
 import { agentCode } from './build.mjs';
@@ -291,4 +291,25 @@ test("Copilot's server functions pass by the action key's own value, and only it
   assert.equal(v(elUrl, EL, el('list_plugins', { skipFunctions: true, skipUnacquired: true })), 'pass');
   assert.equal(v(elUrl, EL, el('list_plugins', { skipFunctions: true }, 'c1')), 'pass');
   for (const b of [el('toggle_plugin', { id: 'p' }), el('list_plugins', { nested: { x: 1 } }), null]) assert.equal(v(elUrl, EL, b), 'hold', String(b));
+});
+
+test("Foundry's address names its tenant; no other host's does", () => {
+  const t = 'edef9257-76cc-4e7f-a39c-d909c4122a9e';
+  assert.equal(tenantFromAddress(`https://ai.azure.com/nextgen/r/x,rg,,aif,proj/home?tid=${t.toUpperCase()}`), t);
+  assert.equal(tenantFromAddress(`https://ai.azure.com/nextgen/home`), null);
+  assert.equal(tenantFromAddress(`https://ai.azure.com/?tid=not-a-tenant`), null);
+  assert.equal(tenantFromAddress(`https://teams.cloud.microsoft/?tid=${t}`), null);
+  assert.equal(tenantFromAddress(`http://ai.azure.com/?tid=${t}`), null);
+  assert.equal(tenantFromAddress(`https://ai.azure.com.evil.example/?tid=${t}`), null);
+});
+
+test('a background window reads, and makes the reads the guard allows, never anything else', () => {
+  const allow = ['/^POST ai\\.azure\\.com\\/nextgen\\/api\\/query$/ when body /^\\{"query":"(?:get|list|query)[A-Za-z0-9]*Resolver"/'];
+  const q = name => ({ method: 'POST', url: 'https://ai.azure.com/nextgen/api/query', body: JSON.stringify({ query: name }) });
+  assert.equal(backgroundVerdict({ method: 'GET', url: 'https://ai.azure.com/x' }, []), 'read');
+  assert.equal(backgroundVerdict(q('getAgentV2Resolver'), allow), 'read');
+  assert.equal(backgroundVerdict(q('queryCrossRegionEntitiesResolver'), allow), 'read');
+  assert.equal(backgroundVerdict(q('updateUserSettingsResolver'), allow), 'fail');
+  assert.equal(backgroundVerdict(q('getAgentV2Resolver'), []), 'fail');
+  assert.equal(backgroundVerdict({ method: 'DELETE', url: 'https://ai.azure.com/nextgen/api/query' }, allow), 'fail');
 });

@@ -47,9 +47,20 @@ if (ARGS.pick) {
     const vis = e => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && r.bottom > 0 && r.top < innerHeight && getComputedStyle(e).visibility !== 'hidden'; };
     const root = o.region ? document.querySelector(o.region) : document.body;
     const per = {}; const res = [];
-    for (const e of (root || document.body).querySelectorAll('button[aria-expanded],button[aria-haspopup],[role=button][aria-expanded],[role=button][aria-haspopup]')) {
+    // And a combobox that's a text box (Fluent's fui-Combobox: <input role=combobox aria-expanded placeholder>): a click
+    // opens its listbox. Named by its label, else its placeholder (in its selector: an input has no text).
+    const q = v => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    for (const e of (root || document.body).querySelectorAll('button[aria-expanded],button[aria-haspopup],[role=button][aria-expanded],[role=button][aria-haspopup],input[role=combobox],input[aria-haspopup=listbox]')) {
       if (!vis(e) || e.closest('[role=menu],[role=listbox]') || e.disabled || e.getAttribute('aria-disabled') === 'true') continue;
       if (o.skip && e.matches(o.skip)) continue;
+      if (e.localName === 'input') {
+        const label = e.getAttribute('aria-label') || e.getAttribute('placeholder') || '';
+        if (!label || B.test(label)) continue;
+        const sel = e.getAttribute('aria-label') ? 'input' : `input[placeholder="${q(label)}"]`;
+        const nth = [...document.querySelectorAll(sel)].filter(x => vis(x) && (!e.getAttribute('aria-label') || x.getAttribute('aria-label') === label)).indexOf(e);
+        res.push(e.getAttribute('aria-label') ? { name: label, sel, label, nth } : { name: label, sel, nth });
+        continue;
+      }
       const label = e.getAttribute('aria-label') || (e.innerText || '').replace(/\s+/g, ' ').trim();
       if (!label || B.test(label)) continue;
       const k = label.slice(0, 40); per[k] = (per[k] || 0) + 1; if (per[k] > (o.perLabel || 1)) continue;

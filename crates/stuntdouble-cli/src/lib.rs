@@ -43,7 +43,7 @@ enum Command {
     /// Is everything ready to record? A fast check per item (receiver, browser and profile, recorder, each app's tab:
     /// open, light, on its start screen) that fixes only what fails and never relaunches a running browser.
     Preflight(Passthrough),
-    /// Record the demo once in the browser (start [--resume] [--no-auto] | status | stop | side <kind>).
+    /// Record the demo once in the browser (start [--resume] [--no-auto] [--quick | --no-quick] | status | stop | side <kind>).
     Record(Passthrough),
     /// Build the recorder extension for Edge and Chrome (load it unpacked once; Documents/Scenecast/Recorder Extension
     /// by default).
@@ -70,6 +70,9 @@ enum Command {
     Serve(Passthrough),
     /// Serve the replica and open it in a browser app window.
     Present(Passthrough),
+    /// Who's presenting: alone, the recorded presenter and who presents now; with a name, the replica shows that name
+    /// (and --photo) in place of the recorded presenter's on its next load, no rebuild; --clear goes back.
+    Presenter(engine_cmds::PresenterArgs),
     /// A wording or date tweak, live on reload: scenecast text "<old>" "<new>".
     Text(Passthrough),
     /// The full fidelity checklist (two runs, cold start ×3, clicks, hovers, drags, zoom, focus, …); flags every
@@ -88,6 +91,9 @@ enum Command {
     /// The editor: the replica in edit mode (dots for focus points, wording and date changes, beat starts, undo),
     /// every change saved to focus.json and flow.editor.json. In the replica its key is ⌥⇧E (Ctrl+Alt+Shift+E).
     Edit(engine_cmds::EditArgs),
+    /// Redaction that can't be undone: `add "<text>" [--block]` marks a text (redact.json); `check [<folder|zip>…]`
+    /// searches the build or an export for every redacted text in every form, and fails listing where.
+    Redact(engine_cmds::RedactArgs),
     /// The presenter guide's notes (presenter/notes.json) from the script: the talk track word for word, the clicks,
     /// watch-outs, times and where each beat is on the stage (--script <file>; --check: script, guide and replica
     /// agree, in a headless browser; --as-windows: as Edge on Windows).
@@ -118,7 +124,7 @@ enum Command {
     Scrub {
         /// The folder (a demo's raw captures).
         dir: PathBuf,
-        /// Replace each credential with [REDACTED], in place.
+        /// Replace each credential with neutral text of the same shape, in place.
         #[arg(long)]
         redact: bool,
     },
@@ -378,11 +384,13 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Sync(a) => return engine_cmds::sync_cmd(&a),
         Command::Serve(a) => return engine_cmds::handover("serve", &a, true),
         Command::Present(a) => return engine_cmds::present(&a),
+        Command::Presenter(a) => return engine_cmds::presenter(&a).map(|()| 0),
         Command::Text(a) => return engine_cmds::handover("text", &a, true),
         Command::Check(a) => return engine_cmds::check(&a, false),
         Command::Fidelity(a) => return engine_cmds::fidelity(&a),
         Command::Script(a) => return engine_cmds::script(&a),
         Command::Edit(a) => return engine_cmds::edit(&a),
+        Command::Redact(a) => return engine_cmds::redact(&a),
         Command::Quick(a) => return engine_cmds::check(&a, true),
         Command::Notes(a) => return engine_cmds::handover("notes", &a, true),
         Command::Ai(a) => return engine_cmds::handover("ai", &a, false),

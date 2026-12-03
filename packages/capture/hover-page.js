@@ -65,7 +65,8 @@
   const stableAttr = v => v !== null && v.length < 140 && !/(^|[_-])r[_:]?[0-9a-z]+_|^_r_|^menur|^tooltip-|[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v);
   function specOf(el) {
     let sel = el.localName;
-    for (const a of ['role', 'data-testid', 'data-tid', 'aria-label', 'type', 'data-chip-item', 'data-list-row']) { const v = el.getAttribute(a); if (v !== null && stableAttr(v)) sel += '[' + a + '="' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]'; }
+    // A text box's type isn't pinned: the same search box is type=search in one window, type=text in another.
+    for (const a of ['role', 'data-testid', 'data-tid', 'aria-label', 'type', 'data-chip-item', 'data-list-row']) { const v = el.getAttribute(a); if (a === 'type' && el.localName === 'input' && /^(text|search)$/i.test(v || '')) continue; if (v !== null && stableAttr(v)) sel += '[' + a + '="' + v.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"]'; }
     if (sel === el.localName) { const c = [...el.classList].find(c => /^___[a-z0-9]+$/.test(c)) || [...el.classList].find(c => /^fui-[A-Za-z]+(__[A-Za-z]+)?$/.test(c)) || [...el.classList].find(c => /^ms-[A-Za-z]+(-[A-Za-z]+)?$/.test(c)); if (c) sel += '.' + c; }
     const spec = { sel };
     const t = norm(el.innerText);
@@ -89,11 +90,25 @@
       H.obs = new MutationObserver(list => { H.mut += list.length; H.lastMut = performance.now(); });
       H.obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
     },
-    takeRest() { H.rest = document.body.cloneNode(true); H.mutAtRest = H.mut; H.cssRest = new Set(document.querySelectorAll('style,link[rel~="stylesheet"]')); return true; },
+    takeRest() { H.rest = document.body.cloneNode(true); H.mutAtRest = H.mut; H.cssRest = new Set(document.querySelectorAll('style,link[rel~="stylesheet"]')); H.restRules(); return true; },
+    // Each <style>'s rules at rest (rebuilt only when its count changed): CSS-in-JS (Griffel, emotion) adds the rules a
+    // menu or pane needs to a <style> already there, by insertRule, when it first draws.
+    restRules() {
+      H.rules = H.rules || new WeakMap();
+      for (const e of document.querySelectorAll('style')) { let r; try { r = e.sheet && e.sheet.cssRules; } catch (x) { r = null; } if (!r) continue; const was = H.rules.get(e); if (!was || was.n !== r.length) H.rules.set(e, { n: r.length, set: new Set([...r].map(x => x.cssText)) }); }
+    },
     // Stylesheets that arrived since the rest copy (a menu whose styles load when it first opens, and may go again
-    // when it closes): marked data-d1-hcss for the serializer.
-    markNewCss() { let n = 0; for (const e of document.querySelectorAll('style,link[rel~="stylesheet"]')) if (!(H.cssRest || new Set()).has(e) && e.sheet) { e.setAttribute('data-d1-hcss', ''); n++; } return n; },
-    unmarkCss() { for (const e of document.querySelectorAll('[data-d1-hcss]')) e.removeAttribute('data-d1-hcss'); },
+    // when it closes), and rules added to the page's own since: marked data-d1-hcss for the serializer (the added rules
+    // in a <style> of their own, taken out again by unmarkCss).
+    markNewCss() {
+      let n = 0;
+      for (const e of document.querySelectorAll('style,link[rel~="stylesheet"]')) if (!(H.cssRest || new Set()).has(e) && e.sheet) { e.setAttribute('data-d1-hcss', ''); n++; }
+      const added = [];
+      for (const e of document.querySelectorAll('style:not([data-d1-hcss])')) { const was = H.rules && H.rules.get(e); let r; try { r = e.sheet && e.sheet.cssRules; } catch (x) { r = null; } if (!was || !r || r.length <= was.n) continue; for (const x of r) if (!was.set.has(x.cssText)) added.push(x.cssText); }
+      if (added.length) { const st = document.createElement('style'); st.setAttribute('data-d1-hcss', ''); st.setAttribute('data-d1-added', ''); st.textContent = added.join('\n'); document.head.appendChild(st); n++; }
+      return n;
+    },
+    unmarkCss() { for (const e of document.querySelectorAll('[data-d1-added]')) e.remove(); for (const e of document.querySelectorAll('[data-d1-hcss]')) e.removeAttribute('data-d1-hcss'); },
     quietFor() { return performance.now() - H.lastMut; },
     ops() { const ops = []; diff(H.rest, document.body, ops); return ops.filter(o => !H.noiseSigs.has(sigOf(o))); },
     sig() { return H.ops().map(sigOf).sort().join('|'); },
@@ -210,7 +225,9 @@
       // element or is inside it is theirs, and one that holds it when it's that element's nearest control (a button
       // around a recorded label; never a pane around the controls in it) (c.floor: their ids).
       const targets = opt.floor && opt.floor.length ? H.floorTargets(opt.floor) : [];
-      for (const e of root.querySelectorAll(opt.sel || INTERACTIVE)) {
+      // And the controls quick record found by their own hover listeners (recorder.js recQuickListeners).
+      const listens = !opt.sel && window.__sdListens ? [...window.__sdListens].filter(e => e.isConnected && root.contains(e)) : [];
+      for (const e of [...root.querySelectorAll(opt.sel || INTERACTIVE), ...listens]) {
         if (!visible(e)) continue;
         const r = e.getBoundingClientRect();
         const x = Math.round(r.x + Math.min(r.width / 2, 40)), y = Math.round(r.y + r.height / 2);
@@ -373,8 +390,9 @@
       // for …"; never "More actions for one" for "More actions for another").
       const n = x => norm(x).toLowerCase().replace(/\d+/g, '#'), want = n(e.name);
       if (!want) return null;
-      const name = x => x.getAttribute('aria-label') || norm(x.innerText);
-      const ctls = [...document.querySelectorAll('button,[role=button],[aria-expanded],[aria-haspopup],[role=tab],[role=treeitem]')].filter(visible);
+      // A combobox that's a text box is named by its placeholder (its type can differ between windows: text, search).
+      const name = x => x.getAttribute('aria-label') || (x.localName === 'input' ? x.getAttribute('placeholder') || '' : norm(x.innerText));
+      const ctls = [...document.querySelectorAll('button,[role=button],[aria-expanded],[aria-haspopup],[role=tab],[role=treeitem],input[role=combobox]')].filter(visible);
       const lead = (a, b) => { const x = a.split(' '), y = b.split(' '); let k = 0; while (k < x.length && k < y.length && x[k] === y[k]) k++; return k; };
       el = near(ctls.filter(x => n(name(x)) === want));
       if (!el) { const pre = ctls.filter(x => { const v = n(name(x)), k = lead(v, want); return k >= 3 && k >= 0.75 * v.split(' ').length; }); if (pre.length === 1) el = pre[0]; }

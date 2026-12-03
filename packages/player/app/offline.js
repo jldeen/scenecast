@@ -29,8 +29,10 @@
   function text(url) {
     const entry = file(url);
     if (typeof entry.text !== 'string') throw new Error(`Not a text resource: ${keyOf(url)}`);
-    if (keyOf(url) === '__replica/fonts' || keyOf(url) === 'manifest.json') return entry.text;
-    return replaceAssets(entry.text);
+    const key = keyOf(url);
+    if (key === '__replica/fonts' || key === '__replica/presenter' || key === 'manifest.json') return entry.text;
+    // The shell's own change to a capture (who's presenting), on its markup before its assets are made inline.
+    return replaceAssets(api.transform ? api.transform(entry.text, key) : entry.text);
   }
   function document(url, stack = new Set()) {
     const key = keyOf(url);
@@ -48,17 +50,18 @@
   }
   function module(path) {
     if (modules.has(path)) return modules.get(path);
-    const allowed = ['/app/morph.js', '/app/presenter-key.js', '/app/bundle-flow.js', '/app/variants.js', '/app/focus.js', '/app/focus-module.js', '/app/shell.js'];
+    const allowed = ['/app/morph.js', '/app/select.js', '/app/presenter-key.js', '/app/bundle-flow.js', '/app/variants.js', '/app/presenter-swap.js', '/app/focus.js', '/app/focus-module.js', '/app/shell.js'];
     if (!allowed.includes(path)) throw new Error(`Offline playback does not support custom module ${path}`);
     let source = text(new URL(path.slice(1), root));
     const deps = {
       '/app/focus-module.js': ['./focus.js', './presenter-key.js'],
-      '/app/shell.js': ['./morph.js', './presenter-key.js', './bundle-flow.js', './variants.js'],
+      '/app/shell.js': ['./morph.js', './presenter-key.js', './bundle-flow.js', './variants.js', './presenter-swap.js', './select.js'],
     }[path] || [];
     for (const dep of deps) source = source.replaceAll(`'${dep}'`, JSON.stringify(module('/app/' + dep.slice(2))));
     const value = 'data:text/javascript;charset=utf-8,' + encodeURIComponent(source);
     modules.set(path, value);
     return value;
   }
-  globalThis.__scenecastOffline = { text, document, asset, module };
+  const api = { text, document, asset, module, transform: null };
+  globalThis.__scenecastOffline = api;
 })();

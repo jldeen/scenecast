@@ -13,6 +13,7 @@ use crate::engine::{Engine, EngineError, Progress, with_demo};
 use crate::fingerprint::{FingerprintError, fingerprint_of, fingerprint_tree};
 use crate::flow::{FlowError, compile_recording};
 use crate::publish::{PublishError, PublishMode, publish};
+use crate::redact::{Marks, RedactError, RedactReport};
 use crate::scrub::{ScrubCache, ScrubError, ScrubReport, scrub_tree_cached};
 use crate::sync::{SyncError, SyncReport, sync_manifest};
 
@@ -36,6 +37,8 @@ pub enum BuildError {
     Publish(#[from] PublishError),
     #[error(transparent)]
     Asset(#[from] AssetError),
+    #[error(transparent)]
+    Redact(#[from] RedactError),
     #[error("cannot resolve raw capture folder: HOME and USERPROFILE are unset")]
     MissingHome,
     #[error("raw capture folder is not UTF-8")]
@@ -59,6 +62,8 @@ pub struct BuildResult {
     pub credentials_in: Option<&'static str>,
     pub scrub: ScrubReport,
     pub sync: Option<SyncReport>,
+    /// The redaction check (`redact.json`): none when the demo marks nothing.
+    pub redact: Option<RedactReport>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,15 +74,15 @@ struct BuildFingerprint {
     algorithm: String,
 }
 
+include!(concat!(env!("OUT_DIR"), "/algorithm_sources.rs"));
+
+/// Every source file of this crate (build.rs at the crate root lists them), so a change to any module, the scrub
+/// included, builds again instead of keeping stale output.
 fn algorithm_hash() -> String {
     let mut hash = Sha256::new();
-    for source in [
-        include_bytes!("assets.rs").as_slice(),
-        include_bytes!("compose.rs").as_slice(),
-        include_bytes!("interactions.rs").as_slice(),
-        include_bytes!("streams.rs").as_slice(),
-        include_bytes!("publish.rs").as_slice(),
-    ] {
+    for (name, source) in ALGORITHM_SOURCES {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
         hash.update((source.len() as u64).to_le_bytes());
         hash.update(source);
     }
@@ -140,6 +145,44 @@ fn write_report(dir: &Path, report: &ScrubReport) -> Result<(), BuildError> {
     fs::write(
         out.join("scrub.json"),
         format!("{}\n", serde_json::to_string_pretty(report)?),
+    )?;
+    Ok(())
+}
+
+/// `.out/replacements.json`: every automatic replacement this build made. Shown text is never replaced automatically
+/// (personal data is only reported); a secret value in a URL or a header is swapped for one of the same shape. What
+/// the presenter marked (redact.json) is listed apart.
+fn write_replacements(dir: &Path, scrub: &ScrubReport, marks: &Marks) -> Result<(), BuildError> {
+    let js: serde_json::Value = fs::read(dir.join(".out").join("replacements-js.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let secret_values = crate::assets::SECRET_VALUES.load(std::sync::atomic::Ordering::Relaxed)
+        + js["secretValues"].as_u64().unwrap_or(0) as usize;
+    let built = |credential: bool| {
+        scrub
+            .findings
+            .iter()
+            .filter(|f| f.source == "built" && f.finding.credential == credential)
+            .count()
+    };
+    let value = serde_json::json!({
+        "automatic": {
+            "shownText": 0,
+            "secretValues": secret_values,
+            "credentialsInBuiltFiles": built(true),
+        },
+        "reportedOnly": { "personalData": built(false) },
+        "marked": {
+            "texts": marks.originals().len(),
+            "imageRegions": marks.regions.iter().map(|r| r.images.len()).sum::<usize>(),
+        },
+    });
+    let out = dir.join(".out");
+    fs::create_dir_all(&out)?;
+    fs::write(
+        out.join("replacements.json"),
+        format!("{}\n", serde_json::to_string_pretty(&value)?),
     )?;
     Ok(())
 }
@@ -254,6 +297,9 @@ fn build_with_raw(
     // Captures already scanned (while recording, or by an earlier build) aren't scanned again: see ScrubCache.
     let mut cache = ScrubCache::for_demo(dir, &allowlist);
     on(BuildProgress::Stage("scrub-raw"));
+    // A credential-shaped value is passed over only when this build's scrubs made it (crate::scrub::remember_made):
+    // in raw captures, what `stunt scrub --redact` recorded there.
+    crate::scrub::load_made(&raw);
     let raw_files = if raw.exists() {
         Some(scrub_tree_cached(
             &raw,
@@ -276,6 +322,7 @@ fn build_with_raw(
             credentials_in: Some("raw"),
             scrub: report,
             sync: None,
+            redact: None,
         });
     }
     on(BuildProgress::Stage("fingerprint"));
@@ -341,6 +388,8 @@ fn build_with_raw(
         args.push("--compiled-flow".into());
     }
     on(BuildProgress::Stage("process"));
+    crate::assets::SECRET_VALUES.store(0, std::sync::atomic::Ordering::Relaxed);
+    let _ = fs::remove_file(dir.join(".out").join("replacements-js.json"));
     let mut env = vec![
         (OsString::from("REPLICA_RAW"), raw.as_os_str().to_owned()),
         (
@@ -417,7 +466,30 @@ fn build_with_raw(
         Some(&mut control),
     );
     drop(base);
+    // What the presenter marked as sensitive (redact.json): images painted, then every form of each text swapped in
+    // every built file, after the engine's own swaps and before the scrub (so the fingerprint is of data/ as kept).
+    let marks = Marks::for_demo(dir)?;
+    if !marks.is_empty() && data.is_dir() {
+        on(BuildProgress::Stage("redact"));
+        crate::redact::paint_images(&data, &marks)?;
+        crate::redact::redact_tree(&data, &marks.originals())?;
+        crate::redact::redact_names(&data, &marks.originals())?;
+    }
     on(BuildProgress::Stage("scrub-built"));
+    // What the JavaScript build swapped secrets for: the only neutral-looking values the scan may pass over.
+    let js: serde_json::Value = fs::read(dir.join(".out").join("replacements-js.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    for v in js["madeValues"].as_array().into_iter().flatten() {
+        if let Some(v) = v.as_str() {
+            crate::scrub::remember_made("", v);
+        }
+    }
+    // Kept with data/, so a later export or another computer's scan passes over the same values.
+    if data.is_dir() {
+        crate::scrub::save_made(&data)?;
+    }
     // data/ as it is after the scrub (its files' hashes, redactions included): the output fingerprint, with no
     // second read.
     let mut data_files = None;
@@ -463,6 +535,7 @@ fn build_with_raw(
             credentials_in: Some("built"),
             scrub: report,
             sync: None,
+            redact: None,
         });
     }
     if code != 0 {
@@ -471,11 +544,21 @@ fn build_with_raw(
             credentials_in: None,
             scrub: report,
             sync: None,
+            redact: None,
         });
     }
     on(BuildProgress::Stage("sync"));
     let synced = sync_with_baseline(dir)?;
-    let code = if synced.is_valid() { 0 } else { 1 };
+    let mut code = if synced.is_valid() { 0 } else { 1 };
+    write_replacements(dir, &report, &marks)?;
+    // The proof: no form of any mark, and no redaction marker ("[REDACTED]"), in anything the build wrote (data/ and
+    // the manifest; the sync swapped the manifest's, as it does on every write).
+    on(BuildProgress::Stage("redact-check"));
+    let checked = crate::redact::check(dir, &[data.clone(), dir.join("manifest.json")])?;
+    if !checked.pass() {
+        code = 1;
+    }
+    let redact = Some(checked);
     if code == 0
         && let Some(raw) = raw_hash
         && let Some(files) = data_files
@@ -504,12 +587,38 @@ fn build_with_raw(
         credentials_in: None,
         scrub: report,
         sync: Some(synced),
+        redact,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_algorithm_hash_covers_every_source_file() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut on_disk: Vec<String> = fs::read_dir(&src)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".rs"))
+            .collect();
+        on_disk.sort();
+        let hashed: Vec<String> = ALGORITHM_SOURCES
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        assert_eq!(hashed, on_disk);
+        for (name, bytes) in ALGORITHM_SOURCES {
+            assert_eq!(
+                *bytes,
+                fs::read(src.join(name)).unwrap().as_slice(),
+                "{name}"
+            );
+        }
+        assert!(hashed.iter().any(|n| n == "scrub.rs"));
+    }
 
     #[test]
     fn reports_raw_scrub_failure_and_progress_before_running_engine() {

@@ -33,7 +33,9 @@ async function oneRun(n) {
   const ctx = await browser.newContext({ viewport: { width: Math.round(VP.width / ZOOM), height: Math.round(VP.height / ZOOM) }, deviceScaleFactor: VP.dpr * ZOOM });
   const page = await ctx.newPage();
   const noise = [];
-  page.on('console', m => noise.push(m.type() + ': ' + m.text().slice(0, 200)));
+  // Chrome's own accessibility notice about the captured page's aria-hidden (the product says the same live): not
+  // the replica's doing.
+  page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) noise.push(m.type() + ': ' + m.text().slice(0, 200)); });
   page.on('pageerror', e => noise.push('pageerror: ' + e.message.slice(0, 200)));
   page.on('requestfailed', r => noise.push('failed: ' + r.url().slice(0, 120)));
   page.on('response', r => { if (r.status() >= 400) noise.push(r.status() + ' ' + r.url().slice(0, 120)); });
