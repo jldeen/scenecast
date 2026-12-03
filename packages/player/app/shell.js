@@ -1018,6 +1018,33 @@ function settledRect(el) {
   const dx = +m[1] - t.m41, dy = +m[2] - t.m42;
   return Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01 ? r : { x: r.x + dx, y: r.y + dy, width: r.width, height: r.height, top: r.top + dy, left: r.left + dx, right: r.right + dx, bottom: r.bottom + dy };
 }
+// How far short of the window's edge a popup capped to fit stops (Fluent's default overflow padding).
+const EDGE = 8;
+// The box whose height a popup's stylesheet sets: the positioned element, or the popup inside a positioner (Base UI,
+// Radix), down the chain of single children as tall as it.
+function capTarget(pos) {
+  const W = pos.ownerDocument.defaultView, h0 = pos.getBoundingClientRect().height;
+  let e = pos, best = pos;
+  for (let k = 0; k < 4; k++) {
+    if (W.getComputedStyle(e).maxHeight !== 'none') best = e;
+    const kids = [...e.children].filter(c => c.getBoundingClientRect().height >= h0 * 0.9 - 1);
+    if (kids.length !== 1) break;
+    e = kids[0];
+  }
+  return best;
+}
+function uncap(el, pos) {
+  if (!el || el.__d1mh === undefined) return;
+  el.style.maxHeight = el.__d1mh; el.style.overflowY = el.__d1oy;
+  delete el.__d1mh; delete el.__d1oy; delete pos.__d1cap;
+}
+// Caps a popup's height. A surface that doesn't scroll itself (no flex column with a scroller inside) scrolls.
+function capTo(el, pos, px) {
+  el.__d1mh = el.style.maxHeight; el.__d1oy = el.style.overflowY;
+  el.style.maxHeight = px + 'px';
+  if (el.scrollHeight > el.clientHeight + 1 && el.ownerDocument.defaultView.getComputedStyle(el).overflowY === 'visible') el.style.overflowY = 'auto';
+  pos.__d1cap = px;
+}
 function hvPlace(h) {
   for (const { q, node } of h.portals) {
     if (!q.pos) continue;
@@ -1026,7 +1053,10 @@ function hvPlace(h) {
     const pos = fp.pos;
     const W = h.doc.defaultView, vw = W.innerWidth, vh = W.innerHeight;
     const T = hvTrigger(h.el, q.trigger, q.triggerRect).getBoundingClientRect(), T0 = q.triggerRect;
-    const R = settledRect(pos), w = R.width, ht = R.height;
+    // Measured at its own height: a cap from a shorter window (below) comes off first.
+    const capEl = capTarget(pos); uncap(capEl, pos);
+    const R = settledRect(pos), w = R.width;
+    let ht = R.height;
     const vp = q.vp || [1920, 1080];
     let P0 = fp.rect, [side, align] = sideOf(fp.placement, P0, T0);
     // Above or to the left only because below or to the right didn't fit in the recorded window (a menu opened from
@@ -1036,6 +1066,19 @@ function hvPlace(h) {
     if (flipped && side === 'top') { P0 = { ...P0, y: T0.y + T0.h + (T0.y - P0.y - P0.h) }; side = 'bottom'; }
     else if (flipped && side === 'left') { P0 = { ...P0, x: T0.x + T0.w + (T0.x - P0.x - P0.w) }; side = 'right'; }
     const vert = side === 'top' || side === 'bottom';
+    // Too tall for the window on its side: the app's positioner (Floating UI's flip and size) opens it on the side
+    // with more room and caps its height there, EDGE px short of the window, so its list scrolls inside. Beside the
+    // control (a submenu), capped at the window's height.
+    let cap = 0;
+    if (vert) {
+      const gap = side === 'bottom' ? P0.y - (T0.y + T0.h) : T0.y - (P0.y + P0.h);
+      const below = vh - (T.bottom + gap), above = T.top - gap, mine = side === 'bottom' ? below : above, other = side === 'bottom' ? above : below;
+      if (ht > mine && ht > other) {
+        if (other > mine) { P0 = side === 'bottom' ? { ...P0, y: T0.y - gap - P0.h } : { ...P0, y: T0.y + T0.h + gap }; side = side === 'bottom' ? 'top' : 'bottom'; }
+        cap = Math.max(48, Math.max(mine, other) - EDGE);
+      }
+    } else if (ht > vh - 2 * EDGE) cap = Math.max(48, vh - 2 * EDGE);
+    if (cap && cap < ht) { capTo(capEl, pos, cap); ht = settledRect(pos).height; }
     // Cross axis: aligned like the capture; an edge it was pushed against there is kept here too.
     const [t0, tl0, p0, pl0, view0, tl, tlen, plen, view] = vert ? [T0.x, T0.w, P0.x, P0.w, vp[0], T.x, T.width, w, vw] : [T0.y, T0.h, P0.y, P0.h, vp[1], T.y, T.height, ht, vh];
     const ref0 = align === 'start' ? t0 : align === 'end' ? t0 + tl0 : t0 + tl0 / 2;
@@ -1568,6 +1611,36 @@ function baseAnchor(p) {
   else { tx = side === 'right' ? P.x + ox - aw : P.x + ox; ty = across(parts[1], P.y, P.h, ah, oy); }
   return { P, T: { x: tx, y: ty, w: aw, h: ah }, placement: side + (align !== 'center' ? '-' + align : '') };
 }
+// Popups open in a capture: Base UI's (data-side, with the anchor's size) and Floating UI or Popper's
+// (data-popper-placement: Fluent's popovers and menus, placed by translate).
+const CAPTURED_POP = '[data-side][data-open], [data-popper-placement]';
+// A Floating UI popup in a capture: its placement names the side and alignment, and the control is the one naming it
+// (aria-controls), else the dropdown nearest the edge it opened from. The recorded control is put where the placement
+// says, as wide as Fluent recorded it (--fui-match-target-size) and as far from the popup as now (up to 12 px: the
+// gap; further is another window's layout).
+function popperAnchor(p, doc, named) {
+  const pl = p.getAttribute('data-popper-placement') || '', [side, align = 'center'] = pl.split('-');
+  const m = /translate(?:3d)?\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(p.style.transform || '');
+  if (!m || !/^(top|bottom|left|right)$/.test(side)) return null;
+  const r = p.getBoundingClientRect(), P = { x: +m[1], y: +m[2], w: r.width, h: r.height };
+  const vert = side === 'top' || side === 'bottom';
+  const point = vert ? [align === 'start' ? P.x : align === 'end' ? P.x + P.w : P.x + P.w / 2, side === 'bottom' ? P.y : P.y + P.h] : [side === 'right' ? P.x : P.x + P.w, align === 'start' ? P.y : align === 'end' ? P.y + P.h : P.y + P.h / 2];
+  const edge = (t, rr) => vert ? [align === 'start' ? rr.x : align === 'end' ? rr.right : rr.x + rr.width / 2, side === 'bottom' ? rr.bottom : rr.y] : [side === 'right' ? rr.right : rr.x, align === 'start' ? rr.y : align === 'end' ? rr.bottom : rr.y + rr.height / 2];
+  let t = named, best = 300;
+  if (!t) for (const e of doc.querySelectorAll('[aria-haspopup]:not([aria-haspopup="false"]),[aria-expanded="true"],[data-popup-open]')) {
+    if (p.contains(e) || e.closest(CAPTURED_POP)) continue;
+    const rr = e.getBoundingClientRect(); if (!rr.width || !rr.height) continue;
+    const [ex, ey] = edge(e, rr), d = Math.hypot(ex - point[0], ey - point[1]);
+    if (d < best) { best = d; t = e; }
+  }
+  if (!t) return null;
+  const tr = t.getBoundingClientRect();
+  const tw = parseFloat(p.style.getPropertyValue('--fui-match-target-size')) || tr.width, th = tr.height;
+  const [ex, ey] = edge(t, tr), gap = Math.max(0, Math.min(12, vert ? Math.abs(point[1] - ey) : Math.abs(point[0] - ex)));
+  const ax = vert ? (align === 'start' ? P.x : align === 'end' ? P.x + P.w - tw : P.x + P.w / 2 - tw / 2) : side === 'right' ? P.x - gap - tw : P.x + P.w + gap;
+  const ay = vert ? (side === 'bottom' ? P.y - gap - th : P.y + P.h + gap) : align === 'start' ? P.y : align === 'end' ? P.y + P.h - th : P.y + P.h / 2 - th / 2;
+  return { t, P, T: { x: ax, y: ay, w: tw, h: th }, placement: pl };
+}
 // Popups open in a capture (the model menu, a tooltip the pointer was on) sit where the real page put them, in its
 // pixels. Here the control can be elsewhere (another window size, a part the build took out): each popup is placed
 // against its control as the real one was (same side, gap and alignment, hvPlace), on every layout. The control:
@@ -1575,7 +1648,7 @@ function baseAnchor(p) {
 function floatCaptured(app) {
   const doc = app.iframe.contentDocument, W = doc && doc.defaultView, snap = S[app.state].snap, vp = snapVps.get(snap) || [W ? W.innerWidth : 1600, W ? W.innerHeight : 900];
   if (!W) return;
-  const pops = [...doc.querySelectorAll('[data-side][data-open]')].filter(e => (e.__d1f || /translate/.test(e.style.transform || '')) && !e.closest('[data-d1-hv],[data-d1-clk]'));
+  const pops = [...doc.querySelectorAll(CAPTURED_POP)].filter(e => (e.__d1f || /translate/.test(e.style.transform || '')) && !e.closest('[data-d1-hv],[data-d1-clk]'));
   if (!pops.length) return;
   const triggerOf = (pop, T) => {
     for (const id of [pop, ...pop.querySelectorAll('[id]')].map(e => e.id).filter(Boolean)) {
@@ -1588,11 +1661,17 @@ function floatCaptured(app) {
   };
   for (const p of pops) {
     if (p.__d1f && p.__d1f.snap === snap) continue;
+    if (!p.hasAttribute('data-side')) { const f = popperAnchor(p, doc, triggerOf(p, null)); p.__d1f = { snap, t: f && f.t, q: f && { pos: { rect: f.P, path: [], placement: f.placement }, triggerRect: f.T, trigger: null, vp } }; continue; }
     const g = baseAnchor(p);
     const t = triggerOf(p, g && g.T);
     p.__d1f = { snap, t, q: g && { pos: { rect: g.P, path: [], placement: g.placement }, triggerRect: g.T, trigger: null, vp } };
   }
-  for (const p of pops) if (p.__d1f.snap === snap && p.__d1f.q && p.__d1f.t && p.__d1f.t.isConnected) hvPlace({ el: p.__d1f.t, doc, portals: [{ q: p.__d1f.q, node: p }] });
+  for (const p of pops) {
+    if (p.__d1f.snap !== snap || !p.__d1f.q || !p.__d1f.t || !p.__d1f.t.isConnected) continue;
+    // Fluent sizes a popup to its control (matchTargetSize) on every layout; the control here is its own width.
+    if (p.style.getPropertyValue('--fui-match-target-size')) p.style.setProperty('--fui-match-target-size', p.__d1f.t.getBoundingClientRect().width + 'px');
+    hvPlace({ el: p.__d1f.t, doc, portals: [{ q: p.__d1f.q, node: p }] });
+  }
 }
 
 function applyLayout(app) {
@@ -2311,7 +2390,7 @@ window.d1 = {
     for (const r of clkState(app).open) if (r.place) each('click', r.d.id, r.place);
     // Popups open in the screen's capture, against where Base UI's positioner says the real control was.
     const doc = app.iframe.contentDocument;
-    if (doc) for (const p of doc.querySelectorAll('[data-side][data-open]')) {
+    if (doc) for (const p of doc.querySelectorAll(CAPTURED_POP)) {
       const f = p.__d1f;
       if (!f || f.snap !== (S[app.state] || {}).snap) continue;
       const text = norm(p.innerText).slice(0, 60);
@@ -2327,7 +2406,12 @@ function popBox(el, q, node) {
   const t = hvTrigger(el, q.trigger, q.triggerRect).getBoundingClientRect();
   let tx = t.x, ty = t.y;
   for (let win = pos.ownerDocument.defaultView; win.frameElement; win = win.parent) { const fr = win.frameElement.getBoundingClientRect(); x += fr.x; y += fr.y; tx += fr.x; ty += fr.y; }
-  const P0 = fp.rect, T0 = q.triggerRect || { x: tx, y: ty, w: t.width, h: t.height };
+  const T0 = q.triggerRect || { x: tx, y: ty, w: t.width, h: t.height };
+  // Capped to fit the window (hvPlace): as tall as the cap, on the side with more room.
+  let P0 = fp.rect;
+  // Sized to its control (Fluent's matchTargetSize): as wide as the control is here.
+  if (pos.style.getPropertyValue('--fui-match-target-size')) P0 = { ...P0, w: t.width };
+  if (pos.__d1cap && pos.__d1cap < P0.h) P0 = { ...P0, h: pos.__d1cap, ...(sideOf(fp.placement, fp.rect, T0)[0] === 'top' ? { y: P0.y + P0.h - pos.__d1cap } : {}) };
   const r = v => Math.round(v * 10) / 10;
   // Moved with its control, on the side and at the edge (or middle) the real page aligned it to: hovered on another
   // message of a different size, a toolbar at its top-end sits at that message's top-end.
