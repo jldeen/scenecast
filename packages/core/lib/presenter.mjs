@@ -78,7 +78,8 @@ export function writePresenter(dir, p) { writeFileSync(join(dir, PRESENTER_JSON)
 // `recorded` set by hand.
 export function updateRecordedPresenter(demo) {
   const cur = readPresenter(demo.dir);
-  if (cur.recorded && cur.recorded.set) return cur.recorded;
+  // Set by hand: only the name is required.
+  if (cur.recorded && cur.recorded.set) return { ...cur.recorded, aliases: cur.recorded.aliases || [], photos: cur.recorded.photos || [], found: cur.recorded.found || [] };
   const pages = [];
   const read = d => { if (!existsSync(d)) return; for (const f of readdirSync(d, { recursive: true })) if (/\.(html|json)$/.test(f)) pages.push(readFileSync(join(d, f), 'utf8')); };
   read(join(demo.data, 'snaps')); read(join(demo.data, 'streams'));
