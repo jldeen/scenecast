@@ -31,6 +31,10 @@ export function applyEdits(text, compiled, id = null) {
   }
   return text;
 }
+// The renames that show on a capture (an edit's `in` kept): its old words → new. A stream: scope counts on every
+// screen, since a stream can play on any of them.
+export const renamesIn = (edits, snap) => (edits || []).filter(e => Array.isArray(e.replace) && typeof e.replace[1] === 'string' && e.replace[1].trim() && e.replace[0] !== e.replace[1]
+  && (!e.in || e.in.includes(snap) || e.in.some(id => String(id).startsWith('stream:')))).map(e => ({ from: e.replace[0], to: e.replace[1] }));
 // A name on its own: not inside a longer one ("contract-policy-expert-rft-train.jsonl" isn't "contract-policy-expert"),
 // in text, a label or a link's path.
 const nameRe = t => new RegExp(`(?<![\\w.-])${textRe(t)}(?![\\w-]|\\.\\w)`, 'g');

@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compileEdits, applyEdits, editWords } from './edits.mjs';
+import { compileEdits, applyEdits, editWords, renamesIn } from './edits.mjs';
+
+test('a rename is masked only on the captures it applies to', () => {
+  const edits = [{ replace: ['Old', 'New'], in: ['s2'] }, { replace: ['Bot', 'Agent'] }, { replace: ['A', 'B'], in: ['stream:answer'] }, { remove: 'x' }];
+  assert.deepEqual(renamesIn(edits, 's1').map(r => r.from), ['Bot', 'A']);
+  assert.deepEqual(renamesIn(edits, 's2').map(r => r.from), ['Old', 'Bot', 'A']);
+});
 
 test('dropRow takes the older real item\'s rows out before a rename gives another its name', () => {
   const html = '<h1>contract-policy-expert</h1><table><tr><td>Name</td></tr>'

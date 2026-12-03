@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { availableParallelism } from 'node:os';
 import { diffDetail, verdict } from './compare.mjs';
 import { loadDemo, arg } from '@stuntdouble/core/lib/demo.mjs';
+import { renamesIn } from '@stuntdouble/core/lib/edits.mjs';
 import { openReplica } from './replica-render.mjs';
 import { normFamily, normWeight, parseLoaded, loadedFace, srcParts, declValue, fontVerdicts as verdictsOf } from './fonts.mjs';
 
@@ -151,7 +152,6 @@ const cmps = await Promise.all(Array.from({ length: LANES }, async () => (await 
 // The demo's renames (flow.edits replace): the real screenshot has the old words, the replica the new ones, by design.
 // Their boxes on the replica's screen (each line the new words are on, from them to the end of their element's line,
 // wide enough for the old words) are left out of the comparison on both sides.
-const RENAMES = (flow.edits || []).filter(e => Array.isArray(e.replace) && typeof e.replace[1] === 'string' && e.replace[1].trim() && e.replace[0] !== e.replace[1]).map(e => ({ from: e.replace[0], to: e.replace[1] }));
 const renameBoxes = ([app, renames]) => {
   const out = [], docs = [];
   const walk = (d, ox, oy) => { docs.push([d, ox, oy]); for (const f of d.querySelectorAll('iframe')) { try { const r = f.getBoundingClientRect(); if (f.contentDocument) walk(f.contentDocument, ox + r.x, oy + r.y); } catch (e) {} } };
@@ -178,7 +178,8 @@ async function render(it, lane) {
   if (r.error) return r;
   const png = await R.shoot(r.page);
   const fonts = it.kind === 'state' ? await r.page.evaluate(replicaFontsIn, it.app) : null;
-  const masks = RENAMES.length ? await r.page.evaluate(renameBoxes, [it.app, RENAMES]) : null;
+  const renames = renamesIn(flow.edits, it.snap);
+  const masks = renames.length ? await r.page.evaluate(renameBoxes, [it.app, renames]) : null;
   return { png, fonts, masks: masks && masks.boxes.length ? masks : null };
 }
 
