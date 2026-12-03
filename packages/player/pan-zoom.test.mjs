@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseView, viewTransform, zoomAt, wheelFactor, ruleT, fill, fitScale, counterScale } from './app/pan-zoom.js';
+
+test('reads and writes translate(x, y) scale(k), in a style or an SVG transform', () => {
+  assert.deepEqual(parseView('translate(-84px, -50px) scale(0.75)'), { x: -84, y: -50, k: 0.75 });
+  assert.deepEqual(parseView('translate(12.5,-3) scale(2)'), { x: 12.5, y: -3, k: 2 });
+  assert.deepEqual(parseView('translate3d(1px, 2px, 0px) scale(1.5)'), { x: 1, y: 2, k: 1.5 });
+  assert.equal(parseView('scale(2)'), null);
+  assert.equal(viewTransform({ x: 1, y: 2, k: 0.5 }), 'translate(1px, 2px) scale(0.5)');
+  assert.equal(viewTransform({ x: 1, y: 2, k: 0.5 }, true), 'translate(1, 2) scale(0.5)');
+});
+
+test('zooms around the pointer, within min and max × the fitted scale', () => {
+  const e = { min: 0.5, max: 3 }, fit = 0.6;
+  const v = zoomAt({ x: 43.5, y: 10, k: 0.6 }, 1.5, 500, 250, e, fit);
+  assert.ok(Math.abs(v.k - 0.9) < 1e-9);
+  // The map point under the pointer stays under it.
+  assert.ok(Math.abs((500 - 43.5) / 0.6 - (500 - v.x) / v.k) < 1e-9);
+  assert.ok(Math.abs(zoomAt(v, 100, 0, 0, e, fit).k - 1.8) < 1e-9);
+  assert.ok(Math.abs(zoomAt(v, 0.01, 0, 0, e, fit).k - 0.3) < 1e-9);
+  assert.ok(Math.abs(fitScale({ fit: 0.96 }, { w: 1107, h: 500 }, { w: 1700, h: 800 }) - 0.6) < 1e-9);
+  assert.equal(fitScale({}, { w: 1107, h: 500 }, { w: 1700, h: 800 }), 1);
+});
+
+test('the wheel: pixels per step, lines and pages as pixels, capped per event', () => {
+  assert.ok(Math.abs(wheelFactor({ deltaY: -10, deltaMode: 0 }, 500) - Math.exp(0.018)) < 1e-12);
+  assert.ok(Math.abs(wheelFactor({ deltaY: -100, deltaMode: 0 }, 500) - Math.exp(0.12)) < 1e-12);
+  assert.ok(Math.abs(wheelFactor({ deltaY: 3, deltaMode: 1 }, 500) - Math.exp(-0.0864)) < 1e-12);
+  assert.ok(Math.abs(wheelFactor({ deltaY: 1, deltaMode: 2 }, 500) - Math.exp(-0.12)) < 1e-12);
+});
+
+test("a rule's t: a threshold, a smoothstep window, a step in it, and a hold", () => {
+  assert.equal(ruleT({ at: 0.8 }, 0.79), 0);
+  assert.equal(ruleT({ at: 0.8 }, 0.8), 1);
+  assert.ok(Math.abs(ruleT({ at: [1.1, 1.45] }, 1.275) - 0.5) < 1e-9);
+  assert.equal(ruleT({ at: [1.1, 1.45] }, 2), 1);
+  assert.equal(ruleT({ at: [1.5, 1.85], step: 0.5 }, 1.67), 0);
+  assert.equal(ruleT({ at: [1.5, 1.85], step: 0.5 }, 1.68), 1);
+  assert.equal(ruleT({ at: [1.5, 1.85] }, 1, true), 1);
+  assert.equal(ruleT({}, 0.1), 1);
+});
+
+test('templates: ranges, picks, the scale and the counter-scale', () => {
+  assert.equal(fill('scale({0.9..1})', { t: 0.5 }), 'scale(0.95)');
+  assert.equal(fill('{1..0}', { t: 1 }), '0');
+  assert.equal(fill('translate(-50%, {-14|-21}px)', { t: 0.4 }), 'translate(-50%, -14px)');
+  assert.equal(fill('{none|}', { t: 1 }), '');
+  assert.equal(fill('scale({counter}) {k} {rel}', { counter: 1.4907, k: 0.75, rel: 1.25 }), 'scale(1.4907) 0.75 1.25');
+  // Caldova's tiles: √zoom within 0.9–1.2, over the scale (1.49071 in the capture at 0.75 = 1.25×).
+  const c = { counter: { pow: 0.5, min: 0.9, max: 1.2 } };
+  assert.ok(Math.abs(counterScale(c, 1.25, 0.75) - 1.49071) < 1e-5);
+  assert.ok(Math.abs(counterScale(c, 3, 1.8) - 1.2 / 1.8) < 1e-12);
+});

@@ -2,7 +2,7 @@
 // warns, or is left to a person (manual). Writes .out/fidelity.json and .out/fidelity.md; exits 1 on any failure.
 //   node checks/fidelity.mjs --demo <dir> [--quick] [--states id,id] [--url …] [--skip id,id] [--only id,id]
 //                            [--speed 10] [--jobs N]
-// Items: secrets, render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, groups, chips,
+// Items: secrets, render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, pan-zoom, groups, chips,
 // reset, hovers, notes (the presenter guide), contact-sheet, then the manual ones. The replica server is started for the
 // run on a free port if the demo's isn't up.
 // Fast: the items run at the same time (--jobs pages at once), on a clock --speed times faster (the replica's
@@ -10,7 +10,7 @@
 // --quick checks only what changed since the last passing check (.out/check-base.json): the screens whose served
 // page, frames or definition changed (tweaks included, as the server applies them), with their controls, groups,
 // panes and chips; the presenter keys if the beats changed; hovers if an app's hover data changed. No two-run, zoom,
-// drags, reset or contact sheet: those are for a release (scenecast fidelity, no --quick).
+// drags, pan-zoom, reset or contact sheet: those are for a release (scenecast fidelity, no --quick).
 import { at as __at } from '@stuntdouble/core/lib/at.mjs';
 import { chromium } from 'playwright-core';
 import { spawn, spawnSync } from 'node:child_process';
@@ -825,6 +825,81 @@ try {
     }
   } });
 
+  tasks.push({ id: 'pan-zoom', deps: [], run: async () => {
+    // ---- pan-zoom: every captured map (flow.panZoom) zooms around the pointer on the wheel, up to its max and down to
+    // its min, without scrolling the page; its rules show at max and go at min; a drag pans it by the pointer's move
+    // and clicks nothing; a morph puts the captured view back.
+    if (want('pan-zoom') && !QUICK) {
+      if (!(flow.panZoom || []).length) add('pan-zoom', 'Maps pan and zoom', 'skip', 'no maps (flow.panZoom)');
+      else {
+        const page = await open();
+        const bad = [], done = [];
+        const states = [...new Set((flow.path || []).map(s => s.checkpoint).filter(Boolean))];
+        const pzOf = async (app, i) => (await page.evaluate(a => window.d1.panZoom(a), app)).find(x => x.i === i && x.found);
+        // In the map's document: each rule's elements, how many show a label, and the page's own scroll.
+        const look = (app, e) => page.evaluate(([app, e]) => {
+          const pane = [window.d1.doc(app), ...[...window.d1.doc(app).querySelectorAll('iframe')].map(f => { try { return f.contentDocument; } catch (x) { return null; } })].filter(Boolean).map(d => d.querySelector(e.pane)).find(Boolean);
+          if (!pane) return null;
+          const el = pane.matches(e.sel) ? pane : pane.querySelector(e.sel);
+          const shown = l => { const r = l.getBoundingClientRect(); return r.width > 0 && r.height > 0 && l.textContent.trim(); };
+          return { transform: el && (el.getAttribute('transform') || el.style.transform), scroll: pane.ownerDocument.scrollingElement.scrollTop,
+            rules: (e.rules || []).map(r => { const els = [...pane.querySelectorAll(r.sel)]; return { n: els.length, labels: els.filter(x => [...x.children].some(c => c.hasAttribute('data-d1-pz-label') && shown(c))).length }; }) };
+        }, [app, e]);
+        for (const [i, e] of flow.panZoom.entries()) {
+          const pm = { sel: e.pane, frame: e.frame };
+          let st = null;
+          for (const s of states.filter(s => S[s] && S[s].app === e.app && (!e.states || e.states.includes(s)))) { await go(page, s); const r = await locate(page, pm, e.app); if (r && r.w) { st = s; break; } }
+          if (!st) { bad.push(`${e.pane}: not on any screen of the path`); continue; }
+          await page.evaluate(([m, a]) => window.d1.reveal(m, a), [pm, e.app]); await sleep(200);
+          const p = await locate(page, pm, e.app), v0 = await pzOf(e.app, i), l0 = await look(e.app, e);
+          if (!v0) { bad.push(`${e.pane}: ${e.sel} has no translate(x, y) scale(k) on ${st}`); continue; }
+          const name = `${e.app} ${e.pane}`;
+          // In: the map point under the pointer stays under it.
+          await page.mouse.move(p.x, p.y);
+          const pointOf = v => [(p.w / 2 - v.x) / v.k, (p.h / 2 - v.y) / v.k];
+          for (let n = 0; n < 60; n++) { await page.mouse.wheel(0, -120); if (n % 10 === 9 && (await pzOf(e.app, i)).rel >= e.max - 1e-6) break; }
+          await sleep(150);
+          const vIn = await pzOf(e.app, i), lIn = await look(e.app, e);
+          if (!(vIn.k > v0.k)) bad.push(`${name}: the wheel didn't zoom in (scale ${v0.k} → ${vIn.k})`);
+          if (e.max !== undefined && Math.abs(vIn.rel - e.max) > 1e-3) bad.push(`${name}: zoomed in to ${vIn.rel.toFixed(3)}×, the app stops at ${e.max}×`);
+          const [ax, ay] = pointOf(v0), [bx, by] = pointOf(vIn);
+          if (Math.hypot((ax - bx) * vIn.k, (ay - by) * vIn.k) > 2) bad.push(`${name}: the zoom drifted from under the pointer`);
+          if (!lIn.transform || !lIn.transform.includes(`scale(${Math.round(vIn.k * 1e4) / 1e4})`)) bad.push(`${name}: its transform doesn't show the zoom (${lIn.transform})`);
+          if (lIn.scroll !== l0.scroll) bad.push(`${name}: the wheel scrolled the page`);
+          (e.rules || []).forEach((r, j) => {
+            if (!lIn.rules[j].n) bad.push(`${name}: rule ${j} (${r.sel}) finds nothing`);
+            if (r.at !== undefined && vIn.ts[j] !== 1) bad.push(`${name}: rule ${j} (${r.sel}) isn't shown at ${e.max}×`);
+            if (r.label && lIn.rules[j].labels !== lIn.rules[j].n) bad.push(`${name}: rule ${j} shows ${lIn.rules[j].labels} of ${lIn.rules[j].n} labels at ${e.max}×`);
+          });
+          // A drag pans by the pointer's move and clicks nothing on its way.
+          await page.mouse.move(p.x, p.y); await page.mouse.down(); await page.mouse.move(p.x + 60, p.y + 40, { steps: 6 }); await page.mouse.up(); await sleep(250);
+          const vDrag = await pzOf(e.app, i);
+          if (Math.abs(vDrag.x - vIn.x - 60) > 1 || Math.abs(vDrag.y - vIn.y - 40) > 1) bad.push(`${name}: a drag by (60, 40) panned (${(vDrag.x - vIn.x).toFixed(1)}, ${(vDrag.y - vIn.y).toFixed(1)})`);
+          if (await stateOf(page, e.app) !== st) bad.push(`${name}: the drag clicked through to ${await stateOf(page, e.app)}`);
+          // Out: the rules go, held ones too, once she's below release.
+          await page.mouse.move(p.x, p.y);
+          for (let n = 0; n < 80; n++) { await page.mouse.wheel(0, 120); if (n % 10 === 9 && (await pzOf(e.app, i)).rel <= e.min + 1e-6) break; }
+          await sleep(150);
+          const vOut = await pzOf(e.app, i), lOut = await look(e.app, e);
+          if (e.min !== undefined && Math.abs(vOut.rel - e.min) > 1e-3) bad.push(`${name}: zoomed out to ${vOut.rel.toFixed(3)}×, the app stops at ${e.min}×`);
+          (e.rules || []).forEach((r, j) => {
+            const below = r.at !== undefined && (Array.isArray(r.at) ? r.at[1] : r.at) > e.min;
+            if (below && vOut.ts[j] !== 0) bad.push(`${name}: rule ${j} (${r.sel}) still shown at ${e.min}×`);
+            if (below && r.label && lOut.rules[j].labels) bad.push(`${name}: rule ${j} still shows ${lOut.rules[j].labels} labels at ${e.min}×`);
+          });
+          // A morph puts the capture's view back.
+          await page.evaluate(([a, s]) => window.d1.morph(a, s), [e.app, st]); await sleep(300);
+          const vBack = await pzOf(e.app, i), lBack = await look(e.app, e);
+          if (!vBack || vBack.engaged || Math.abs(vBack.k - v0.k) > 1e-6 || lBack.transform !== l0.transform) bad.push(`${name}: a morph to ${st} didn't put its view back (${lBack.transform})`);
+          done.push(`${name} on ${st}: ${v0.rel.toFixed(2)}× → ${vIn.rel.toFixed(2)}× → ${vOut.rel.toFixed(2)}×, ${(e.rules || []).length} rules`);
+        }
+        const errs = [...(await page.evaluate(() => window.d1.errors)), ...page.noise];
+        add('pan-zoom', 'Maps pan and zoom', bad.length || errs.length ? 'fail' : 'pass', bad.length || errs.length ? [...bad, ...errs].join('\n') : done.join(', '));
+        await page.context().close();
+      }
+    }
+  } });
+
   tasks.push({ id: 'groups', deps: [], run: async () => {
     // ---- groups: every collapsed step group on the path's screens opens (its list shows) and closes back to the same
     // page, resting on it first; and one opened while an answer is still coming in stays open to the end. Each screen
@@ -1075,7 +1150,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };

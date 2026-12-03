@@ -7,6 +7,7 @@ import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
+import { createPanZoom } from './pan-zoom.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -57,6 +58,8 @@ let gen = 0;
 const hooks = { key: [], activate: [], jump: [] };
 const errors = [];
 const note = e => { errors.push(String(e && e.stack || e)); };
+// Captured maps that pan and zoom (flow.panZoom, pan-zoom.js).
+const pz = createPanZoom({ flow, frameKeyOf, note });
 
 // ---- loading and preparing documents -------------------------------------------------------------------------
 let loads = 0;
@@ -97,6 +100,7 @@ function prepare(doc, app) {
   W.addEventListener('error', e => { e.preventDefault(); }, true);
   doc.addEventListener('click', e => onClick(e, app, doc), true);
   doc.addEventListener('wheel', e => fallbackInput(e, app, doc), { capture: true, passive: false });
+  doc.addEventListener('wheel', e => { if (!busy && !S[app.state]?.fallback) pz.wheel(e, app, doc); }, { capture: true, passive: false });
   doc.addEventListener('auxclick', e => { if (e.target.closest && e.target.closest('a')) e.preventDefault(); }, true);
   doc.addEventListener('submit', e => e.preventDefault(), true);
   doc.addEventListener('keydown', e => onKey(e, app, doc), true);
@@ -230,6 +234,7 @@ function findTransition(app, kind, target, doc) {
 // ---- events --------------------------------------------------------------------------------------------------
 function onClick(e, app, doc) {
   if (S[app.state]?.fallback) { fallbackInput(e, app, doc); return; }
+  if (pz.swallow(app)) { e.preventDefault(); e.stopPropagation(); return; }
   const a = e.target.closest && e.target.closest('a[href]');
   if (a) e.preventDefault();
   const isBox = e.target.type === 'checkbox' || e.target.type === 'radio';
@@ -251,6 +256,7 @@ function onClick(e, app, doc) {
   if (clkOnOpen(app, doc, e.target)) { e.preventDefault(); e.stopPropagation(); return; }
   const hit = findTransition(app, 'click', e.target, doc);
   if (!hit) {
+    if (pz.button(e, app, doc)) { e.preventDefault(); e.stopPropagation(); return; }
     // Not on the recorded path: a pane, menu or expander the click audit recorded opens and closes in place.
     // Recorded clicks fit the page as it rests, so the control's own hover changes come off first (they can move
     // what the click changes), and go back if the click does nothing.
@@ -909,6 +915,7 @@ function onDown(e, app, doc) {
     startDrag(app, doc, r, h, e);
     return;
   }
+  pz.down(e, app, doc);
 }
 function dragReapply(app) {
   if (!app.sizes || app.dragging) return;
@@ -1688,6 +1695,8 @@ window.d1 = {
   },
   flags: id => ({ ...(apps[id || active].flags || {}) }),
   sizes: id => ({ ...(apps[id || active].sizes || {}) }),
+  // Each panZoom entry on the app's screen: its view (x, y, k, rel) and each rule's t (pan-zoom.js).
+  panZoom: id => { const app = apps[id || active]; return docsOf(app.iframe.contentDocument).flatMap(d => pz.info(app, d)); },
   hoverTrace: () => hvLog.slice(),
   hoverPending: id => [...hvState(apps[id || active]).timers.keys()],
   hovers: id => [...hvState(apps[id || active]).on].map(h => ({ id: h.d.id, text: h.portals.map(p => norm(p.node.innerText)).join(' / '), ops: (h.d.ops || []).length })),

@@ -16,7 +16,7 @@ fixture the full checklist takes about 25 s (168 s before 1.3.0). Each item's ti
 `replica quick` (`fidelity --quick`): it fingerprints what each screen serves (its capture, the streams that end on
 it, its app's layout and hovers, the beats) against the last passing run (`.out/check-base.json`) and checks only
 the screens that changed: transitions, composer and render on those, lists, clicks, groups and chips that live
-there, hovers for an app whose hovers changed, keys if the beats did. It skips two-run, zoom, drags, reset and the
+there, hovers for an app whose hovers changed, keys if the beats did. It skips two-run, zoom, drags, pan-zoom, reset and the
 contact sheet. Focus points run for screens that changed, or all of them if the focus points or the beats changed.
 The presenter guide (`notes`) runs when its notes, script, pictures, the beats or the focus points changed; `quick`
 makes the notes again from the script first. A wording tweak on one screen: about 10–30 s on the fixture (the
@@ -42,6 +42,7 @@ the checks serve the replica on a free port of their own, so the editor or the s
 | `zoom` | Every screen at each zoom in `demo.json` (50–200%) | Errors, or a screen's field off screen. Warns when the page scrolls sideways or differs from the real page at that zoom by more than 3%. Writes `zoom-sheet.png`. | `replica record side zoom` on screens whose layout changes by script; `layout` rules for what the app re-places (pin, set, gridfit). |
 | `clicks` | Panes, sections and menus (from `record side clicks`), resting on each control first (its hover showing) | A control doesn't open in the replica on its screen, doesn't close the real page's way (Escape, again, a click elsewhere, a control in its place, by itself), leaves the page different after closing, or (a sticky pane) doesn't stay through a morph. A control that's the path's own next step on its screen goes there and isn't counted. One with a rule of its own (a flag, a scoped part) fails if the click changes nothing. Warns if no clicks were captured. Writes `clicks/click-sheet-NN.png`. | An unstyled popup: its styles loaded late (see vendorCss in the flow format). A control that does nothing: its shape differs on that screen (`clickFit` in the console). Wrong close: `restore` in `clickPages`. A control not on its screen was recorded on another take of it: `scenecast record side clicks` on that screen. |
 | `drags` | Resizing panes (from `record side drags`) | A handle changes nothing, follows the pointer when the real one waits for release (or the other way), stops at other limits than the real page, or loses its size after a morph. | Recapture the drag audit; edit the rule in `flow.overrides.mjs` (`drags`). |
+| `pan-zoom` | Maps that pan and zoom (`flow.panZoom`) | The wheel doesn't zoom a map, drifts from under the pointer, scrolls the page or stops at other limits than the entry's `min` and `max`; a rule finds nothing, isn't shown at max or is at min (its labels too); a drag doesn't pan by the pointer's move or clicks through; or a morph doesn't put the captured view back. Skipped with no maps. | Check `pane`, `sel` and each rule's `sel` against the capture (the app's source for the numbers). |
 | `groups` | Step groups (from `record side groups`) | A collapsed group on a screen of the path doesn't open with its list, or the page differs after closing it; or a group opened while an answer is still coming in isn't open (with its list) when the answer ends. | No list: capture the group open (`record side groups` on that screen), or check `groups.button` / `label` in demo.json. A group that closes mid-answer: its button has no `aria-controls` (it's matched by label, which changes as it counts). |
 | `chips` | "+N" chips (from `record side chips`) | At a width where "+N" shows, it doesn't show every chip and become "Show less" (or the real label), doesn't stay so through a morph, or "Show less" doesn't put the page back. | A pane pinned at a fixed width doesn't narrow with the window: recapture the chips (and zoom) on a screen before any drag; check `rows` and `gap` in the rule. |
 | `reset` | ⌥0 and a beat jump | After opening panes, menus, a step group and "+N", and resizing, ⌥0 or ⌥1 leaves any of them changed, or ⌥0's page differs from a fresh start. | An engine bug: report it with the demo. |
@@ -60,6 +61,7 @@ The checklist in one line each, for a run sheet:
 - [ ] hover states
 - [ ] panes closing, sections collapsing, menus opening (clicks)
 - [ ] panes resizing (drags)
+- [ ] maps panning and zooming (pan-zoom)
 - [ ] step groups, also mid-answer
 - [ ] "+N" chips and "Show less"
 - [ ] clicks right after resting on a control

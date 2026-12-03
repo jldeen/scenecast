@@ -310,6 +310,10 @@ pub fn export_live(
             include_bytes!("../../../packages/player/app/presenter-swap.js").as_slice(),
         ),
         (
+            "app/pan-zoom.js",
+            include_bytes!("../../../packages/player/app/pan-zoom.js").as_slice(),
+        ),
+        (
             "app/presenter-key.js",
             include_bytes!("../../../packages/player/app/presenter-key.js").as_slice(),
         ),

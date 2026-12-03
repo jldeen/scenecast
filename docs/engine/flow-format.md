@@ -89,6 +89,7 @@ A demo folder holds:
   hoverPages: [ { page, app, base, frame?, only?, cssFrom?, delayMs? } ],
   clickPages: [ clickPage… ],  // panes, sections, menus off the path (record side clicks)
   drags: [ drag… ],            // resize handles (record side drags)
+  panZoom: [ map… ],           // maps that pan and zoom (from overrides)
   groups: [ group… ],          // collapsed step groups in answers (record side groups)
   variants: [ snapId… ],       // captures used only as sources (zoom bands, composed parts)
   lists: [ { app, state, list, seen, count, placed } ],
@@ -252,6 +253,36 @@ writes the rule:
 
 Sizes stay through morphs and go back on ⌥0 and beat jumps.
 
+### Maps (`panZoom`)
+
+A map the app pans and zooms by script (React Flow's viewport, a circle pack's layer) is still in a capture. A
+`panZoom` entry, written in `flow.overrides.mjs` from the app's own source, gives it back: the wheel zooms around the
+pointer, a drag pans (the click that ends a pan clicks nothing), and the parts that change with the zoom follow the
+app's rules. Nothing changes until she wheels, drags or presses a zoom button; a morph puts the capture's view back.
+
+```js
+{ app: 'waypoint', frame, states,      // states: only these screens (default: wherever pane is)
+  pane: '[aria-label="Zoomable agent map"]',               // takes the wheel and the drag
+  sel: '[aria-label="Zoomable agent map"] > div.origin-top-left',  // its transform: translate(x, y) scale(k)
+  fit: 0.96,                 // fitted scale = fit × min(pane / sel size); min, max and `at` are × it (else absolute)
+  min: 0.5, max: 3, wheel: { perPx: 0.0018, maxStep: 0.12 }, drag: 4,
+  dots: 18,                  // the pane's first background layer is a dot grid that moves with the map
+  release: 1.08,             // held rules let go below this
+  counter: { pow: 0.5, min: 0.9, max: 1.2 },               // {counter} = clamp(rel^pow, min, max) / k
+  buttons: { in: '<selector>', out: '<selector>', step: 1.25 },  // zoom buttons off the recorded path
+  rules: [ { sel, at: 0.8 | [from, to], step: 0.5, hold: '<selector>', inert: true,
+             style: { opacity: '{0..1}', transform: 'scale({counter}) translate(-50%, {-14|-21}px)' },
+             swap: ['h-5 w-5', 'h-[34px] w-[34px]'],
+             label: { attr: 'aria-label', match: '^(.*?) \\(', class: '…' } } ] }
+```
+
+A rule's `t` is 1 at or above `at` (a number) or the smoothstep over `[from, to]`; `step` makes it 0 or 1 at that
+value; no `at` is 1. `hold`: 1 while that selector matched when she started (a bubble she'd clicked into), until she
+zooms out below `release`. In styles, `{a..b}` is a to b by t, `{a|b}` is a below t 0.5 and b from it, `{k}` the
+scale, `{rel}` the zoom × the fitted view; an empty value takes the style off. `swap` puts the first classes below t
+0.5 and the second from it; `inert` sets `inert` below it; `label` adds a span with the attribute's text (the regex's
+first group) from it. The `pan-zoom` check wheels each map to its max and min and drags it.
+
 ### Overrides-only fields
 
 | Field | What |
@@ -334,6 +365,7 @@ the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms ou
 
 ## Changes
 
+- **1** (after scenecast 0.5.7): added, optional: `panZoom` (maps that pan and zoom: Caldova's agent map).
 - **1**: added, optional: focus points' `via` (from replica-kit's LTG1189/LTG1194 replicas); `source: "plan"` points
   in `focus.json`, from Make it from my script.
 - **1** (scenecast 0.5, stage E): added, all optional: `{ use }` in `apps[].layout` and `drags`, `packs` in
