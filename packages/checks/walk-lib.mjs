@@ -213,3 +213,34 @@ export function likelyDead(dead, works) {
 
 // A matcher in words: its text, or its aria-label, or its selector.
 export const matcherName = m => { m = m || {}; return m.text || m.textStarts || (String(m.sel || '').match(/aria-label="([^"]+)"/) || [])[1] || m.sel || JSON.stringify(m); };
+
+// Popups open on the screen, in window coordinates: positioned ones (Base UI's data-side positioners, the player's
+// hover and click portals) and menus, listboxes and tooltips. Runs in the replica's window. side: the side of its
+// control the popup says it opens on, when it says.
+export function scanPopups(app) {
+  const top = window.d1.doc(app), out = [];
+  const docs = [[top, 0, 0]];
+  for (const f of top.querySelectorAll('iframe')) { try { if (f.contentDocument && f.contentDocument.body) { const r = f.getBoundingClientRect(); docs.push([f.contentDocument, r.x, r.y]); } } catch (e) { /* another origin */ } }
+  const SEL = '[data-side][data-open], [role=menu], [role=listbox], [role=tooltip]';
+  for (const [d, ox, oy] of docs) for (const e of d.querySelectorAll(SEL)) {
+    if (e.parentElement && e.parentElement.closest(SEL)) continue;
+    const r = e.getBoundingClientRect(), cs = d.defaultView.getComputedStyle(e);
+    if (r.width < 8 || r.height < 8 || cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity < 0.05) continue;
+    out.push({ side: e.getAttribute('data-side') || null, x: Math.round(r.x + ox), y: Math.round(r.y + oy), w: Math.round(r.width), h: Math.round(r.height), text: (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40) });
+  }
+  return out;
+}
+
+// Why a popup isn't where its control's popup belongs, or null: on screen, against the control's edge on the side it
+// opens to (within tol px, the gap the app leaves), and overlapping the control across. ctl and pop: { x, y, w, h }
+// boxes (top-left); pop.side may be null (then the nearest side, by the gap between the two boxes).
+export function popupOff(ctl, pop, vw, vh, tol = 12) {
+  if (pop.x < -1 || pop.y < -1 || pop.x + pop.w > vw + 1 || pop.y + pop.h > vh + 1) return `off screen (${pop.x},${pop.y} ${pop.w}×${pop.h})`;
+  const gap = { bottom: pop.y - (ctl.y + ctl.h), top: ctl.y - (pop.y + pop.h), right: pop.x - (ctl.x + ctl.w), left: ctl.x - (pop.x + pop.w) };
+  const side = pop.side || Object.keys(gap).sort((a, b) => Math.abs(gap[a]) - Math.abs(gap[b]))[0];
+  const g = gap[side];
+  if (!(g >= -tol && g <= tol)) return `${Math.round(g)} px from the control's ${side} edge (${pop.x},${pop.y}; control at ${ctl.x},${ctl.y})`;
+  const across = side === 'top' || side === 'bottom' ? [pop.x, pop.x + pop.w, ctl.x, ctl.x + ctl.w] : [pop.y, pop.y + pop.h, ctl.y, ctl.y + ctl.h];
+  if (across[1] < across[2] - tol || across[0] > across[3] + tol) return `beside the control, not ${side === 'top' || side === 'bottom' ? 'above or below' : 'next to'} it (${pop.x},${pop.y}; control at ${ctl.x},${ctl.y})`;
+  return null;
+}

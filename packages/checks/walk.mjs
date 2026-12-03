@@ -12,7 +12,8 @@
 //             are counted as skipped until one lands again.
 //   reach     Every visible control (links, buttons, tabs, tree and menu items, list rows, nav items) on each screen,
 //             clicked with the mouse from a fresh arrival there. Each must go to a recorded screen, open or close a
-//             recorded menu or pane, or change the page; anything else is a dead click. The player draws nothing
+//             recorded menu or pane, or change the page; anything else is a dead click. A menu or popup a click opens
+//             must sit against the control, on screen, on the side it says (walk-lib popupOff). The player draws nothing
 //             for a click it has no recording of (on stage anything drawn would give it away), so a silent click
 //             is dead; a player that counts them (window.d1.misses) is believed, and so is its dry run (d1.clickAt):
 //             a control for the screen already showing, a zoom button or a disabled control is inert, not dead.
@@ -37,7 +38,7 @@ import { join } from 'node:path';
 import { cpus } from 'node:os';
 import { loadDemo, bundleFlow, arg } from '@stuntdouble/core/lib/demo.mjs';
 import { MOD, idle, locate } from './drive.mjs';
-import { CONTROL_SEL, scanControls, scanOpen, pickControls, classify, failScope, isOpened, exitsFor, composerFields, likelyDead, label, matcherName } from './walk-lib.mjs';
+import { CONTROL_SEL, scanControls, scanOpen, scanPopups, popupOff, pickControls, classify, failScope, isOpened, exitsFor, composerFields, likelyDead, label, matcherName } from './walk-lib.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -200,6 +201,7 @@ const visit = (STATES.length ? STATES : Object.keys(S).filter(id => process.argv
 const deadClicks = [], works = [];
 const reach = { states: 0, tried: 0, live: 0, inert: 0, dead: 0, deadListed: 0, moved: 0, skipped: {}, perState: {} };
 const exits = { opened: 0, tried: 0, trapped: 0, broken: 0, perState: {} };
+const geometry = { checked: 0, off: 0 };
 async function reachState(page, id) {
   const app = S[id].app;
   await arrive(page, id);
@@ -221,8 +223,18 @@ async function reachState(page, id) {
       const dry = await page.evaluate(([x, y, a]) => window.d1.clickAt ? window.d1.clickAt(x, y, a) : null, [c.x, c.y, app]).catch(() => null);
       // The player's miss count now (earlier dead clicks on this screen left it higher than at arrival).
       base.misses = (await snap(page, app)).misses;
+      const pops0 = await page.evaluate(scanPopups, app);
       await clickAt(page, c.x, c.y);
       const r = classify(base, await snap(page, app), dry);
+      // A menu or popup the click opened sits against the control, as the app's positioner puts it.
+      if (r.outcome === 'state' || r.outcome === 'overlay' || r.outcome === 'changed') {
+        const had = new Set(pops0.map(p => p.text));
+        for (const p of (await page.evaluate(scanPopups, app)).filter(p => !had.has(p.text))) {
+          geometry.checked++;
+          const off = popupOff({ x: c.x - c.w / 2, y: c.y - c.h / 2, w: c.w, h: c.h }, p, VP.width, VP.height);
+          if (off) { geometry.off++; fail('reach', id, label(c), `its popup "${p.text}" opens ${off}`); }
+        }
+      }
       const errs = await errorsSince(page, from);
       reach.tried++;
       out.tried.push({ control: label(c), ...r, errors: errs.length ? errs : undefined });
@@ -351,13 +363,13 @@ try {
 const secs = Math.round((Date.now() - T0) / 1000);
 const counts = {
   steps: { walked: walk.walked, passed: walk.passed, failed: walk.failed, skipped: walk.skipped },
-  controls: { states: reach.states, tried: reach.tried, live: reach.live, inert: reach.inert, dead: reach.dead, deadLikely: failures.filter(f => f.likely).length, deadOffPath: reach.deadListed, moved: reach.moved, skipped: reach.skipped, cap: CAP || null },
+  controls: { states: reach.states, tried: reach.tried, live: reach.live, inert: reach.inert, dead: reach.dead, deadLikely: failures.filter(f => f.likely).length, deadOffPath: reach.deadListed, moved: reach.moved, skipped: reach.skipped, cap: CAP || null, popups: geometry },
   overlays: { opened: exits.opened, exitsTried: exits.tried, trapped: exits.trapped, brokenExits: exits.broken },
   composer: { tried: composer.tried, passed: composer.passed, skipped: composer.skipped },
 };
 const summary = [
   PARTS.has('walk') && `walk ${walk.passed}/${walk.walked} steps${walk.skipped ? ` (${walk.skipped} skipped after a miss)` : ''}`,
-  PARTS.has('reach') && `${reach.tried} controls on ${reach.states} screens, ${reach.dead} dead${reach.deadListed ? ` (+${reach.deadListed} off the path)` : ''}`,
+  PARTS.has('reach') && `${reach.tried} controls on ${reach.states} screens, ${reach.dead} dead${reach.deadListed ? ` (+${reach.deadListed} off the path)` : ''}, ${geometry.checked} popups opened, ${geometry.off} away from their control`,
   PARTS.has('exits') && `${exits.opened} opened screens, ${exits.trapped} traps, ${exits.broken} broken exits`,
   PARTS.has('composer') && `composer ${composer.passed}/${composer.tried}`,
 ].filter(Boolean).join('; ');

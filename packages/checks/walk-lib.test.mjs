@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickControls, classify, failScope, isOpened, exitsFor, composerFields, likelyDead } from './walk-lib.mjs';
+import { pickControls, classify, failScope, isOpened, exitsFor, composerFields, likelyDead, popupOff } from './walk-lib.mjs';
 
 const c = (id, o = {}) => ({ id, target: id, role: 'button', name: id, x: 10, y: 10, w: 20, h: 20, ...o });
 
@@ -71,4 +71,16 @@ test('isOpened and exitsFor: what was opened, and the ways out to try', () => {
 test('likelyDead: the dead clicks a presenter hits first', () => {
   const dead = [{ app: 'a', c: c('New', { name: 'New' }) }, { app: 'a', c: c('r', { role: 'link', inList: true }) }, { app: 'a', c: c('Help', { name: 'Help' }) }, { app: 'a', c: c('Issues', { name: 'Issues' }) }];
   assert.deepEqual(likelyDead(dead, [{ app: 'a', c: c('Issues', { name: 'Issues' }) }]), ['New or Send', 'a row of a list', null, 'works on another screen']);
+});
+
+test('popupOff: a menu sits against its control on the side it opens to, on screen', () => {
+  const ctl = { x: 1108, y: 430, w: 99, h: 28 };
+  assert.equal(popupOff(ctl, { side: 'bottom', x: 1108, y: 466, w: 272, h: 75 }, 1600, 900), null);
+  assert.equal(popupOff(ctl, { side: 'top', x: 1065, y: 400, w: 186, h: 26 }, 1600, 900), null);
+  // The model menu replayed where it was captured: 227 px below its control.
+  assert.match(popupOff(ctl, { side: 'bottom', x: 1101, y: 685, w: 272, h: 75 }, 1600, 900), /227 px from the control's bottom edge/);
+  assert.match(popupOff(ctl, { side: 'bottom', x: 200, y: 462, w: 100, h: 40 }, 1600, 900), /beside the control/);
+  assert.match(popupOff(ctl, { side: 'bottom', x: 1500, y: 466, w: 272, h: 75 }, 1600, 900), /off screen/);
+  // No side given: the nearest one.
+  assert.equal(popupOff(ctl, { side: null, x: 1210, y: 420, w: 120, h: 60 }, 1600, 900), null);
 });

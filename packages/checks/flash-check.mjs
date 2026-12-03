@@ -1,0 +1,79 @@
+// Flash check: every dropdown and hover trigger on every screen, hovered with the real mouse the way she does (in from
+// the side, then resting on it with the hand's small jitter), frame by frame (flash-lib.mjs). Fails a hover that
+// goes off and on again, a popup that disappears and comes back or is drawn without its styles, and a control whose
+// look changes back and forth.
+//   node checks/flash-check.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--states id,id] [--jobs N] [--hold ms]
+// Triggers: controls with a popup (aria-haspopup) and controls a recorded hover belongs to (d1.hoverAt). Writes
+// .out/flash/report.json; exits 1 on any flash.
+import { chromium } from 'playwright-core';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { cpus } from 'node:os';
+import { loadDemo, bundleFlow, arg } from '@stuntdouble/core/lib/demo.mjs';
+import { CONTROL_SEL, scanControls } from './walk-lib.mjs';
+import { startRecorder, stopRecorder, flashes } from './flash-lib.mjs';
+
+const args = process.argv.slice(2);
+const demo = loadDemo(args);
+const URL0 = arg(args, '--url', demo.url);
+const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
+const HOLD = +arg(args, '--hold', 900);
+const OUT = join(demo.out, 'flash');
+const flow = await bundleFlow(URL0);
+const S = flow.states;
+const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
+const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback);
+const VP = demo.cfg.viewport;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const b = await chromium.launch({ channel: process.env.REPLICA_CHROME_CHANNEL || 'chrome', headless: true });
+const report = { states: 0, triggers: 0, flashes: [], errors: [] };
+async function arrive(page, id) {
+  await page.evaluate(([a, s]) => window.d1.go(a, s), [S[id].app, id]);
+  await page.evaluate(() => window.d1.idle());
+  await page.mouse.move(VP.width - 2, VP.height / 2);
+  await page.evaluate(() => window.d1.idle());
+}
+async function stateJob(page, id) {
+  const app = S[id].app;
+  await arrive(page, id);
+  const controls = (await page.evaluate(scanControls, [app, CONTROL_SEL])).filter(c => !c.covered && !c.disabled && !c.field && !c.windowCtl && c.w > 4 && c.h > 4 && c.x > 0 && c.y > 0 && c.x < VP.width && c.y < VP.height);
+  const triggers = [];
+  for (const c of controls) {
+    const t = await page.evaluate(([x, y, a]) => {
+      let d = window.d1.doc(a), px = x, py = y, e = d.elementFromPoint(px, py);
+      while (e && e.localName === 'iframe') { const r = e.getBoundingClientRect(); px -= r.x; py -= r.y; d = e.contentDocument; e = d.elementFromPoint(px, py); }
+      const pop = !!(e && e.closest('[aria-haspopup]:not([aria-haspopup="false"])'));
+      const hov = (window.d1.hoverAt(x, y, a).defs || []).length > 0;
+      return pop || hov ? (pop ? 'dropdown' : 'hover') : null;
+    }, [c.x, c.y, app]);
+    if (t) triggers.push({ ...c, kind: t });
+  }
+  report.states++;
+  for (const c of triggers) {
+    await arrive(page, id);
+    await page.evaluate(startRecorder, [app, c.x, c.y]);
+    await page.mouse.move(c.x - Math.min(40, c.w), c.y, { steps: 2 });
+    await page.mouse.move(c.x, c.y, { steps: 4 });
+    for (let t = 0; t < HOLD; t += 60) { await page.mouse.move(c.x + (t / 60) % 2, c.y + ((t / 60) % 3 ? 0 : 1)); await sleep(60); }
+    const rec = await page.evaluate(stopRecorder);
+    report.triggers++;
+    const f = flashes(rec && rec.frames);
+    if (f.length) report.flashes.push({ state: id, control: `${c.kind} "${c.name}"`, at: { x: c.x, y: c.y }, frames: rec.frames.length, found: f });
+  }
+}
+mkdirSync(OUT, { recursive: true });
+const n = Math.max(1, Math.min(JOBS, visit.length));
+const parts = Array.from({ length: n }, () => []);
+visit.forEach((id, i) => parts[i % n].push(id));
+await Promise.all(parts.map(async list => {
+  const page = await (await b.newContext({ viewport: { width: VP.width, height: VP.height }, deviceScaleFactor: VP.dpr || 1 })).newPage();
+  page.on('pageerror', e => report.errors.push(e.message));
+  await page.goto(URL0); await page.waitForFunction(() => window.d1 && window.d1.state.active);
+  for (const id of list) { try { await stateJob(page, id); } catch (e) { report.errors.push(`${id}: ${e.message.split('\n')[0]}`); } }
+  await page.context().close();
+}));
+await b.close();
+writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 1));
+console.log(`${report.triggers} triggers on ${report.states} screens hovered: ${report.flashes.length} flashed` + report.flashes.map(x => `\n  ${x.state} · ${x.control}: ${x.found.map(f => `${f.what} (${f.detail})`).join('; ')}`).join('') + (report.errors.length ? `\nerrors:\n  ${report.errors.slice(0, 10).join('\n  ')}` : ''));
+process.exit(report.flashes.length || report.errors.length ? 1 : 0);

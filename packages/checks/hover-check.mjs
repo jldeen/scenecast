@@ -1,6 +1,8 @@
 // Hover check: every hover captured from the real pages (data/snaps/hovers-<app>.json) is hovered in the replica,
-// on the screen it was captured from, and pictured next to the real one. Also counts, for every screen of the app,
-// which hovers find their element there.
+// on the screen it was captured from, and pictured next to the real one. On every other screen with its control, a
+// tooltip or card is hovered again and placed against the control there; and every screen's captured popups (a menu,
+// a tooltip open in the capture) are checked against their control on that screen (report.placed: more than 4 px
+// from the real gap and alignment). Also counts, for every screen of the app, which hovers find their element there.
 //   node checks/hover-check.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--only page] [--no-sheet]
 // Writes .out/hovers/report.json and hover-sheet-NN.png (real vs replica).
 import { pathToFileURL } from 'node:url';
@@ -94,6 +96,8 @@ for (const hp of flow.hoverPages) {
         // A portal's trigger inside the anchor is what the pointer goes to.
         const trig = (d.portals || [])[0] && d.portals[0].trigger;
         if (trig && !(trig.sel && tgt.matches(trig.sel))) { const t2 = [...tgt.querySelectorAll(trig.sel || '*')].find(e => (trig.text === undefined || norm(e.innerText) === trig.text)); if (t2) tgt = t2; }
+        // A hover a control makes in the part around it (a menu item opening its submenu): the pointer goes to it.
+        if (d.target && !named) { const t3 = [...tgt.querySelectorAll(d.target.sel || '*')].find(e => (d.target.text === undefined || norm(e.innerText) === d.target.text) && (d.target.textStarts === undefined || norm(e.innerText).startsWith(d.target.textStarts))); if (t3) tgt = t3; }
         el = tgt;
         el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         const rr = el.getBoundingClientRect();
@@ -136,14 +140,39 @@ for (const hp of flow.hoverPages) {
   }
 }
 
-// Coverage: on each screen of the app, how many hovers find their element.
+// Coverage: on each screen of the app, how many hovers find their element. And on every screen, the popups its
+// capture has open (a menu, a tooltip the pointer was on), against their control as it is on that screen.
 report.coverage = {};
 for (const [st, s] of Object.entries(flow.states)) {
-  const app = s.app; if (!app) continue;
+  const app = s.app; if (!app || s.fallback) continue;
+  if (APPS.length && !APPS.includes(app)) continue;
+  await p.evaluate(([a, s]) => window.d1.go(a, s), [app, st]); await settle();
+  report.placed.push(...offBoxes((await p.evaluate(app => window.d1.popovers(app), app)).filter(x => x.kind === 'captured').map(x => ({ ...x, id: `${st}: ${x.id}` }))));
   if (!existsSync(`${ROOT}data/snaps/hovers-${app}.json`)) continue;
   const data = JSON.parse(readFileSync(`${ROOT}data/snaps/hovers-${app}.json`, 'utf8'));
   if (!data.defs.length) continue;
-  await p.evaluate(([a, s]) => window.d1.go(a, s), [app, st]); await settle();
+  // Tooltips and cards recorded on another screen, where their control is on this one too (elsewhere, maybe):
+  // hovered here, and placed against it here.
+  const base = (flow.hoverPages || []).filter(hp => hp.app === app && hp.base === s.snap).map(hp => hp.page);
+  for (const d of data.defs.filter(d => d.portals && !d.composed && !base.includes(d.page) && !d.frame)) {
+    const at = await p.evaluate(([d, app]) => {
+      const norm = x => (x || '').replace(/\s+/g, ' ').trim();
+      for (const a of d.anchors) for (const e of window.d1.doc(app).querySelectorAll(a.sel)) {
+        if (a.in && !e.closest(a.in)) continue;
+        if (a.text !== undefined && norm(e.innerText) !== a.text) continue;
+        if (a.textStarts !== undefined && !norm(e.innerText).startsWith(a.textStarts)) continue;
+        const r = e.getBoundingClientRect();
+        if (r.width > 2 && r.height > 2 && r.y >= 0 && r.bottom <= innerHeight) return { x: r.x + Math.min(r.width / 2, 40), y: r.y + r.height / 2 };
+      }
+      return null;
+    }, [d, app]);
+    if (!at) continue;
+    await p.mouse.move(at.x, at.y, { steps: 2 }); await settle();
+    for (let t = 0; t < 10 && !(await p.evaluate(app => window.d1.hovers(app), app)).some(h => h.id === d.id); t++) await p.waitForTimeout(100);
+    await p.waitForTimeout(SPEED > 1 ? 150 : 400);
+    report.placed.push(...offBoxes((await p.evaluate(app => window.d1.popovers(app), app)).filter(x => x.id === d.id)).map(x => ({ ...x, id: `${st}: ${x.id}` })));
+    await p.mouse.move(VPW - 1, VPH / 2, { steps: 2 }); await settle();
+  }
   report.coverage[st] = await p.evaluate(([defs, app]) => {
     const doc = window.d1.doc(app);
     const docs = [doc, ...[...doc.querySelectorAll('iframe')].map(f => { try { return f.contentDocument; } catch (e) { return null; } }).filter(Boolean)];

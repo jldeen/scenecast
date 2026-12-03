@@ -1250,6 +1250,18 @@ try {
     }
   } });
 
+  tasks.push({ id: 'flash', deps: [], run: async () => {
+    // ---- flash: every dropdown and hover trigger on every screen, rested on with the real mouse, frame by frame
+    // (flash-check.mjs): no hover that goes off and on again, no popup gone and back or drawn without its styles.
+    if (!want('flash')) return;
+    const a = ['--demo', demo.dir, '--url', URL, '--jobs', String(JOBS)];
+    if (QUICK && SCOPE.size) a.push('--states', [...SCOPE].join(','));
+    const r = await node('checks/flash-check.mjs', a);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'flash', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep) return add('flash', 'No flash on hover', 'fail', r.out.slice(-1500));
+    add('flash', 'No flash on hover', rep.flashes.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
+  } });
+
   tasks.push({ id: 'notes', deps: [], run: async () => {
     // ---- notes: the presenter guide (⌥G) and its notes agree with the script and the replica (checks/notes-check.mjs).
     // Quick: only when the notes, the script, the pictures, the beats or the focus points changed.
@@ -1302,7 +1314,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'flash', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };
