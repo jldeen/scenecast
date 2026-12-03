@@ -15,6 +15,7 @@ import { writeRecordingNotes } from '../lib/notes.mjs';
 import { readEditorOverrides, applyEditorOverrides, readFocusJson } from '../lib/overrides.mjs';
 import { compileEdits } from '../lib/edits.mjs';
 import { flowPacks } from '@stuntdouble/apps/build.mjs';
+import { controlsStep, controlsDefault } from './controls.mjs';
 
 export async function compileFlow(demo, { fromRaw = false } = {}) {
   // A demo without a recording (a flow written by hand) is its own flow.json.
@@ -150,6 +151,8 @@ export async function finishFlow(demo, flow, rec) {
   applyFixesToFlow(flow, readFixes(demo.dir));
   // Beat labels in plain words ("3 Copilot: Library"), before the hand edits so those can rename them.
   plainLabels(flow);
+  // Shared controls (compile/controls.mjs) are on unless the demo says otherwise; the hand edits see it.
+  controlsDefault(flow, cfg);
   // Hand edits last.
   const over = join(demo.dir, 'flow.overrides.mjs');
   if (existsSync(over)) {
@@ -164,6 +167,10 @@ export async function finishFlow(demo, flow, rec) {
   // The editor's changes (flow.editor.json: wording and date edits, beat starts), after the hand edits, so what was
   // set in the replica wins.
   applyEditorOverrides(flow, readEditorOverrides(demo.dir));
+  // Controls that work wherever they are (compile/controls.mjs): Enter ↔ Send and Escape ↔ Close on each screen, and
+  // each recorded click and typing on every other screen of the app that shows the same control. After every edit,
+  // so the hand-made transitions are shared too and a screen's own always wins.
+  controlsStep(flow, cfg);
   // Focus points (⌥F, engine/app/focus.js): the demo's focus.mjs, whose default export is the points (or a function
   // of the flow that returns them) and whose `options` export can set { zoom, pen, color }, and focus.json (written
   // by scenecast script and the editor's dots), merged in beat order. The kit's focus module loads when there are any.
@@ -220,6 +227,7 @@ export function validate(flow) {
     for (const f of s.fill || []) if (f.value === undefined) out.push(`${id}: a fill with no value`);
   }
   for (const a of flow.apps || []) for (const t of a.on || []) { has(t.to, a.id); for (const w of t.when || []) has(w, a.id + '.when'); }
+  for (const a of flow.apps || []) for (const t of a.shared || []) { has(t.to, a.id + '.shared'); if (t.stream && !(flow.streams || {})[t.stream]) out.push(`${a.id}.shared: no stream ${t.stream}`); for (const w of t.when || []) has(w, a.id + '.shared.when'); }
   for (const g of [].concat(flow.groups || [])) { if (!apps.has(g.app)) out.push(`groups: no app ${g.app}`); if (!g.template || !g.template.closed || !g.template.open || !g.template.label) out.push(`groups (${g.app}): no template { closed, open, label }`); for (const s of g.streams || []) if (!(flow.streams || {})[s]) out.push(`groups (${g.app}): no stream ${s}`); }
   for (const [n, s] of Object.entries(flow.streams || {})) has(s.to, 'stream ' + n);
   (flow.beats || []).forEach((b, i) => { if (!apps.has(b.active)) out.push(`beat ${i}: no app ${b.active}`); for (const [a, st] of Object.entries(b.states || {})) { if (!apps.has(a)) out.push(`beat ${i}: no app ${a}`); has(st, `beat ${i}`); } });

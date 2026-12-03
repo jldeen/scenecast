@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { controlsStep, controlKey, CLOSE } from './controls.mjs';
+
+const MSG = { sel: 'div[aria-label="Message"]' };
+const flow = () => ({
+  apps: [{ id: 'c', on: [] }],
+  streams: { s1: { to: 'answer' }, s2: { to: 'answer2' } },
+  states: {
+    start: { app: 'c', snap: 'start', on: [] },
+    pr: { app: 'c', snap: 'pr', on: [{ click: { sel: 'button', text: 'New' }, to: 'new' }] },
+    menu: { app: 'c', snap: 'menu', esc: 'pr', on: [] },
+    new: { app: 'c', snap: 'new', on: [{ click: { sel: 'button[aria-label="Toggle sidebar"]' }, to: 'collapsed' }, { type: MSG, to: 'typed' }] },
+    collapsed: { app: 'c', snap: 'collapsed', on: [] },
+    typed: { app: 'c', snap: 'typed', on: [{ type: MSG, empty: 'new' }, { enter: MSG, stream: 's1' }] },
+    answer: { app: 'c', snap: 'answer', on: [{ type: MSG, to: 'typed2' }] },
+    typed2: { app: 'c', snap: 'typed2', on: [{ click: { sel: 'button[aria-label="Send message"]' }, typedFrom: MSG, stream: 's2' }] },
+    answer2: { app: 'c', snap: 'answer2', on: [] },
+    dialog: { app: 'c', snap: 'dialog', on: [{ click: { sel: 'button[aria-label="Close"]' }, to: 'pr' }] },
+  },
+});
+const shared = (f, kind, name) => (f.apps[0].shared || []).filter(t => t[kind] && controlKey(kind, t[kind]).endsWith('|' + name.toLowerCase()));
+
+test('Enter and Send do the same; Escape and Close do the same', () => {
+  const f = flow(); controlsStep(f);
+  const send = f.states.typed.on.find(t => t.click);
+  assert.equal(send.stream, 's1'); assert.deepEqual(send.typedFrom, MSG);
+  const enter = f.states.typed2.on.find(t => t.enter);
+  assert.equal(enter.stream, 's2'); assert.deepEqual(enter.enter, MSG);
+  assert.deepEqual(f.states.menu.on.find(t => t.click).click, CLOSE);
+  assert.equal(f.states.menu.on.find(t => t.click).to, 'pr');
+  assert.equal(f.states.dialog.esc, 'pr');
+});
+
+test('a recorded control works on every other screen, its own transitions winning', () => {
+  const f = flow();
+  f.states.answer2.on.push({ click: { sel: 'button', text: 'New' }, to: 'new', scroll: 'keep' });
+  controlsStep(f);
+  const [nw] = shared(f, 'click', 'New');
+  assert.equal(nw.to, 'new');
+  assert.ok(nw.when.includes('start') && nw.when.includes('typed'));
+  assert.ok(!nw.when.includes('pr') && !nw.when.includes('answer2') && !nw.when.includes('new'));
+  // the same control by role and name: a link's label or its text
+  const g = flow();
+  g.states.pr.on.push({ click: { sel: 'a[aria-label="Agents"]' }, to: 'start' });
+  g.states.answer.on.push({ click: { sel: 'a', text: 'Agents' }, to: 'start' });
+  controlsStep(g);
+  const [ag] = shared(g, 'click', 'Agents');
+  assert.ok(!ag.when.includes('answer') && ag.alt.length === 1);
+});
+
+test('typing goes forward only when recorded to different places; toggles and sends stay put', () => {
+  const f = flow(); controlsStep(f);
+  const typing = shared(f, 'type', 'Message');
+  const to = id => (typing.find(t => t.when.includes(id)) || {}).to;
+  assert.equal(to('start'), 'typed');
+  assert.equal(to('pr'), 'typed');
+  assert.equal(to('answer2'), undefined);
+  assert.deepEqual(shared(f, 'click', 'Toggle sidebar'), []);
+  assert.deepEqual(shared(f, 'click', 'Send message'), []);
+  assert.deepEqual(shared(f, 'enter', 'Message'), []);
+});
+
+test('off by demo.json engine.shareControls or the hand edits', () => {
+  for (const [f, cfg] of [[flow(), { engine: { shareControls: false } }], [Object.assign(flow(), { shareControls: false }), {}]]) {
+    assert.equal(controlsStep(f, cfg), null);
+    assert.equal(f.apps[0].shared, undefined);
+    assert.equal(f.states.dialog.esc, undefined);
+  }
+});

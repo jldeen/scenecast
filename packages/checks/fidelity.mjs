@@ -402,7 +402,8 @@ try {
                 // A section's second control (Show less) shows only once its first (Show more) has been clicked.
                 const first = t.scope && ts.find(o => o !== t && o.click && o.scope);
                 const ok = first && await clickOn(page, first.click, app) && (await sleep(300), await clickOn(page, t.click, app));
-                if (!ok) { bad.push(`${id}: ${what}: not on screen`); continue; }
+                // A Close paired with Escape (compile/controls.mjs) is there only when the overlay has one.
+                if (!ok) { if (t.paired !== 'esc') bad.push(`${id}: ${what}: not on screen`); continue; }
               }
               if (t.scope) expect = null;
             } else if (t.enter) {

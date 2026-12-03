@@ -69,7 +69,11 @@ async function loadFrame(iframe, url, html = null) {
     iframe.addEventListener('load', () => res(), { once: true });
     if (srcdoc !== null) iframe.srcdoc = srcdoc;
     else {
-      iframe.src = url + (url.includes('?') ? '&' : '?') + 'v=' + (++loads);
+      const src = url + (url.includes('?') ? '&' : '?') + 'v=' + (++loads);
+      // A frame that already shows a page replaces it, so the window's history holds only the replica's own steps
+      // (the browser's Back goes to the screen before, not to an old capture in a frame).
+      let w = null; try { w = !iframe.hasAttribute('srcdoc') && iframe.contentWindow && iframe.contentDocument && iframe.contentDocument.URL !== 'about:blank' ? iframe.contentWindow : null; } catch (e) {}
+      if (w) w.location.replace(new URL(src, location.href).href); else iframe.src = src;
       iframe.removeAttribute('srcdoc');
     }
   });
@@ -235,6 +239,124 @@ function findTransition(app, kind, target, doc) {
   }
   return null;
 }
+// A control recorded on another screen of the app (flow.apps[].shared, compile/controls.mjs), where this screen has
+// the same control and no transition of its own for it.
+function findShared(app, kind, target, doc) {
+  const fk = frameKeyOf(doc);
+  for (const t of (flow.apps.find(a => a.id === app.id) || {}).shared || []) {
+    if (!t[kind] || !(t.when || []).includes(app.state)) continue;
+    for (const m of [t[kind], ...(t.alt || [])]) {
+      if ((m.frame || null) !== fk) continue;
+      const el = matchUp(target, m);
+      if (el && m.nth !== undefined && findEl(doc, m) !== el) continue;
+      if (el) return { t, el, shared: true };
+    }
+  }
+  return null;
+}
+
+// ---- overlays and exits -------------------------------------------------------------------------------------
+// The screen's open overlay: a dialog or drawer (modal) or a menu, as captured (not one a recorded click opened in
+// place: those close their own way).
+const MODAL = '[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]';
+const MENU = '[role="menu"], [role="listbox"]';
+function overlayOf(app, doc) {
+  if (!doc || doc !== app.iframe.contentDocument) return null;
+  const mine = clkState(app).open.flatMap(r => [...r.nodes, ...r.added]);
+  const shown = e => { if (mine.some(n => n.contains(e))) return false; const r = e.getBoundingClientRect(); if (r.width < 24 || r.height < 24) return false; const cs = e.ownerDocument.defaultView.getComputedStyle(e); return cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  for (const [sel, kind] of [[MENU, 'menu'], [MODAL, 'modal']]) {
+    const els = [...doc.querySelectorAll(sel)].filter(shown);
+    if (kind === 'menu') { const m = els.find(e => /^(fixed|absolute)$/.test(e.ownerDocument.defaultView.getComputedStyle(e).position) || e.closest('[popover],[data-d1-popover]')); if (m) return { el: m, kind }; continue; }
+    if (els.length) return { el: els[els.length - 1], kind };
+  }
+  return null;
+}
+const staticOverlay = doc => !!doc.querySelector('[aria-modal="true"], dialog[open], [role="menu"]');
+// Where each app has been since its last fresh start: Back goes to the screen before, and an overlay closes back to
+// the screen it was opened from.
+function trailLand(app, stateId, how) {
+  app.trail = app.trail || [];
+  if (how === 'fresh') app.trail = [];
+  if (how !== 'back' && how !== 'transient' && (app.trail[app.trail.length - 1] || {}).state !== stateId) {
+    app.trail.push({ state: stateId });
+    if (how !== 'fresh' && app.id === active) { try { history.pushState({ d1: ++histN }, ''); histAt = histN; } catch (e) {} }
+  }
+  const top = app.trail[app.trail.length - 1];
+  if (top && top.state === stateId) top.overlay = !!overlayOf(app, app.iframe.contentDocument);
+  if (app.trail.length > 40) app.trail.splice(0, app.trail.length - 40);
+  app.opener = null;
+  if (top && top.overlay && !trailOpener(app)) guessOpener(app, stateId).catch(note);
+}
+let histN = 0, histAt = 0;
+function trailOpener(app) {
+  const tr = app.trail || [];
+  for (let i = tr.length - 2; i >= 0; i--) if (!tr[i].overlay && tr[i].state !== app.state) return { state: tr[i].state, i };
+  return null;
+}
+// Opened by a jump (no trail): the nearest screen before it, in the recorded transitions, without an overlay.
+async function guessOpener(app, stateId) {
+  const preds = id => Object.entries(S).filter(([, st]) => st.app === app.id && (st.on || []).some(t => t.to === id || (t.stream && (flow.streams[t.stream] || {}).to === id))).map(([k]) => k);
+  const seen = new Set([stateId]); let ring = preds(stateId);
+  for (let depth = 0; ring.length && depth < 8; depth++) {
+    for (const id of ring) {
+      if (seen.has(id) || S[id].fallback) continue; seen.add(id);
+      const d = parse(await getText(snapUrl(S[id].snap)));
+      if (!staticOverlay(d)) { if (app.state === stateId) app.opener = id; return; }
+    }
+    ring = [...new Set(ring.flatMap(preds))].filter(id => !seen.has(id));
+  }
+}
+function exitOf(app) {
+  const st = S[app.state] || {};
+  if (st.esc) return { to: st.esc };
+  const o = trailOpener(app);
+  if (o) return { to: o.state, back: o.i };
+  return app.opener ? { to: app.opener } : null;
+}
+function backOf(app) {
+  const tr = app.trail || [];
+  for (let i = tr.length - 2; i >= 0; i--) if (tr[i].state !== app.state) return { to: tr[i].state, back: i };
+  return null;
+}
+async function leave(app, x) {
+  if (x.back !== undefined) app.trail.length = x.back + 1;
+  await run(app, { to: x.to, scroll: 'keep', back: x.back !== undefined }, {});
+}
+const BACK = '[aria-label="Back"], [aria-label^="Back,"], [aria-label="Go back"], [aria-label^="Go back,"]';
+const CLOSE_CTL = 'button[aria-label="Close"], button[aria-label^="Close "], button[aria-label="Dismiss"], button[aria-label^="Dismiss "]';
+const INTERACTIVE = 'button, a[href], [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=treeitem], [role=gridcell], [role=row], [role=switch], [role=checkbox], input, select';
+// What a click does, for a real click (onClick) and the dry run (d1.clickAt) alike: the screen's own transition,
+// a recorded click on this screen, the same control recorded on another screen, a recorded click from another
+// screen, then the default exits (outside an overlay or its Close: back to where it was opened from; Back: the
+// screen before). Outside a dialog, a control under it with a transition of its own takes the click, as on the page.
+function resolveClick(app, doc, target, x, y) {
+  const own = findTransition(app, 'click', target, doc);
+  if (own) return { how: 'transition', ...own };
+  const ov = overlayOf(app, doc);
+  const outside = ov && !ov.el.contains(target);
+  const c = clkFind(app, doc, target);
+  const snap = (S[app.state] || {}).snap;
+  const here = c && (flow.clickPages || []).some(cp => cp.app === app.id && cp.base === snap && cp.page === c.d.page);
+  if (c && here) return { how: 'click', c };
+  if (!outside) { const sh = findShared(app, 'click', target, doc); if (sh) return { how: 'shared', ...sh }; }
+  if (c) return { how: 'click', c };
+  if (outside) {
+    if (ov.kind === 'modal' && x !== undefined) {
+      const root = ov.el.ownerDocument.body;
+      let portal = ov.el; while (portal.parentElement && portal.parentElement !== root) portal = portal.parentElement;
+      const under = doc.elementsFromPoint(x, y).find(e => !portal.contains(e) && !e.contains(ov.el));
+      const hit = under && (findTransition(app, 'click', under, doc) || findShared(app, 'click', under, doc));
+      if (hit) return { how: 'through', ...hit };
+    }
+    const ex = exitOf(app);
+    if (ex) return { how: 'exit', ...ex };
+  }
+  if (ov && target.closest && target.closest(CLOSE_CTL)) { const ex = exitOf(app); if (ex) return { how: 'exit', ...ex }; }
+  if (target.closest && target.closest(BACK)) { const b = backOf(app); if (b) return { how: 'back', ...b }; }
+  return null;
+}
+// Presenter-only: controls that did nothing (d1.dead, for the checks; nothing on screen).
+const dead = [];
 
 // ---- events --------------------------------------------------------------------------------------------------
 function onClick(e, app, doc) {
@@ -259,17 +381,23 @@ function onClick(e, app, doc) {
   }
   if (busy) { if (!isBox) { e.preventDefault(); e.stopPropagation(); } return; }
   if (clkOnOpen(app, doc, e.target)) { e.preventDefault(); e.stopPropagation(); return; }
-  const hit = findTransition(app, 'click', e.target, doc);
+  let hit = findTransition(app, 'click', e.target, doc);
+  if (!hit && pz.button(e, app, doc)) { e.preventDefault(); e.stopPropagation(); return; }
   if (!hit) {
-    if (pz.button(e, app, doc)) { e.preventDefault(); e.stopPropagation(); return; }
     // Not on the recorded path: a pane, menu or expander the click audit recorded opens and closes in place.
     // Recorded clicks fit the page as it rests, so the control's own hover changes come off first (they can move
     // what the click changes), and go back if the click does nothing.
     hvClear(app);
-    const c = clkFind(app, doc, e.target);
-    if (c) { e.preventDefault(); e.stopPropagation(); clkApply(app, doc, c.d, c.el, c.anc, c.ops); }
-    else hvRehover(app);
-    return;
+    const r = resolveClick(app, doc, e.target, e.clientX, e.clientY);
+    if (!r || r.how === 'exit' || r.how === 'back') hvRehover(app);
+    if (r && r.how === 'click') { e.preventDefault(); e.stopPropagation(); clkApply(app, doc, r.c.d, r.c.el, r.c.anc, r.c.ops); return; }
+    if (r && (r.how === 'exit' || r.how === 'back')) { e.preventDefault(); e.stopPropagation(); setTimeout(() => leave(app, r), 0); return; }
+    if (!r) {
+      const ctl = e.target.closest && e.target.closest(INTERACTIVE);
+      if (ctl) { const name = norm(ctl.getAttribute('aria-label') || ctl.innerText).slice(0, 80); dead.push({ app: app.id, state: app.state, name }); if (dead.length > 200) dead.shift(); console.debug('[d1] nothing recorded for', JSON.stringify(name), 'on', app.state); }
+      return;
+    }
+    hit = r;
   }
   if (!isBox) { e.preventDefault(); e.stopPropagation(); }
   // A button that sends what's in a field (the send arrow) carries the field's text, as Enter does.
@@ -377,9 +505,12 @@ function onKey(e, app, doc) {
   // Escape closes what's open (a menu, a flyout, a pane that closes that way), or goes to the screen's esc state.
   if (e.key === 'Escape' && !busy && app) {
     if (clkEscape(app) || ((S[app.state] || {}).esc && (run(app, { to: S[app.state].esc, scroll: 'keep' }, {}), true))) { e.preventDefault(); e.stopPropagation(); return; }
+    // An overlay with no Escape recorded closes back to where it was opened from.
+    const ex = overlayOf(app, app.iframe.contentDocument) && exitOf(app);
+    if (ex) { e.preventDefault(); e.stopPropagation(); leave(app, ex); return; }
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !busy && app) {
-    const hit = findTransition(app, 'enter', e.target, doc);
+    const hit = findTransition(app, 'enter', e.target, doc) || findShared(app, 'enter', e.target, doc);
     if (hit) { e.preventDefault(); e.stopPropagation(); run(app, hit.t, { el: hit.el, doc, typed: textOf(hit.el) }); }
   }
 }
@@ -387,9 +518,9 @@ const textOf = el => norm(el.localName === 'input' || el.localName === 'textarea
 
 function onInput(e, app, doc) {
   if (busy) return;
-  const hit = findTransition(app, 'type', e.target, doc);
+  const hit = findTransition(app, 'type', e.target, doc) || findShared(app, 'type', e.target, doc);
   if (!hit) return;
-  const keep = [hit.t.type, ...(hit.t.keepAlso ? [hit.t.keepAlso] : [])];
+  const keep = [hit.t.type, ...(hit.t.alt || []), ...(hit.t.keepAlso ? [hit.t.keepAlso] : [])];
   if (!textOf(hit.el) && hit.t.empty) return run(app, { to: hit.t.empty, keep, scroll: 'keep' }, { el: hit.el, doc });
   if (textOf(hit.el) && hit.t.to && hit.t.to !== app.state) run(app, { to: hit.t.to, keep, scroll: 'keep' }, { el: hit.el, doc });
 }
@@ -404,7 +535,7 @@ function onOver(e, app, doc) {
   hoverTimer = setTimeout(() => {
     if (busy || app.hover) return;
     app.hover = { base: app.state, el: hit.el, within: hit.t.within, doc };
-    run(app, { to: hit.t.to, scroll: 'keep' }, { el: hit.el, doc });
+    run(app, { to: hit.t.to, scroll: 'keep', transient: true }, { el: hit.el, doc });
   }, T(hit.t.delay === undefined ? 350 : hit.t.delay));
 }
 function onOut(e, app, doc) {
@@ -416,7 +547,7 @@ function onOut(e, app, doc) {
   if (to && (h.el.contains(to) || (h.within && to.closest && to.closest(h.within)))) return;
   if (busy) return;
   app.hover = null;
-  run(app, { to: h.base, scroll: 'keep' }, {});
+  run(app, { to: h.base, scroll: 'keep', transient: true }, {});
 }
 
 // ---- hovers captured from the real pages -------------------------------------------------------------------------
@@ -1353,7 +1484,7 @@ async function run(app, t, ctx) {
       if (to) await go(app, to, { scroll: 'target', keep: t.enter });
     } else if (t.flag) { app.flags = app.flags || {}; app.flags[t.flag] = !app.flags[t.flag]; hvClear(app); applyLayout(app); }
     else if (t.scope) await scoped(app, t, ctx);
-    else if (t.to) await go(app, t.to, { scroll: t.scroll || 'target', keep: t.keep });
+    else if (t.to) await go(app, t.to, { scroll: t.scroll || 'target', keep: t.keep, how: t.back ? 'back' : t.transient ? 'transient' : undefined });
     if (t.app && gen === my) activate(t.app);
   } catch (e) { note(e); } finally { busy--; }
 }
@@ -1425,7 +1556,11 @@ function morphFrames(liveDoc, targetSnap, scroll, targets, later) {
   }
 }
 
-async function go(app, stateId, { scroll = 'target', keep } = {}) {
+async function go(app, stateId, opts = {}) {
+  await goTo(app, stateId, opts);
+  if (app.state === stateId) trailLand(app, stateId, opts.how);
+}
+async function goTo(app, stateId, { scroll = 'target', keep } = {}) {
   if (!S[stateId]) throw new Error('no state ' + stateId);
   app.keep = keep || null;
   if (S[stateId].fallback || S[app.state]?.fallback) {
@@ -1602,6 +1737,7 @@ async function loadApp(app, stateId) {
   prepare(app.iframe.contentDocument, app);
   applyLayout(app);
   await afterFonts(app, docs => { for (const d of docs) post(d, 'target', []); applyLayout(app); });
+  trailLand(app, stateId, 'fresh');
   prefetch(app);
 }
 
@@ -1697,6 +1833,14 @@ for (const m of flow.modules || []) { try { (await import(offline ? offline.modu
 const fontsKept = [];
 try { const list = offline ? JSON.parse(offline.text(local('/__replica/fonts'))) : await (await fetch(local('/__replica/fonts'), { cache: 'no-store' })).json(); await Promise.all(list.map(u => { const f = new FontFace('d1-font', `url("${offline ? offline.asset(local(u)) : local(u)}")`, { display: 'block' }); fontsKept.push(f); return f.load().catch(() => {}); })); } catch (e) {}
 document.addEventListener('keydown', e => onKey(e, apps[active], document), true);
+// The browser's Back (a mouse's back button, ⌘[): the active app's screen before.
+try { history.replaceState({ d1: 0 }, ''); } catch (e) {}
+window.addEventListener('popstate', e => {
+  const n = (e.state && e.state.d1) || 0, was = histAt; histAt = n;
+  const app = apps[active];
+  if (n >= was || !app || busy) return;
+  const b = backOf(app); if (b) leave(app, b);
+});
 await jump(0);
 
 // For the run-through and determinism checks only; nothing on screen.
@@ -1767,15 +1911,21 @@ window.d1 = {
     while (w.frameElement) { const fr = w.frameElement.getBoundingClientRect(); x += fr.x; y += fr.y; w = w.parent; }
     return { x: x + r.width / 2, y: y + r.height / 2 };
   },
+  dead,
+  trail: id => (apps[id || active].trail || []).map(x => x.state),
   clicks: id => clkState(apps[id || active]).open.map(r => ({ id: r.d.id, name: r.d.name, sticky: !!r.d.sticky })),
   // What a click at a point would do: a transition, a recorded click, or nothing (with the hover off, as a click is).
   clickAt(x, y, id) {
     const app = apps[id || active]; let d = app.iframe.contentDocument, px = x, py = y, t = d.elementFromPoint(px, py);
     while (t && t.localName === 'iframe') { const r = t.getBoundingClientRect(); px -= r.x; py -= r.y; d = t.contentDocument; t = d.elementFromPoint(px, py); }
-    const hit = findTransition(app, 'click', t, d); if (!hit) hvClear(app); const c = hit ? null : clkFind(app, d, t); if (!hit) hvRehover(app);
+    // The same resolution a real click gets (resolveClick): how says which (transition, shared, through, click,
+    // exit, back), to where it goes.
+    const own = findTransition(app, 'click', t, d); if (!own) hvClear(app); const r = own ? { how: 'transition', ...own } : t && resolveClick(app, d, t, px, py); if (!own) hvRehover(app);
+    const hit = r && r.t ? r : null, c = r && r.how === 'click' ? r.c : null;
     // step: the click goes to another screen (a flag or a scoped change stays on this one).
-    const step = !!hit && !!(hit.t.stream || hit.t.query || (!hit.t.flag && !hit.t.scope && hit.t.to));
-    return { target: t && t.localName, busy, transition: hit && JSON.stringify(hit.t).slice(0, 120), step, click: c && c.d.id, defs: clickDefs(app).length };
+    const step = (!!hit && !!(hit.t.stream || hit.t.query || (!hit.t.flag && !hit.t.scope && hit.t.to))) || !!(r && (r.how === 'exit' || r.how === 'back'));
+    const to = hit ? (hit.t.stream ? (flow.streams[hit.t.stream] || {}).to : hit.t.to) || null : r && r.to || null;
+    return { target: t && t.localName, busy, how: r ? r.how : null, to, transition: hit && JSON.stringify(hit.t).slice(0, 120), step, click: c && c.d.id, defs: clickDefs(app).length };
   },
   // Step groups: which are open, and every group button on the screen with its state (for the checks).
   groups: id => { const st = grpState(apps[id || active]); return { open: [...st.open], live: st.live.map(r => r.key) }; },
