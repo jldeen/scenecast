@@ -36,7 +36,7 @@ async function oneRun(n) {
   const noise = [];
   page.on('console', m => noise.push(m.type() + ': ' + m.text().slice(0, 200)));
   page.on('pageerror', e => noise.push('pageerror: ' + e.message.slice(0, 200)));
-  page.on('requestfailed', r => noise.push('failed: ' + r.url().slice(0, 120)));
+  page.on('requestfailed', r => noise.push('failed: ' + r.url().slice(0, 120) + (r.failure() ? ` (${r.failure().errorText})` : '')));
   page.on('response', r => { if (r.status() >= 400) noise.push(r.status() + ' ' + r.url().slice(0, 120)); });
   page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) noise.push('offsite request: ' + r.url().slice(0, 120)); });
   const shots = {}; const timings = {}; const visible = [];
@@ -64,8 +64,10 @@ async function oneRun(n) {
     });
   } catch (e) { res.mismatches.push('path stopped: ' + String(e.message || e).slice(0, 300)); }
   const errors = await page.evaluate(() => window.d1 ? window.d1.errors : ['no replica on the page']).catch(e => [String(e)]);
+  // What the run itself said; closing the page cancels loads still on their way, and that's the check, not the replica.
+  const said = [...new Set(noise)];
   await ctx.close();
-  return { run: n, ms: Date.now() - t0, shots, timings, errors, noise: [...new Set(noise)], mismatches: [...res.mismatches, ...new Set(visible)] };
+  return { run: n, ms: Date.now() - t0, shots, timings, errors, noise: said, mismatches: [...res.mismatches, ...new Set(visible)] };
 }
 const T0 = Date.now();
 const runs = await Promise.all(Array.from({ length: RUNS }, (_, i) => oneRun(i + 1)));
