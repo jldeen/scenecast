@@ -192,12 +192,20 @@ export async function finishFlow(demo, flow, rec) {
   return { flow, problems };
 }
 
-// Every click, hover or type target's words (text, name) in the path and in each state's transitions, through the
-// edits that apply to its screen (all of them for the path's steps, which name no screen of their own).
+// Every click, hover, type, enter or clear target's words (text, textStarts, name, label, and the attribute values in
+// its selector: button[aria-label="Old"]) in the path and in each state's transitions, through the edits that apply
+// to its screen.
 export function targetsAfterEdits(flow) {
   const compiled = compileWording(flow.edits);
-  const apply = (t, snap) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, e.to); } return t; };
-  const fix = (step, snap) => { for (const k of ['click', 'hover', 'type', 'dblclick']) { const c = step && step[k]; if (!c || typeof c !== 'object') continue; for (const f of ['text', 'name']) if (typeof c[f] === 'string') c[f] = apply(c[f], snap); } };
+  const apply = (t, snap) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, () => e.to); } return t; };
+  const inSel = (sel, snap) => sel.replace(/(=\s*)(["'])((?:\\.|(?!\2)[^\\])*)\2/g, (m, eq, q, v) => eq + q + apply(v, snap).replace(new RegExp(q, 'g'), '\\' + q) + q);
+  const fix = (step, snap) => {
+    for (const k of ['click', 'hover', 'type', 'dblclick', 'enter', 'clear']) {
+      const c = step && step[k]; if (!c || typeof c !== 'object') continue;
+      for (const f of ['text', 'textStarts', 'name', 'label']) if (typeof c[f] === 'string') c[f] = apply(c[f], snap);
+      if (typeof c.sel === 'string') c.sel = inSel(c.sel, snap);
+    }
+  };
   for (const s of Object.values(flow.states || {})) for (const on of s.on || []) fix(on, s.snap);
   let snap = null;
   for (const step of flow.path || []) { if (step.checkpoint && flow.states && flow.states[step.checkpoint]) snap = flow.states[step.checkpoint].snap; fix(step, snap); }

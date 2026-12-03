@@ -126,6 +126,13 @@ test('a renamed control is clicked by its new name, in the path and in each stat
   assert.equal(flow.states.start.on[0].click.text, 'Contract Policy Expert - 1 Baseline');
   assert.equal(flow.path[1].click.text, 'Contract Policy Expert - 1 Baseline');
   assert.equal(flow.states.start.on[1].hover.name, 'Run 5', 'an edit for another screen leaves it');
+  const words = { edits: [{ replace: ['Old name', 'New name'] }], states: {}, path: [
+    { click: { sel: 'button[aria-label="Old name"]', label: 'Old name' } }, { hover: { textStarts: 'Old name is' } },
+    { enter: { sel: "[title='Old name']", text: 'Old name' } }, { clear: { name: 'Old name' } }] };
+  targetsAfterEdits(words);
+  assert.deepEqual(words.path, [
+    { click: { sel: 'button[aria-label="New name"]', label: 'New name' } }, { hover: { textStarts: 'New name is' } },
+    { enter: { sel: "[title='New name']", text: 'New name' } }, { clear: { name: 'New name' } }]);
   const dropped = { edits: [{ dropRow: 'Expert' }], states: { s: { snap: 's', on: [{ click: { text: 'Expert' } }] } }, path: [] };
   targetsAfterEdits(dropped);
   assert.equal(dropped.states.s.on[0].click.text, 'Expert', 'a dropRow leaves a target\'s words');
