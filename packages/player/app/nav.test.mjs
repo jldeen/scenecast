@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { regionKey, trailAfter, openerOf, backOf, isOverlayClose } from './nav.js';
+import { regionKey, sameRegion, trailAfter, openerOf, backOf, isOverlayClose } from './nav.js';
 
 // Enough of an element for regionKey: a tag, attributes and a parent; matches() only knows the selectors used here.
 const el = (tag, attrs = {}, parent = null) => ({
@@ -47,4 +47,19 @@ test('an overlay\'s own Close: Close, Dismiss, Close dialog or Close <its name>,
   assert.ok(!isOverlayClose(btn('Close', null)));
   assert.ok(!isOverlayClose(btn('Close issue', null)));
   assert.ok(!isOverlayClose(btn('Closed', details)));
+});
+
+test('navigation is one region; a close names its overlay by its first words', () => {
+  assert.ok(sameRegion('nav|', 'nav|Breadcrumb'));
+  assert.ok(sameRegion('navigation|Sidebar', 'nav|'));
+  assert.ok(!sameRegion('nav|', 'toolbar|'));
+  const btn = (label, name) => ({ getAttribute: k => k === 'aria-label' ? label : null, closest: () => ({ getAttribute: k => k === 'aria-label' ? name : null }), ownerDocument: null });
+  assert.ok(isOverlayClose(btn('Close run detail', 'Run detail for INV-2026-08034')));
+  assert.ok(!isOverlayClose(btn('Close run', 'Running jobs')));
+  assert.ok(!isOverlayClose(btn('Close issue', 'Run detail for INV-2026-08034')));
+});
+
+test('a close named only by its text counts', () => {
+  const x = { getAttribute: () => null, textContent: ' Close run detail ', closest: () => ({ getAttribute: k => k === 'aria-label' ? 'Run detail for INV-1' : null }), ownerDocument: null };
+  assert.ok(isOverlayClose(x));
 });

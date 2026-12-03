@@ -292,11 +292,12 @@ every screen that shows them. After the hand edits, the compiler (`compile/contr
 - **pairs equivalent controls** on each screen: a recorded Enter in a field gets the form's Send button (`click`,
   with `typedFrom` the field) where the screen's capture has a Send button, a recorded Send click gets Enter in its
   field; a recorded `esc` gets the overlay's
-  own Close (X) button (`aria-label` Close, Dismiss, Close dialog or Close + the overlay's own name, such as Close
-  details in the Details dialog, inside a dialog, menu or popover: `overlayClose` in its matcher); a recorded Close
+  own Close (X) button (`aria-label` Close, Dismiss, Close dialog or Close + the overlay's own name or its first
+  words, such as Close details in the Details dialog or Close run detail in "Run detail for INV-…", inside a dialog, menu or popover: `overlayClose` in its matcher); a recorded Close
   click gets `escClose: { click, to }`, which Escape presses only while that button is the open overlay's own Close
   ("Close issue" on an issue's page never is). Each added transition has
-  `paired: 'enter' | 'click' | 'esc'`.
+  `paired: 'enter' | 'click' | 'esc' | 'toggle'`. An in-place toggle (Toggle, Collapse, Expand) recorded one way
+  works back: on the screen it made, the same control goes back to the screen it was clicked on (`paired: 'toggle'`).
 - **shares each recorded click and typing** with the app's other screens: `apps[].shared`, transitions with
   `from` (the screen it was recorded on), `when` (the screens it's shared with) and `alt` (the same control's other
   matchers). The same control is the same matcher, or the same role and name (a link "Agents" by its label or its
@@ -310,13 +311,16 @@ every screen that shows them. After the hand edits, the compiler (`compile/contr
 The player fires a shared transition only where its control is on screen and not outside an open overlay, and a
 shared click only in the region it was recorded in: the nearest landmark or labelled region (`nav`, `aside`, `main`,
 a labelled `section` or `region`, a `tablist`, `toolbar`, `dialog` …, `player/app/nav.js`), read from the capture it
-was recorded on. A recorded exit (Escape, Close) back to the screen an overlay was opened from shortens the trail
+was recorded on (navigation is one region: the sidebar's Issues and a breadcrumb's Issues are the same). A recorded exit (Escape, Close) back to the screen an overlay was opened from shortens the trail
 there, so Back doesn't reopen it. It adds
 the **default exits** at run time, from the page as it is: on a screen with an open dialog, drawer or menu that has
 no `esc`, Escape, its Close (X) and a click outside it go back to the screen it was opened from (the last screen
 before it without one; after a jump, the nearest recorded screen before it without one); a click outside a dialog on
 a control with a transition of its own (the left nav under a drawer's backdrop) does that instead. **Back** controls
-(`aria-label` Back or Go back, with nothing recorded) and the browser's Back go to the app's screen before. A click
+(`aria-label` Back or Go back, with nothing recorded) and the browser's Back go to the app's screen before (after a
+jump, the screen the recording reached this one from: a detail page's list). A control whose recorded click lands on
+the screen already showing (the open chat's row, the selected span) does nothing and isn't a miss
+(`d1.clickAt` says `current`). A Send button whose field is empty is `aria-disabled`, as the app draws it. A click
 on a control with none of these does nothing, on screen or in the console; it's listed in `d1.dead` (`d1.misses`) for
 the checks.
 
@@ -404,7 +408,7 @@ the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms ou
 ## Changes
 
 - **1** (frontier-7382-nav): added, optional: `shareControls`, `apps[].shared` (`from`, `when`, `alt`),
-  transitions' `paired`, states' `escClose`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`) and
+  transitions' `paired`, states' `escClose`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`, `current`, `zoom`) and
   `to`; `d1.dead`, `d1.trail`.
 - **1** (after scenecast 0.5.7): added, optional: `panZoom` (maps that pan and zoom: Caldova's agent map).
 - **1**: added, optional: focus points' `via` (from replica-kit's LTG1189/LTG1194 replicas); `source: "plan"` points

@@ -109,3 +109,11 @@ test('Send pairs with Enter only where the page has a Send button', () => {
   assert.ok(f.states.typed.on.some(t => t.click && t.paired === 'enter'));
   assert.ok(!f.states.search.on.some(t => t.click));
 });
+
+test('an in-place toggle recorded one way goes back the other', () => {
+  const f = flow(); controlsStep(f);
+  const back = f.states.collapsed.on.find(t => t.paired === 'toggle');
+  assert.deepEqual(back.click, { sel: 'button[aria-label="Toggle sidebar"]' });
+  assert.equal(back.to, 'new');
+  assert.equal(f.states.new.on.filter(t => t.click && /Toggle/.test(t.click.sel)).length, 1);
+});

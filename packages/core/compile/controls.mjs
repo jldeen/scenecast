@@ -12,11 +12,12 @@ const SEND = { sel: 'button[aria-label="Send message"], button[aria-label="Send"
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"], [popover]';
 // Only an overlay's own close (overlayClose, player/app/nav.js isOverlayClose): "Close", "Dismiss", "Close dialog" or
 // "Close <the overlay's name>", inside it. "Close issue" or "Dismiss notification" on a page does something else.
-export const CLOSE = { sel: 'button[aria-label^="Close"], button[aria-label^="Dismiss"]', in: OVERLAY, overlayClose: true };
+export const CLOSE = { sel: 'button, [role="button"]', in: OVERLAY, overlayClose: true };
 // Controls that change the screen they're on (a sidebar, a section, a window): their recorded target is that
 // screen's other half, never another screen's.
 const IN_PLACE = /^(toggle|collapse|expand|show|hide|close|dismiss|minimi[sz]e|maximi[sz]e|enter full ?screen|exit full ?screen|more|copy)\b/i;
 const KINDS = ['click', 'enter', 'type'];
+const TOGGLE = /^(toggle|collapse|expand)\b/i;
 
 const kindOf = t => KINDS.find(k => t[k]);
 const attr = (sel, name) => { const m = new RegExp(`\\[${name}="([^"]*)"\\]`).exec(sel || ''); return m ? m[1] : undefined; };
@@ -71,6 +72,20 @@ export function pairEquivalents(flow, { capture } = {}) {
     const close = !st.esc && on.find(t => t.click && isClose(t.click) && t.to && !t.scope);
     if (close) { st.escClose = { click: close.click, to: close.to }; added.push(`${id}: Escape → like Close`); }
     if (on.length) st.on = on;
+  }
+  // An in-place toggle (Toggle sidebar, Collapse, Expand …) recorded one way works back: on the screen it made, the
+  // same control goes back to the screen it was clicked on (the sidebar-collapsed variant and the screen it came from).
+  const S = flow.states || {};
+  for (const [id, st] of Object.entries(S)) {
+    for (const t of (st.on || []).filter(t => t.click && !t.paired && TOGGLE.test(nameOf(t.click)) && !t.scope && !t.flag)) {
+      const to = t.to || (t.stream && flow.streams && flow.streams[t.stream] && flow.streams[t.stream].to);
+      const back = to && S[to];
+      if (!back || back.app !== st.app || to === id) continue;
+      const key = controlKey('click', t.click);
+      if ((back.on || []).some(o => o.click && controlKey('click', o.click) === key)) continue;
+      (back.on = back.on || []).push({ click: t.click, to: id, scroll: 'keep', paired: 'toggle' });
+      added.push(`${to}: ${nameOf(t.click)} → back to ${id}`);
+    }
   }
   return added;
 }

@@ -11,6 +11,9 @@ export function regionKey(el) {
   }
   return '';
 }
+// The same region: the same landmark, or navigation either way (the sidebar's Issues and a breadcrumb's Issues both
+// go to the Issues list).
+export const sameRegion = (a, b) => a === b || (/^(nav|navigation)\|/.test(a) && /^(nav|navigation)\|/.test(b));
 
 // trail: [{ state, overlay }], oldest first. After landing on stateId (how: 'fresh' a jump or reset, 'back' Back or
 // an exit that already cut the trail, 'transient' a hover's screen): the new trail, and whether it's a new step (for
@@ -44,7 +47,8 @@ export function backOf(trail, current) {
 // dialog), inside a dialog, menu or popover. "Close issue" on an issue's page closes the issue: never this.
 export const OVERLAY = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"], [popover]';
 export function isOverlayClose(el) {
-  const label = ((el && el.getAttribute && el.getAttribute('aria-label')) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  // Its label, or its text (an X with "Close run detail" for screen readers only).
+  const label = ((el && el.getAttribute && el.getAttribute('aria-label')) || (el && el.textContent) || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const m = /^(close|dismiss)(?: (.+))?$/.exec(label);
   const ov = m && el.closest && el.closest(OVERLAY);
   if (!ov) return false;
@@ -52,5 +56,7 @@ export function isOverlayClose(el) {
   let name = ov.getAttribute('aria-label') || '';
   const by = ov.getAttribute('aria-labelledby'), doc = el.ownerDocument;
   if (!name && by && doc) name = by.split(/\s+/).map(id => (doc.getElementById(id) || {}).textContent || '').join(' ');
-  return !!name && m[2] === name.replace(/\s+/g, ' ').trim().toLowerCase();
+  // "Close run detail" in "Run detail for INV-2026-08034": the overlay's name, or its first words.
+  name = name.replace(/\s+/g, ' ').trim().toLowerCase();
+  return !!name && (name === m[2] || name.startsWith(m[2] + ' '));
 }

@@ -8,7 +8,7 @@ import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
 import { createPanZoom } from './pan-zoom.js';
-import { regionKey, trailAfter, openerOf, backOf as trailBack, isOverlayClose } from './nav.js';
+import { regionKey, sameRegion, trailAfter, openerOf, backOf as trailBack, isOverlayClose } from './nav.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -252,7 +252,7 @@ function findShared(app, kind, target, doc) {
       const el = matchUp(target, m);
       if (el && m.nth !== undefined && findEl(doc, m) !== el) continue;
       // A click only in the region it was recorded in (the sidebar's New, not a list's own New).
-      if (el && kind === 'click' && typeof sharedRegion.get(t) === 'string' && regionKey(el) !== sharedRegion.get(t)) continue;
+      if (el && kind === 'click' && typeof sharedRegion.get(t) === 'string' && !sameRegion(regionKey(el), sharedRegion.get(t))) continue;
       if (el) return { t, el, shared: true };
     }
   }
@@ -284,7 +284,9 @@ function overlayOf(app, doc) {
   const shown = e => { if (mine.some(n => n.contains(e))) return false; const r = e.getBoundingClientRect(); if (r.width < 24 || r.height < 24) return false; const cs = e.ownerDocument.defaultView.getComputedStyle(e); return cs.visibility !== 'hidden' && cs.display !== 'none'; };
   for (const [sel, kind] of [[MENU, 'menu'], [MODAL, 'modal']]) {
     const els = [...doc.querySelectorAll(sel)].filter(shown);
-    if (kind === 'menu') { const m = els.find(e => /^(fixed|absolute)$/.test(e.ownerDocument.defaultView.getComputedStyle(e).position) || e.closest('[popover],[data-d1-popover]')); if (m) return { el: m, kind }; continue; }
+    // A menu floats: it, or a wrapper a few levels up, is positioned over the page (or a popover).
+    const floats = e => { for (let a = e, k = 0; a && a !== doc.body && k < 6; a = a.parentElement, k++) if (/^(fixed|absolute)$/.test(a.ownerDocument.defaultView.getComputedStyle(a).position) || a.matches('[popover],[data-d1-popover]')) return true; return false; };
+    if (kind === 'menu') { const m = els.find(floats); if (m) return { el: m, kind }; continue; }
     if (els.length) return { el: els[els.length - 1], kind };
   }
   return null;
@@ -301,6 +303,20 @@ function trailLand(app, stateId, how) {
   app.opener = null;
   if (top && top.overlay && !openerOf(app.trail, stateId)) guessOpener(app, stateId).catch(note);
   learnRegions(app).catch(note);
+  syncSend(app);
+}
+// A Send button with an empty box is disabled, as on the page (aria-disabled, so it still looks and lays out the same
+// way the app draws a disabled Send): every Send the app's transitions know, with the field it sends from.
+function syncSend(app) {
+  const doc = app.iframe.contentDocument; if (!doc) return;
+  const sends = [...Object.values(S).filter(st => st.app === app.id).flatMap(st => st.on || []), ...((flow.apps.find(a => a.id === app.id) || {}).shared || [])].filter(t => t.click && t.typedFrom);
+  const seen = new Set();
+  for (const t of sends) {
+    const b = findEl(doc, t.click), f = b && findEl(doc, t.typedFrom);
+    if (!b || !f || seen.has(b)) continue; seen.add(b);
+    if (!textOf(f)) { if (b.getAttribute('aria-disabled') !== 'true') { b.setAttribute('aria-disabled', 'true'); b.setAttribute('data-d1-send-off', ''); } }
+    else if (b.hasAttribute('data-d1-send-off')) { b.removeAttribute('aria-disabled'); b.removeAttribute('data-d1-send-off'); }
+  }
 }
 let histN = 0, histAt = 0;
 // Opened by a jump (no trail): the nearest screen before it, in the recorded transitions, without an overlay.
@@ -321,7 +337,28 @@ function exitOf(app) {
   if (st.esc) return { to: st.esc };
   return openerOf(app.trail || [], app.state) || (app.opener ? { to: app.opener } : null);
 }
-const backOf = app => trailBack(app.trail || [], app.state);
+// Back: the screen before on the trail; after a jump, the screen the recording reached this one from (a detail page's
+// list).
+const backOf = app => trailBack(app.trail || [], app.state) || recordedFrom(app);
+function recordedFrom(app) {
+  const ids = Object.keys(S), here = ids.indexOf(app.state);
+  const from = ids.filter(id => id !== app.state && S[id].app === app.id && (S[id].on || []).some(t => !t.hover && (t.to === app.state || (t.stream && (flow.streams[t.stream] || {}).to === app.state))));
+  const best = from.filter(id => ids.indexOf(id) < here).pop() || from[0];
+  return best ? { to: best } : null;
+}
+// A control whose recorded click lands on this very screen (the open chat's row, the selected span): nothing to do,
+// as on the page; not a miss.
+function findCurrent(app, target, doc) {
+  const own = Object.values(S).filter(st => st.app === app.id).flatMap(st => st.on || []);
+  for (const t of [...own, ...((flow.apps.find(a => a.id === app.id) || {}).shared || [])]) {
+    if (!t.click || t.scope || t.flag) continue;
+    const to = t.stream ? (flow.streams[t.stream] || {}).to : t.to;
+    if (to !== app.state || (t.click.frame || null) !== frameKeyOf(doc)) continue;
+    const from = t.from || Object.keys(S).find(id => (S[id].on || []).includes(t));
+    for (const m of [t.click, ...(t.alt || [])]) if (matchUp(target, m)) return { t, to, from };
+  }
+  return null;
+}
 async function leave(app, x) {
   if (x.back !== undefined) app.trail.length = x.back + 1;
   await run(app, { to: x.to, scroll: 'keep', back: x.back !== undefined }, {});
@@ -358,6 +395,13 @@ function resolveClick(app, doc, target, x, y) {
   const closeEl = ov && target.closest && target.closest('button, [role=button]');
   if (closeEl && ov.el.contains(closeEl) && isOverlayClose(closeEl)) { const ex = exitOf(app); if (ex) return { how: 'exit', ...ex }; }
   if (target.closest && target.closest(BACK)) { const b = backOf(app); if (b) return { how: 'back', ...b }; }
+  if (!outside) {
+    const cur = findCurrent(app, target, doc);
+    // The control that opened a menu, picker or dialog closes it again (the combobox, the Repository button).
+    const ex = cur && (ov || (S[app.state] || {}).esc) && exitOf(app);
+    if (ex && ex.to === cur.from) return { how: 'exit', ...ex };
+    if (cur) return { how: 'current', to: cur.to };
+  }
   return null;
 }
 // Presenter-only: controls that did nothing (d1.dead, d1.misses, for the checks; nothing on screen or in the console).
@@ -397,6 +441,7 @@ function onClick(e, app, doc) {
     if (!r || r.how === 'exit' || r.how === 'back') hvRehover(app);
     if (r && r.how === 'click') { e.preventDefault(); e.stopPropagation(); clkApply(app, doc, r.c.d, r.c.el, r.c.anc, r.c.ops); return; }
     if (r && (r.how === 'exit' || r.how === 'back')) { e.preventDefault(); e.stopPropagation(); setTimeout(() => leave(app, r), 0); return; }
+    if (r && r.how === 'current') { e.preventDefault(); e.stopPropagation(); hvRehover(app); return; }
     if (!r) {
       // A field she clicks into takes the cursor: that's not a miss.
       const ctl = e.target.closest && e.target.closest(INTERACTIVE);
@@ -527,6 +572,7 @@ function onKey(e, app, doc) {
 const textOf = el => norm(el.localName === 'input' || el.localName === 'textarea' ? el.value : el.innerText);
 
 function onInput(e, app, doc) {
+  syncSend(app);
   if (busy) return;
   const hit = findTransition(app, 'type', e.target, doc) || findShared(app, 'type', e.target, doc);
   if (!hit) return;
@@ -1934,7 +1980,7 @@ window.d1 = {
     while (t && t.localName === 'iframe') { const r = t.getBoundingClientRect(); px -= r.x; py -= r.y; d = t.contentDocument; t = d.elementFromPoint(px, py); }
     // The same resolution a real click gets (resolveClick): how says which (transition, shared, through, click,
     // exit, back), to where it goes.
-    const own = findTransition(app, 'click', t, d); if (!own) hvClear(app); const r = own ? { how: 'transition', ...own } : t && resolveClick(app, d, t, px, py); if (!own) hvRehover(app);
+    const own = findTransition(app, 'click', t, d); if (!own) hvClear(app); const r = own ? { how: 'transition', ...own } : pz.isButton(t, app, d) ? { how: 'zoom' } : t && resolveClick(app, d, t, px, py); if (!own) hvRehover(app);
     const hit = r && r.t ? r : null, c = r && r.how === 'click' ? r.c : null;
     // step: the click goes to another screen (a flag or a scoped change stays on this one).
     const step = (!!hit && !!(hit.t.stream || hit.t.query || (!hit.t.flag && !hit.t.scope && hit.t.to))) || !!(r && (r.how === 'exit' || r.how === 'back'));

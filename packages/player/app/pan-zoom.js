@@ -209,6 +209,11 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
       }
       return false;
     },
+    // Whether a click there is a zoom button's (d1.clickAt's dry run, without zooming).
+    isButton(target, app, doc) {
+      if (!target || !target.closest) return false;
+      return forApp(app, doc).some(e => e.buttons && ((e.buttons.in && target.closest(e.buttons.in)) || (e.buttons.out && target.closest(e.buttons.out))) && !!stateOf(app, doc, e));
+    },
     // For the checks: each entry on the app's screen, its view and each rule's t.
     info(app, doc) {
       return forApp(app, doc).map(e => {
