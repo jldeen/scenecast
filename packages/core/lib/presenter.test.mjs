@@ -27,8 +27,8 @@ test('the account menu names the presenter; someone else\'s picture does not', (
 });
 test('a long run of letters with no @ is read once, not once per letter', () => {
   const t = Date.now();
-  const p = detectPresenter(['<h1>Hi Jessica,</h1><p>' + 'x'.repeat(200000) + ' jessica.deen@contoso.com</p>'], { presenter: { name: 'Jessica Deen' } });
-  assert.deepEqual(p.emails || [p.email], ['jessica.deen@contoso.com']);
+  const p = detectPresenter(['<h1>Hi Jessica,</h1><p>' + 'x'.repeat(200000) + ' jessica.deen@contoso.com+deen.jessica@contoso.com</p>'], { presenter: { name: 'Jessica Deen' } });
+  assert.deepEqual([p.email, ...(p.emails || [])], ['jessica.deen@contoso.com', '+deen.jessica@contoso.com']);
   assert.ok(Date.now() - t < 2000, `took ${Date.now() - t} ms`);
 });
 test('a greeting alone gives the first name; demo.json wins', () => {

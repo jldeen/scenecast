@@ -21,10 +21,14 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as stub from './stub.mjs';
 
+// An address starts where a run of its letters starts (one pass, not one per letter); a pass again takes one that
+// ran on right after another, as in a@b.c+d@e.f.
+const EMAIL = /(?<![\w.+-])[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
+const noEmails = s => { for (let t; (t = s.replace(EMAIL, '[email]')) !== s;) s = t; return s; };
+
 export function redact(s) {
-  return String(s ?? '')
-    .replace(/https?:\/\/[^\s"'<>)]+/g, u => { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return u; } })
-    .replace(/(?<![\w.+-])[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
+  return noEmails(String(s ?? '')
+    .replace(/https?:\/\/[^\s"'<>)]+/g, u => { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return u; } }))
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]')
     .replace(/\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}/g, '[token]')
     .replace(/\b(?=[A-Za-z0-9_\-+/=]*\d)(?=[A-Za-z0-9_\-+/=]*[A-Za-z])[A-Za-z0-9_\-+/=]{32,}\b/g, '[token]');
