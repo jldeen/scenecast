@@ -11,6 +11,8 @@
 //   onResponse: a request paused at its response (a pattern's requestStage 'Response'): body() → its text; { body }
 //     gives the page that body instead (headers as they came, less the encoding and length), else it goes on as is
 //   await tf.set(patterns | null)     intercept these (Fetch.enable on every target; rejects if one fails), or nothing
+//   onAttach: async ({ type, url, tab, opener }, exec(expression)) => void: a worker (dedicated, shared or service) as it
+//     attaches, before it runs
 //   tf.targets()                      how many targets it has
 //   await tf.close()
 const KINDS = new Set(['page', 'iframe', 'worker', 'shared_worker', 'service_worker']);
@@ -21,7 +23,7 @@ const NO_FETCH = /wasn't found/;
 // A target that closed while a call to it was on its way (its detach not here yet): nothing left to guard.
 const GONE = /Session with given id not found|No target with given id/;
 
-export async function fetchEveryTarget(port, { onPaused = async () => null, onResponse = async () => null, log = () => {} } = {}) {
+export async function fetchEveryTarget(port, { onPaused = async () => null, onResponse = async () => null, onAttach = null, log = () => {} } = {}) {
   const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   const ws = new WebSocket(webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(`no DevTools connection on ${port}`)); });
@@ -51,6 +53,12 @@ export async function fetchEveryTarget(port, { onPaused = async () => null, onRe
       }
     }
     if (kind !== 'browser') await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId).catch(() => {});
+    // Before it runs: a worker's own script, for instance (onAttach's exec evaluates there). At most 3 s.
+    if (onAttach && /worker$/.test(kind)) {
+      const tab = tabOf(sessionId);
+      const exec = expression => send('Runtime.evaluate', { expression }, sessionId);
+      await Promise.race([onAttach({ type: kind, url: targetInfo.url, tab: tab ? tab.targetId : null, opener: tab ? tab.opener : null }, exec).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+    }
     if (waitingForDebugger) await send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
   }
   async function paused(sessionId, e) {

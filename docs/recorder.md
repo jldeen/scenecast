@@ -94,7 +94,9 @@ turns it off) takes the sweep out of her way. The capture browser's windows are 
 new screen's side states are swept in a background window of the same browser (the same profile and sign-in), one per
 app, while she goes on; `record status` stays `busy: false` and says how far it is (`quick`: screens queued, running
 and done, parts found, fallbacks). The background window may never write: every request from it (and from any window
-it opens) that isn't a read is failed before it leaves, with no allow-list, and a socket's send does nothing. Its
+it opens) that isn't a read is failed before it leaves, with no allow-list, and a socket's send does nothing. The
+same goes for its workers, and for a service or shared worker of its site while it's open (a page can message one
+into a write; one of hers through that worker is held too while the sweep runs, and logged). Its
 stylesheets, scripts, fonts and images come from what the browser already fetched (kept in memory), not from the
 tenant again. Besides the controls the hovers sweep always tries, it finds the ones that show something by their own
 listeners (`DOMDebugger.getEventListeners`: mouseenter, mouseover, pointerenter, focus, a click with no address).
