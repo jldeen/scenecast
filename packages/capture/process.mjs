@@ -68,13 +68,20 @@ const ENGINE = process.env.SCENECAST_ENGINE_HASH;
 const CACHED_OPS = new Set(['document', 'frame']);
 const CACHE = ENGINE && process.env.SCENECAST_BUILD_CACHE !== 'off' ? { dir: join(demo.out, 'build-cache'), kept: new Set(), hits: 0, misses: 0, verify: process.env.SCENECAST_CACHE_VERIFY === '1' } : null;
 const indexEntry = url => JSON.stringify(urlIndex[url] === undefined ? null : urlIndex[url]);
-// Asset files a text refers to, and the stylesheets among them refer to, in the staging folder.
+// Asset files a text refers to, and the stylesheets among them refer to, in the staging folder (each stylesheet's
+// references read once a build: pages share them).
+const ASSET_REF = /\/assets\/([0-9a-f]{24}\.[a-z0-9]+)/g;
+const cssRefs = new Map();
+const refsOf = text => [...new Set([...text.matchAll(ASSET_REF)].map(m => m[1]))];
 function assetFiles(text) {
-  const out = new Set(), todo = [text];
-  while (todo.length) for (const m of todo.pop().matchAll(/\/assets\/([0-9a-f]{24}\.[a-z0-9]+)/g)) {
-    if (out.has(m[1])) continue;
-    out.add(m[1]);
-    if (m[1].endsWith('.css') && existsSync(join(ASSETS, m[1]))) todo.push(readFileSync(join(ASSETS, m[1]), 'utf8'));
+  const out = new Set(), todo = refsOf(text);
+  while (todo.length) {
+    const f = todo.pop();
+    if (out.has(f)) continue;
+    out.add(f);
+    if (!f.endsWith('.css')) continue;
+    if (!cssRefs.has(f)) cssRefs.set(f, existsSync(join(ASSETS, f)) ? refsOf(readFileSync(join(ASSETS, f), 'utf8')) : []);
+    todo.push(...cssRefs.get(f));
   }
   return [...out];
 }
