@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
-import { compileEdits, applyEdits } from '@stuntdouble/core/lib/edits.mjs';
+import { compileEdits, applyEdits, applyEditsJson } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
 import { assetSubstitute, fontFaceCss, mergeRows, refResolver } from '@stuntdouble/checks/fixer/patches.mjs';
 import { pinSchemeText } from '@stuntdouble/player/app/variants.js';
@@ -249,7 +249,7 @@ for (const f of readdirSync(snapsDir)) {
     writeFileSync(join(OUT, 'snaps', name), rewriteDoc(d, id, byKey));
   }
   const main = byKey.main;
-  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: main.meta.title, url: scrub(main.meta.url).split('?')[0], viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
+  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: applyEdits(main.meta.title || '', EDITS), url: applyEdits(scrub(main.meta.url).split('?')[0], EDITS), viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
   report.snaps.push(id);
 }
 // Streams: one <body> file per frame (git delta-compresses them well), plus an index with the real timings.
