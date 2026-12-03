@@ -117,6 +117,9 @@ pub struct Review {
     /// Other views (zoom levels, menus) of the listed screens that differ, counted apart from the screens.
     #[serde(default)]
     pub views_differ: u32,
+    /// Screens and views with no real screenshot to compare them with: neither a match nor a difference.
+    #[serde(default)]
+    pub not_compared: u32,
     /// Every font the real file.
     pub fonts_ok: bool,
     /// The full report, to open.
@@ -261,7 +264,7 @@ pub fn read(dir: &Path, os: &str) -> Review {
         let real_checker = base.is_some_and(|i| i["checker"] == "real");
         let views: Vec<View> = mine
             .iter()
-            .filter(|i| base.is_none_or(|b| !std::ptr::eq(*i, b)) && i["pass"] != true)
+            .filter(|i| base.is_none_or(|b| !std::ptr::eq(*i, b)) && i["pass"] == false)
             .map(|i| View {
                 label: view_label(i),
                 pass: false,
@@ -478,6 +481,11 @@ pub fn read(dir: &Path, os: &str) -> Review {
             .chain(&others)
             .map(|s| s.views.len() as u32)
             .sum(),
+        not_compared: views
+            .values()
+            .flatten()
+            .filter(|i| i["pass"].is_null())
+            .count() as u32,
         fonts_ok,
         report: fidelity.as_ref().map(|f| f.html.clone()),
         pictures: [shots, thumbs, fid_dir].into_iter().flatten().collect(),
@@ -641,6 +649,7 @@ mod tests {
             (5, 4, 2, 2)
         );
         assert!(r.compared && r.fonts_ok);
+        assert_eq!(r.not_compared, 1);
     }
 
     fn copy(from: &Path, to: &Path) {

@@ -44,14 +44,14 @@ const fallbackNow = last.fallback || [];
 const report = {
   demo: demo.name, title: demo.cfg.title || demo.name, at: new Date().toISOString(), threshold: last.threshold, viewport: last.viewport,
   pass: !!last.pass && !(fallbackBefore !== null && fallbackNow.length > +fallbackBefore),
-  rounds: rounds.map(r => ({ round: r.n, pass: r.compare.pass, worst: r.compare.worst, over: r.compare.items.filter(x => !x.pass).map(x => x.id), fonts: (r.compare.fonts || []).filter(f => f.status !== 'match').map(f => `${f.name || f.family}: ${f.status}`), added: ((r.diagnoses || {}).added || []).map(p => `${p.kind}: ${p.finding}`) })),
+  rounds: rounds.map(r => ({ round: r.n, pass: r.compare.pass, worst: r.compare.worst, over: r.compare.items.filter(x => x.pass === false).map(x => x.id), fonts: (r.compare.fonts || []).filter(f => f.status !== 'match').map(f => `${f.name || f.family}: ${f.status}`), added: ((r.diagnoses || {}).added || []).map(p => `${p.kind}: ${p.finding}`) })),
   summary: { compared: items.filter(i => i.pct !== null).length, within: items.filter(i => i.pass).length, worst: last.worst, fixes: fixes.length, fallback: fallbackNow.length, fallbackAdded: fallbackBefore === null ? null : Math.max(0, fallbackNow.length - +fallbackBefore) },
   items, residual, fonts: last.fonts || [], fixes: fixes.map(p => ({ kind: p.kind, cause: p.cause, finding: p.finding, round: p.round, why: p.why })), fallback: fallbackNow,
 };
 writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 1));
 
 const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const badge = ok => `<span class="b ${ok ? 'ok' : 'no'}">${ok ? 'within' : 'over'}</span>`;
+const badge = ok => ok === null ? '<span class="b warn">not compared</span>' : `<span class="b ${ok ? 'ok' : 'no'}">${ok ? 'within' : 'over'}</span>`;
 const fontBadge = s => `<span class="b ${s === 'match' ? 'ok' : s === 'unverified' ? 'warn' : 'no'}">${esc(s)}</span>`;
 const pct = v => v === null || v === undefined ? '—' : `${v}%`;
 const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>${esc(report.title)} · fidelity</title>

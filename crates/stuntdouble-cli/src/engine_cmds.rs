@@ -412,10 +412,10 @@ pub fn fidelity(args: &FidelityArgs) -> Result<i32> {
             match e.event.as_str() {
                 "compared" => println!(
                     "  {} {:<44} {}{}",
-                    if d["pass"].as_bool() == Some(true) {
-                        "ok  "
-                    } else {
-                        "OVER"
+                    match d["pass"].as_bool() {
+                        Some(true) => "ok  ",
+                        Some(false) => "OVER",
+                        None => "--  ",
                     },
                     str_of(&d["id"]),
                     if d["pct"].is_null() {

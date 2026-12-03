@@ -244,10 +244,12 @@ const fontRows = results.flatMap(r => (r.fonts || []).map(f => ({ ...f, state: r
 const fonts = Object.values(Object.fromEntries(fontRows.map(f => [`${f.family}|${f.weight}|${f.style}`, f]))).map(f => ({ ...f, states: fontRows.filter(x => x.family === f.family && x.weight === f.weight && x.style === f.style).map(x => x.state), status: fontRows.some(x => x.family === f.family && x.status !== 'match' && x.status !== 'unverified') ? fontRows.find(x => x.family === f.family && x.status !== 'match' && x.status !== 'unverified').status : f.status }));
 const report = {
   demo: demo.name, at: new Date().toISOString(), threshold: THRESHOLD, viewport: VP, url: URL0,
-  pass: results.every(r => r.pass) && fonts.every(f => f.status === 'match' || f.status === 'unverified'),
+  // Not compared (no real screenshot) is neither: counted apart, so it's said, not called a match.
+  pass: results.every(r => r.pass !== false) && fonts.every(f => f.status === 'match' || f.status === 'unverified'),
+  notCompared: results.filter(r => r.pass === null).length,
   worst: results.filter(r => r.pct !== null).sort((a, b) => b.pct - a.pct).slice(0, 1).map(r => ({ id: r.id, pct: r.pct }))[0] || null,
   items: results, fonts, fallback,
 };
 writeFileSync(join(OUT, 'compare.json'), JSON.stringify(report, null, 1));
-emit('compare-done', { reused, pass: report.pass, over: results.filter(r => !r.pass).map(r => r.id), worst: report.worst, fonts: fonts.map(f => `${f.family}: ${f.status}`), file: join(OUT, 'compare.json') });
+emit('compare-done', { reused, pass: report.pass, over: results.filter(r => r.pass === false).map(r => r.id), notCompared: results.filter(r => r.pass === null).map(r => r.id), worst: report.worst, fonts: fonts.map(f => `${f.family}: ${f.status}`), file: join(OUT, 'compare.json') });
 process.exit(0);
