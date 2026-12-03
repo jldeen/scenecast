@@ -39,3 +39,18 @@ export function backOf(trail, current) {
   for (let i = trail.length - 2; i >= 0; i--) if (trail[i].state !== current) return { to: trail[i].state, back: i };
   return null;
 }
+
+// An overlay's own Close: "Close", "Dismiss" or "Close dialog", or "Close <its name>" ("Close details" in the Details
+// dialog), inside a dialog, menu or popover. "Close issue" on an issue's page closes the issue: never this.
+export const OVERLAY = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"], [popover]';
+export function isOverlayClose(el) {
+  const label = ((el && el.getAttribute && el.getAttribute('aria-label')) || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const m = /^(close|dismiss)(?: (.+))?$/.exec(label);
+  const ov = m && el.closest && el.closest(OVERLAY);
+  if (!ov) return false;
+  if (!m[2] || m[2] === 'dialog') return true;
+  let name = ov.getAttribute('aria-label') || '';
+  const by = ov.getAttribute('aria-labelledby'), doc = el.ownerDocument;
+  if (!name && by && doc) name = by.split(/\s+/).map(id => (doc.getElementById(id) || {}).textContent || '').join(' ');
+  return !!name && m[2] === name.replace(/\s+/g, ' ').trim().toLowerCase();
+}

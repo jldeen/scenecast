@@ -292,9 +292,10 @@ every screen that shows them. After the hand edits, the compiler (`compile/contr
 - **pairs equivalent controls** on each screen: a recorded Enter in a field gets the form's Send button (`click`,
   with `typedFrom` the field) where the screen's capture has a Send button, a recorded Send click gets Enter in its
   field; a recorded `esc` gets the overlay's
-  own Close (X) button (`aria-label` exactly Close, Dismiss or Close dialog, inside a dialog, menu or popover); a
-  recorded click on such a Close gets `escClose: { click, to }`, which Escape presses only while that Close is inside
-  the screen's open overlay ("Close issue" is never paired). Each added transition has
+  own Close (X) button (`aria-label` Close, Dismiss, Close dialog or Close + the overlay's own name, such as Close
+  details in the Details dialog, inside a dialog, menu or popover: `overlayClose` in its matcher); a recorded Close
+  click gets `escClose: { click, to }`, which Escape presses only while that button is the open overlay's own Close
+  ("Close issue" on an issue's page never is). Each added transition has
   `paired: 'enter' | 'click' | 'esc'`.
 - **shares each recorded click and typing** with the app's other screens: `apps[].shared`, transitions with
   `from` (the screen it was recorded on), `when` (the screens it's shared with) and `alt` (the same control's other

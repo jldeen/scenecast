@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { regionKey, trailAfter, openerOf, backOf } from './nav.js';
+import { regionKey, trailAfter, openerOf, backOf, isOverlayClose } from './nav.js';
 
 // Enough of an element for regionKey: a tag, attributes and a parent; matches() only knows the selectors used here.
 const el = (tag, attrs = {}, parent = null) => ({
@@ -34,4 +34,17 @@ test('a recorded exit back to the opener closes the overlay instead of growing t
   assert.deepEqual(plain.trail.map(x => x.state), ['a', 'b', 'a']);
   assert.deepEqual(backOf(plain.trail, 'a'), { to: 'b', back: 1 });
   assert.deepEqual(trailAfter(plain.trail, 'x', 'transient').trail, plain.trail);
+});
+
+test('an overlay\'s own Close: Close, Dismiss, Close dialog or Close <its name>, inside it', () => {
+  const btn = (label, overlay) => ({ getAttribute: k => k === 'aria-label' ? label : null, closest: () => overlay, ownerDocument: null });
+  const details = { getAttribute: k => k === 'aria-label' ? 'Details' : null };
+  assert.ok(isOverlayClose(btn('Close', details)));
+  assert.ok(isOverlayClose(btn('Close dialog', details)));
+  assert.ok(isOverlayClose(btn('Close details', details)));
+  assert.ok(isOverlayClose(btn('Dismiss', details)));
+  assert.ok(!isOverlayClose(btn('Close issue', details)));
+  assert.ok(!isOverlayClose(btn('Close', null)));
+  assert.ok(!isOverlayClose(btn('Close issue', null)));
+  assert.ok(!isOverlayClose(btn('Closed', details)));
 });

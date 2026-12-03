@@ -10,8 +10,9 @@
 
 const SEND = { sel: 'button[aria-label="Send message"], button[aria-label="Send"], button[aria-label^="Send "], button[type="submit"]' };
 const OVERLAY = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog, [role="menu"], [role="listbox"], [popover]';
-// Only an overlay's own close: "Close issue" or "Dismiss notification" does something else.
-export const CLOSE = { sel: 'button[aria-label="Close"], button[aria-label="Dismiss"], button[aria-label="Close dialog"]', in: OVERLAY };
+// Only an overlay's own close (overlayClose, player/app/nav.js isOverlayClose): "Close", "Dismiss", "Close dialog" or
+// "Close <the overlay's name>", inside it. "Close issue" or "Dismiss notification" on a page does something else.
+export const CLOSE = { sel: 'button[aria-label^="Close"], button[aria-label^="Dismiss"]', in: OVERLAY, overlayClose: true };
 // Controls that change the screen they're on (a sidebar, a section, a window): their recorded target is that
 // screen's other half, never another screen's.
 const IN_PLACE = /^(toggle|collapse|expand|show|hide|close|dismiss|minimi[sz]e|maximi[sz]e|enter full ?screen|exit full ?screen|more|copy)\b/i;
@@ -37,7 +38,8 @@ export function controlKey(kind, m) {
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const isSend = m => /send/i.test(nameOf(m)) || /type="submit"/.test(m.sel || '');
-const isClose = m => /^(close|dismiss|close dialog)$/i.test(nameOf(m));
+// A recorded click that may be an overlay's Close; the player checks it is (escClose) before Escape presses it.
+const isClose = m => /^(close|dismiss)(?: \S.*)?$/i.test(nameOf(m));
 const goes = t => !!(t.to || t.stream || t.query);
 
 // 1. Enter ↔ Send, Escape ↔ Close, on each screen.

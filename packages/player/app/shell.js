@@ -8,7 +8,7 @@ import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
 import { createPanZoom } from './pan-zoom.js';
-import { regionKey, trailAfter, openerOf, backOf as trailBack } from './nav.js';
+import { regionKey, trailAfter, openerOf, backOf as trailBack, isOverlayClose } from './nav.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -204,6 +204,7 @@ function matches(el, m) {
   if (m.text !== undefined && norm(el.innerText) !== m.text) return false;
   if (m.textStarts !== undefined && !norm(el.innerText).startsWith(m.textStarts)) return false;
   if (m.textRe !== undefined && !new RegExp(m.textRe).test(norm(el.innerText))) return false;
+  if (m.overlayClose && !isOverlayClose(el)) return false;
   return true;
 }
 function matchUp(target, m) {
@@ -326,7 +327,7 @@ async function leave(app, x) {
   await run(app, { to: x.to, scroll: 'keep', back: x.back !== undefined }, {});
 }
 const BACK = '[aria-label="Back"], [aria-label^="Back,"], [aria-label="Go back"], [aria-label^="Go back,"]';
-const CLOSE_CTL = 'button[aria-label="Close"], button[aria-label="Dismiss"], button[aria-label="Close dialog"]';
+const FIELD = 'input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]), textarea, select';
 const INTERACTIVE = 'button, a[href], [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=treeitem], [role=gridcell], [role=row], [role=switch], [role=checkbox], input, select';
 // What a click does, for a real click (onClick) and the dry run (d1.clickAt) alike: the screen's own transition,
 // a recorded click on this screen, the same control recorded on another screen, a recorded click from another
@@ -354,7 +355,8 @@ function resolveClick(app, doc, target, x, y) {
     const ex = exitOf(app);
     if (ex) return { how: 'exit', ...ex };
   }
-  if (ov && target.closest && target.closest(CLOSE_CTL)) { const ex = exitOf(app); if (ex) return { how: 'exit', ...ex }; }
+  const closeEl = ov && target.closest && target.closest('button, [role=button]');
+  if (closeEl && ov.el.contains(closeEl) && isOverlayClose(closeEl)) { const ex = exitOf(app); if (ex) return { how: 'exit', ...ex }; }
   if (target.closest && target.closest(BACK)) { const b = backOf(app); if (b) return { how: 'back', ...b }; }
   return null;
 }
@@ -396,8 +398,9 @@ function onClick(e, app, doc) {
     if (r && r.how === 'click') { e.preventDefault(); e.stopPropagation(); clkApply(app, doc, r.c.d, r.c.el, r.c.anc, r.c.ops); return; }
     if (r && (r.how === 'exit' || r.how === 'back')) { e.preventDefault(); e.stopPropagation(); setTimeout(() => leave(app, r), 0); return; }
     if (!r) {
+      // A field she clicks into takes the cursor: that's not a miss.
       const ctl = e.target.closest && e.target.closest(INTERACTIVE);
-      if (ctl) { const name = norm(ctl.getAttribute('aria-label') || ctl.innerText).slice(0, 80); dead.push({ app: app.id, state: app.state, name }); if (dead.length > 200) dead.shift(); }
+      if (ctl && !ctl.matches(FIELD)) { const name = norm(ctl.getAttribute('aria-label') || ctl.innerText).slice(0, 80); dead.push({ app: app.id, state: app.state, name }); if (dead.length > 200) dead.shift(); }
       return;
     }
     hit = r;
@@ -512,7 +515,7 @@ function onKey(e, app, doc) {
     // overlay, else back to where it was opened from.
     const ov = overlayOf(app, app.iframe.contentDocument), ec = ov && (S[app.state] || {}).escClose;
     const cel = ec && findEl(app.iframe.contentDocument, ec.click);
-    if (cel && ov.el.contains(cel)) { e.preventDefault(); e.stopPropagation(); run(app, { to: ec.to, scroll: 'keep' }, {}); return; }
+    if (cel && ov.el.contains(cel) && isOverlayClose(cel)) { e.preventDefault(); e.stopPropagation(); run(app, { to: ec.to, scroll: 'keep' }, {}); return; }
     const ex = ov && exitOf(app);
     if (ex) { e.preventDefault(); e.stopPropagation(); leave(app, ex); return; }
   }

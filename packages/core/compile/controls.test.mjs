@@ -69,16 +69,18 @@ test('off by demo.json engine.shareControls or the hand edits', () => {
   }
 });
 
-test('only an overlay\'s own Close pairs with Escape', () => {
+test('a recorded Close never becomes Escape by itself; Escape\'s Close is only an overlay\'s own', () => {
   const f = flow();
   f.states.pr.on.push({ click: { sel: 'button[aria-label="Close issue"]' }, to: 'start' });
-  f.states.answer.on.push({ click: { sel: 'button[aria-label="Dismiss notification"]' }, to: 'start' });
+  f.states.answer.on.push({ click: { sel: 'button[aria-label="Settings"]' }, to: 'start' });
   controlsStep(f);
-  assert.equal(f.states.pr.esc, undefined); assert.equal(f.states.pr.escClose, undefined);
+  // "Close issue" isn't Escape: at most escClose, which the player presses only while it's an open overlay's own
+  // Close (nav.test.mjs isOverlayClose); a page's "Close issue" never is.
+  assert.equal(f.states.pr.esc, undefined);
   assert.equal(f.states.answer.escClose, undefined);
   assert.deepEqual(f.states.dialog.escClose, { click: { sel: 'button[aria-label="Close"]' }, to: 'pr' });
   assert.equal(f.states.dialog.esc, undefined);
-  assert.ok(CLOSE.in && !/\^=/.test(CLOSE.sel));
+  assert.ok(CLOSE.in && CLOSE.overlayClose);
 });
 
 test('typing recorded to one place is never shared backwards', () => {
