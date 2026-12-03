@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
 import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, commonStyles } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
+import { barsOf, withBars } from './bars.mjs';
 import { compileEdits, applyEdits, applyEditsJson } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
 import { assetSubstitute, fontFaceCss, mergeRows, refResolver } from '@stuntdouble/checks/fixer/patches.mjs';
@@ -246,7 +247,8 @@ for (const f of readdirSync(snapsDir)) {
   SCHEME = BUILD_SCHEME || (byKey.main && byKey.main.meta.colorScheme) || null;
   for (const d of s.docs) {
     const name = d.key === 'main' ? `${id}.html` : `${id}.${d.key}.html`;
-    writeFileSync(join(OUT, 'snaps', name), rewriteDoc(d, id, byKey));
+    // Each frame's scrollbars as its picture showed them (bars.mjs).
+    writeFileSync(join(OUT, 'snaps', name), withBars(rewriteDoc(d, id, byKey), barsOf(d.meta), d.meta.theme));
   }
   const main = byKey.main;
   writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: applyEdits(main.meta.title || '', EDITS), url: applyEdits(scrub(main.meta.url).split('?')[0], EDITS), viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));

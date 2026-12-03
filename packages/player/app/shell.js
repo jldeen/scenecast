@@ -5,7 +5,7 @@
 import { morphDocument, morphNode, morphChildren, pathOf, atPath, wasInserted } from './morph.js';
 import { presenterKey } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
-import { applyTheme, applyPlatform } from './variants.js';
+import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
 import { createPanZoom } from './pan-zoom.js';
 
@@ -166,6 +166,7 @@ function applyVariant(doc) {
 }
 function scrolled(doc) { const out = []; for (const el of doc.querySelectorAll('*')) if (el.scrollTop || el.scrollLeft) out.push(el); return out; }
 function post(doc, scroll, before) {
+  matchBars(doc);
   for (const el of doc.querySelectorAll('[data-d1-scroll]')) {
     if (scroll === 'target' || wasInserted(el)) { const [t, l] = el.getAttribute('data-d1-scroll').split(',').map(Number); el.scrollTop = t; el.scrollLeft = l; }
   }

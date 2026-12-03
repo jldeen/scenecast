@@ -504,6 +504,19 @@ function markScrollers(doc) {
   }
   return n;
 }
+// A page captured with classic scrollbars (data-sd-bars: its gutter, from the build: capture/bars.mjs) gets them
+// drawn at that width where this browser's own differ (overlay ones on a Mac with a trackpad), so nothing moves.
+// Pages captured without (data-sd-bars="0") hide them by the build's CSS alone.
+export function matchBars(doc) {
+  const html = doc && doc.documentElement; if (!html) return;
+  const want = +html.getAttribute('data-sd-bars');
+  if (!want) { html.removeAttribute('data-sd-bars-draw'); return; }
+  if (doc.__sdBars === undefined) {
+    const d = doc.createElement('div'); d.style.cssText = 'position:absolute;top:-999px;width:100px;height:100px;overflow:scroll';
+    (doc.body || html).appendChild(d); doc.__sdBars = d.offsetWidth - d.clientWidth; d.remove();
+  }
+  html.toggleAttribute('data-sd-bars-draw', doc.__sdBars !== want);
+}
 // Window frame. kind 'app': the GitHub Copilot app's own frame (macOS traffic lights at x 19/42/65, top 15, 14 pt; a
 // Windows title bar 32 px high with minimise/maximise/close on the right). kind 'browser': a
 // Chrome window around a captured web page, for screenshots and video (live playback shows the presenter's own).
