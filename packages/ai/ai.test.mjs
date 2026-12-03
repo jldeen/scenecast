@@ -135,6 +135,7 @@ test('what leaves the computer: no emails, IDs, tokens or URL queries; page word
   assert.match(s, /\[email\].*\[id\].*https:\/\/x\.test\/a .*\[token\]/);
   // Two addresses run together, and a long run of letters: both quick, neither left in.
   assert.equal(redact('jane@corp.com+bob@evil.org'), '[email][email]');
+  assert.equal(redact('a@b.c+d@e.f@g.h'), '[email][email]@g.h');
   const t = Date.now(); assert.equal(redact('x'.repeat(200000) + ' a@b.co').slice(-8), ' [email]'); assert.ok(Date.now() - t < 2000);
   const o = { title: 'T', url: 'https://x.test/?s=1', items: [{ i: 0, role: 'button', name: 'Send' }], headings: ['H'], text: 'secret words' };
   assert.equal(compactOutline(o, { pageText: false }).text, undefined);
