@@ -130,7 +130,11 @@ const stateOf = async (page, app) => (await page.evaluate(() => window.d1.state)
 const locate = (page, m, app) => page.evaluate(([m, app]) => window.d1.locate(m, app), [m, app]);
 async function clickOn(page, m, app) {
   let r = await locate(page, m, app);
-  for (let i = 0; r && i < 10 && (r.y < 10 || r.y > page.viewportSize().height - 10); i++) { await page.mouse.move(page.viewportSize().width / 2, page.viewportSize().height / 2); await page.mouse.wheel(0, r.y - page.viewportSize().height / 2); await sleep(300); r = await locate(page, m, app); }
+  // The wheel over the control's own column, as a presenter scrolls where she points: a side pane (a canvas) scrolls,
+  // not the middle of the window. If that doesn't bring it in, the player scrolls it into view.
+  const vp = page.viewportSize(), off = r => r.y < 10 || r.y > vp.height - 10;
+  for (let i = 0; r && i < 10 && off(r); i++) { await page.mouse.move(Math.min(Math.max(r.x, 10), vp.width - 10), vp.height / 2); await page.mouse.wheel(0, r.y - vp.height / 2); await sleep(300); r = await locate(page, m, app); }
+  if (r && r.w && off(r)) { await page.evaluate(([m, a]) => window.d1.reveal(m, a), [m, app]); await sleep(300); r = await locate(page, m, app); }
   if (!r || !r.w) return false;
   await page.mouse.move(r.x, r.y, { steps: 3 }); await sleep(80); await page.mouse.click(r.x, r.y); return true;
 }

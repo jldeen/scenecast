@@ -50,7 +50,9 @@ export function textOverlaps(appId) {
       const ix = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), iy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
       if (ix < 3 || iy < 0.4 * Math.min(a.h, b.h)) continue;
       const px = (Math.max(a.x0, b.x0) + Math.min(a.x1, b.x1)) / 2, py = (Math.max(a.y0, b.y0) + Math.min(a.y1, b.y1)) / 2;
-      const stack = d.elementsFromPoint(px, py);
+      // Hit-tested with every layer in: a cover that takes no clicks (pointer-events: none, Copilot's white band
+      // under its composer) still hides the text under it.
+      const stack = (() => { const st = d.createElement('style'); st.textContent = '*{pointer-events:auto!important}'; (d.head || d.documentElement).appendChild(st); try { return d.elementsFromPoint(px, py); } finally { st.remove(); } })();
       const ia = stack.indexOf(a.el), ib = stack.indexOf(b.el);
       if (ia < 0 || ib < 0) continue;
       const [upper, lower] = ia < ib ? [ia, ib] : [ib, ia], lowEl = stack[lower];
