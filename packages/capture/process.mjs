@@ -32,6 +32,16 @@ const flow = JSON.parse(readFileSync(demo.flowPath, 'utf8'));
 // App packs over the flow (flow compile did it already; again for a flow written by hand: it changes nothing twice).
 flowPacks(flow, demo.cfg);
 const T0 = Date.now();
+// SCENECAST_BUILD_TIMES=1: each pass's seconds on stderr ("@pass <name> <secs>"), and the asset resolver's round trips
+// ("@ipc <count> <secs waiting>"), to see where a build's time goes.
+const PASS = process.env.SCENECAST_BUILD_TIMES ? { at: Date.now(), name: 'setup', ipc: 0, ipcMs: 0 } : null;
+const pass = name => {
+  if (!PASS) return;
+  const now = Date.now();
+  process.stderr.write(`@pass ${PASS.name} ${((now - PASS.at) / 1000).toFixed(2)}\n`);
+  Object.assign(PASS, { at: now, name });
+  if (!name) process.stderr.write(`@ipc ${PASS.ipc} ${(PASS.ipcMs / 1000).toFixed(2)}\n`);
+};
 const INPUTS = buildInputs({ ...demo, raw: RAW }, flow), KEY = buildKey(INPUTS);
 const MANIFEST = join(DATA, 'build.json');
 const last = existsSync(MANIFEST) ? JSON.parse(readFileSync(MANIFEST, 'utf8')) : null;
@@ -58,6 +68,10 @@ const used = new Set();
 const missing = new Map();
 let assetReply = Buffer.alloc(0);
 function rustAsset(op, value, inline) {
+  const t0 = PASS ? Date.now() : 0;
+  try { return rustAssetCall(op, value, inline); } finally { if (PASS) { PASS.ipc++; PASS.ipcMs += Date.now() - t0; } }
+}
+function rustAssetCall(op, value, inline) {
   writeFileSync(1, 'SCENECAST_ASSET_V1 ' + JSON.stringify({ op, value, inline }) + '\n');
   const chunks = [];
   for (;;) {
@@ -219,6 +233,7 @@ function dropMissingFonts(text) {
   });
 }
 
+pass('snaps');
 // Only the snapshots the flow uses are written.
 // variants: captures used only as sources for part of a page (a collapsed sidebar, an expanded list, a card).
 const want = new Set([...Object.values(flow.states).map(s => s.snap), ...(flow.variants || [])]);
@@ -251,6 +266,7 @@ for (const f of readdirSync(snapsDir)) {
   writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: main.meta.title, url: scrub(main.meta.url).split('?')[0], viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
   report.snaps.push(id);
 }
+pass('streams');
 // Streams: one <body> file per frame (git delta-compresses them well), plus an index with the real timings.
 // def.frames [first, last] trims the run to the frames that matter (inclusive); identical neighbours are dropped.
 for (const [name, def] of Object.entries(flow.streams || {})) {
@@ -285,6 +301,7 @@ for (const [name, def] of Object.entries(flow.streams || {})) {
     report.streams.push(`${name} ${index.length} frames`);
   }
 }
+pass('scoped-edits');
 // Edits limited to some captures: a tooltip that came along, or a text that differs only by when it was captured.
 // stream:<name>: every frame of an answer streaming in (a story rule's value is in Copilot's answer). A snap id: its
 // page and its frames (<id>.<frame>.html; snap ids have no dots).
@@ -301,6 +318,7 @@ for (const e of (flow.edits || []).filter(e => e.in)) for (const id of e.in) for
   }
   writeFileSync(f, html);
 }
+pass('compose');
 // flow.compose: parts of one capture placed into others (see compose.mjs). In one pass: each page is read once and
 // written only when a step changed it, each step seeing the pages as the steps before it left them.
 if ((flow.compose || []).length) {
@@ -340,6 +358,7 @@ if ((flow.compose || []).length) {
     report.composed = (report.composed || []).concat(composedBy[k]);
   }
 }
+pass('chips');
 // Parts the layout rules borrow from a capture (the "+N" chip): every screen of the app gets their CSS.
 for (const app of flow.apps) for (const r of ((app.layout || {}).chips || [])) {
   const vhtml = readFileSync(join(OUT, 'snaps', r.plus.from + '.html'), 'utf8');
@@ -353,6 +372,7 @@ for (const app of flow.apps) for (const r of ((app.layout || {}).chips || [])) {
     if (css) writeFileSync(f, html.replace('</head>', `<style data-d1-part="plus">${css}</style></head>`));
   }
 }
+pass('responsive');
 // Responsive variants (a part of a page captured at another width): their merge-styles classes are made their own,
 // and every screen of the app gets the CSS that part needs and doesn't already have.
 // A band's variant can be one capture for every state, or one per state ({ default, <state>: capture }): then only
@@ -385,6 +405,7 @@ for (const app of flow.apps) for (const r of ((app.layout || {}).responsive || [
     report.variants = (report.variants || []).concat(`${v}: part ${Math.round(part.length / 1024)}KB`);
   }
 }
+pass('fonts');
 // font: the families the real page loaded by script, from the files it fetched (the fidelity loop's fix), on every
 // screen of the app.
 for (const p of FIXES.filter(x => x.kind === 'font')) {
@@ -402,6 +423,7 @@ for (const p of FIXES.filter(x => x.kind === 'font')) {
 }
 writeFileSync(join(ASSETS, 'missing.woff2'), Buffer.alloc(0));
 
+pass('hovers');
 // Hovers from the hover audit (capture/flow/hover-audit.js): for each app, data/snaps/hovers-<app>.json holds what
 // hovering each element shows on the real page (in-place changes and portals), its CSS, and when it appears.
 // Merge-styles and React-id class names are made the audit's own (they mean something else in other captures).
@@ -551,6 +573,7 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
   hoverOut[hp.app].css[hp.page] = srcHtml ? cssFor(used.join('\n'), srcHtml, readFileSync(join(OUT, 'snaps', (hp.base || '') + (hp.frame ? '.' + hp.frame : '') + '.html'), 'utf8')) : '';
   report.hovers[hp.page] = `${n} hovers from ${recs.length} records, css ${Math.round(hoverOut[hp.app].css[hp.page].length / 1024)}KB`;
 });
+pass('chip-cards');
 // Workspace chip cards for chips the audit couldn't hover (SharePoint, Skill Management are only on other tasks).
 // Copilot builds each card from the chip's own name, description and "Built-in", a blank line apart; the card
 // around the text is a real one (the audit's, else the Work IQ card captured on Nov 14 in cop-ask-workiq).
@@ -592,6 +615,7 @@ for (const cc of flow.chipCards || []) {
   }
   report.chipCards = made;
 }
+pass('clicks');
 // Clicks from the click audit (capture/flows/click-audit.js): what clicking a control does on the real page (in
 // place, from an ancestor of the control; and popups) and how the page undoes it. Stored with the hovers.
 // flow.clickPages[]: { page, app, base, frame?, sticky: [names], restore: { name: how }, reopen: { name: matcher },
@@ -692,6 +716,7 @@ report.clicks = {};
   }
   report.clicks[cp.page] = `${n} clicks from ${recs.length} records${lazy ? ', lazy CSS' : ''}`;
 });
+pass('late-items');
 // flow.lateItems: a menu caught while one of its items was still loading shows that item as it finished loading in
 // another capture. { placeholder: 'data-testid="…-loading"', role: 'menuitem', text: 'Give feedback' }.
 for (const li of flow.lateItems || []) for (const h of Object.values(hoverOut)) {
@@ -710,6 +735,7 @@ for (const li of flow.lateItems || []) for (const h of Object.values(hoverOut)) 
     report.loadedItems = (report.loadedItems || 0) + 1;
   }
 }
+pass('groups');
 // Step groups (flow.groups: one per app): what each group's list shows when it's open, and how its button and region
 // change. The product can drop a list group's list when it closes, so lists come from real open captures
 // (open: [{ open, closed }], from record side groups), else from the run's frames where the group was still filled
@@ -813,6 +839,7 @@ for (const li of flow.lateItems || []) for (const h of Object.values(hoverOut)) 
     report.groups = (report.groups || []).concat(Object.entries(lists).map(([k, v]) => `${G.app} · ${k}: ${v.map(e => e.from || 'stream ' + e.stream).join(', ')}`));
   }
 }
+pass('hook-text');
 // The hook's changes in hovers' and clicks' plain text too (the text that finds a control, a portal's text), so they
 // still find what the page now says.
 if (HOOK) for (const [app, h] of Object.entries(hoverOut)) {
@@ -821,6 +848,7 @@ if (HOOK) for (const [app, h] of Object.entries(hoverOut)) {
 }
 for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(h));
 
+pass('publish');
 // Into data/: only the files that changed are written, and the ones no longer made go.
 const changed = [], files0 = {};
 if (process.env.SCENECAST_RUST_PUBLISH === '1') {
@@ -878,6 +906,7 @@ if (process.env.SCENECAST_RUST_PUBLISH !== '1') {
   for (const f of readdirSync(ASSETS)) if (!refs.has(f) && f !== 'missing.woff2') { rmSync(join(ASSETS, f)); pruned++; }
   report.prunedAssets = pruned;
 }
+pass('leak-check');
 // Nothing secret may be left: no JWTs, no signed-URL parameters with values, no bearer tokens.
 const leaks = [];
 const files = [...readdirSync(join(DATA, 'snaps')).map(f => join(DATA, 'snaps', f)), ...readdirSync(join(DATA, 'streams'), { recursive: true }).map(f => join(DATA, 'streams', f)).filter(f => /\.(html|json)$/.test(f))];
@@ -912,4 +941,5 @@ if (leaks.length && story.length) console.log(`error: ${story.length} story rule
 if (leaks.length) process.exit(1);
 // The manifest: what this build read (so an unchanged build is skipped and the server knows what's built in), and
 // what changed (for the quick check). Not written when --only built part of it.
+pass(null);
 if (!args.some(a => a.startsWith('--only'))) writeFileSync(MANIFEST, JSON.stringify({ kit: KIT_VERSION, at: new Date().toISOString(), key: KEY, inputs: INPUTS, ms, changed, files: files0 }, null, 1));
