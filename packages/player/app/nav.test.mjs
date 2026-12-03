@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { regionKey, sameRegion, trailAfter, openerOf, backOf, isOverlayClose } from './nav.js';
+import { regionKey, sameRegion, trailAfter, openerOf, backOf, isOverlayClose, togglePatch, patchScore, applyPatch } from './nav.js';
 
 // Enough of an element for regionKey: a tag, attributes and a parent; matches() only knows the selectors used here.
 const el = (tag, attrs = {}, parent = null) => ({
@@ -62,4 +62,29 @@ test('navigation is one region; a close names its overlay by its first words', (
 test('a close named only by its text counts', () => {
   const x = { getAttribute: () => null, textContent: ' Close run detail ', closest: () => ({ getAttribute: k => k === 'aria-label' ? 'Run detail for INV-1' : null }), ownerDocument: null };
   assert.ok(isOverlayClose(x));
+});
+
+// Enough of an element for the toggle patch: a tag, attributes and children.
+const node = (tag, attrs = {}, kids = []) => {
+  const e = { localName: tag, children: kids, attrs: { ...attrs } };
+  Object.defineProperty(e, 'attributes', { get: () => Object.keys(e.attrs).map(name => ({ name })) });
+  e.getAttribute = k => k in e.attrs ? e.attrs[k] : null;
+  e.setAttribute = (k, v) => { e.attrs[k] = v; };
+  e.removeAttribute = k => { delete e.attrs[k]; };
+  return e;
+};
+const page = (sidebarStyle, mainCls, content) => ({ body: node('body', {}, [node('div', { class: 'shell' }, [node('aside', { style: sidebarStyle }), node('main', { class: mainCls }, [node('p', { title: content })])])]) });
+
+test('a toggle recorded on one screen makes the same change on another', () => {
+  const patch = togglePatch(page('width: 220px', 'ml-220', 'a'), page('width: 0', 'ml-0', 'a'));
+  assert.equal(patch.length, 2);
+  const other = page('width: 220px', 'ml-220', 'something else');
+  assert.equal(patchScore(other.body, patch, 'ab'), 1);
+  assert.equal(patchScore(other.body, patch, 'ba'), 0);
+  assert.equal(applyPatch(other.body, patch, 'ab'), 2);
+  assert.equal(other.body.children[0].children[0].getAttribute('style'), 'width: 0');
+  assert.equal(other.body.children[0].children[1].children[0].getAttribute('title'), 'something else');
+  assert.equal(applyPatch(other.body, patch, 'ab'), 0);
+  assert.equal(applyPatch(other.body, patch, 'ba'), 2);
+  assert.equal(other.body.children[0].children[1].getAttribute('class'), 'ml-220');
 });

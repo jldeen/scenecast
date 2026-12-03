@@ -308,6 +308,16 @@ every screen that shows them. After the hand edits, the compiler (`compile/contr
   prompt's typed screen); clicks go where they were recorded to. A control recorded to different places takes the
   nearest recording before the screen (else the first after it), and only forward in the story.
 
+- **groups in-place toggles recorded as a pair of screens** (Toggle sidebar, Collapse, Expand): `apps[].toggles`
+  `[{ click, alt, pairs: [[before, after]] }]`. On a screen with the same control and no transition of its own for
+  it, the player makes the other half from a pair: every attribute the recorded toggle changed (classes, styles) on
+  elements at the same place with the same tag, changed the same way where this screen has the pair's starting
+  value (`player/app/nav.js` `togglePatch`; the pair most of whose changes fit, either way). The same control undoes
+  it; it stays as she left it while the app moves between screens, until ⌥0 or a beat. `d1.clickAt` says `toggle`;
+  `d1.toggles(app)` lists the pairs and `d1.toggleWith(app, a, b, dir)` applies one (the check that compares a
+  made-up half with a real capture: Copilot's collapsed sidebar from section 3's pair on section 2's New page, 0.23%
+  of pixels off the real one).
+
 The player fires a shared transition only where its control is on screen and not outside an open overlay, and a
 shared click only in the region it was recorded in: the nearest landmark or labelled region (`nav`, `aside`, `main`,
 a labelled `section` or `region`, a `tablist`, `toolbar`, `dialog` …, `player/app/nav.js`), read from the capture it

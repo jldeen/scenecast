@@ -60,3 +60,38 @@ export function isOverlayClose(el) {
   name = name.replace(/\s+/g, ' ').trim().toLowerCase();
   return !!name && (name === m[2] || name.startsWith(m[2] + ' '));
 }
+
+// A toggle's change to the page, from its recorded pair of screens (a and b, parsed): every attribute that differs
+// between them on elements at the same place with the same tag, walked down while both have the same children.
+// [{ path: [child indexes from body], tag, name, a, b }] (a or b null: the attribute isn't there).
+export function togglePatch(a, b) {
+  const out = [];
+  const walk = (x, y, path) => {
+    if (!x || !y || x.localName !== y.localName) return;
+    const names = new Set([...x.attributes].map(t => t.name).concat([...y.attributes].map(t => t.name)));
+    for (const name of names) { const va = x.getAttribute(name), vb = y.getAttribute(name); if (va !== vb) out.push({ path, tag: x.localName, name, a: va, b: vb }); }
+    const xs = [...x.children], ys = [...y.children];
+    if (xs.length !== ys.length || xs.some((c, i) => c.localName !== ys[i].localName)) return;
+    xs.forEach((c, i) => walk(c, ys[i], path.concat(i)));
+  };
+  walk(a.body, b.body, []);
+  return out;
+}
+const at = (root, path) => { let e = root; for (const i of path) { e = e && e.children[i]; } return e; };
+// How much of a patch this page has as its one side (dir 'ab': as a, to become b; 'ba': as b, to become a).
+export function patchScore(root, patch, dir) {
+  let n = 0;
+  for (const p of patch) { const e = at(root, p.path); if (e && e.localName === p.tag && e.getAttribute(p.name) === (dir === 'ab' ? p.a : p.b)) n++; }
+  return patch.length ? n / patch.length : 0;
+}
+// Changes the page that way where it has the pair's starting value; returns how many it changed.
+export function applyPatch(root, patch, dir) {
+  let n = 0;
+  for (const p of patch) {
+    const e = at(root, p.path), from = dir === 'ab' ? p.a : p.b, to = dir === 'ab' ? p.b : p.a;
+    if (!e || e.localName !== p.tag || e.getAttribute(p.name) !== from) continue;
+    if (to === null) e.removeAttribute(p.name); else e.setAttribute(p.name, to);
+    n++;
+  }
+  return n;
+}

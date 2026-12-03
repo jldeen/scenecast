@@ -169,6 +169,34 @@ export function shareControls(flow) {
   return n;
 }
 
+// 3. In-place toggles (Toggle sidebar, Collapse, Expand) recorded as a pair of screens: apps[].toggles
+// [{ click, alt, pairs: [[before, after]] }]. On a screen with the same control and no recording of its own, the
+// player makes the other half from the pair: the attributes the toggle changed on the page's frame (classes, styles),
+// changed the same way where this screen has them as the pair did (player/app/nav.js togglePatch).
+export function togglePairs(flow) {
+  const S = flow.states || {};
+  let n = 0;
+  for (const app of flow.apps || []) {
+    const groups = new Map();
+    for (const [id, st] of Object.entries(S)) {
+      if (st.app !== app.id || st.fallback) continue;
+      for (const t of st.on || []) {
+        if (!t.click || t.paired || t.scope || t.flag || !TOGGLE.test(nameOf(t.click))) continue;
+        const to = t.to || (t.stream && flow.streams && flow.streams[t.stream] && flow.streams[t.stream].to);
+        if (!to || !S[to] || S[to].app !== app.id || to === id || S[to].fallback) continue;
+        const key = controlKey('click', t.click);
+        if (!groups.has(key)) groups.set(key, { click: t.click, alt: [], pairs: [] });
+        const g = groups.get(key);
+        if (!same(g.click, t.click) && !g.alt.some(x => same(x, t.click))) g.alt.push(t.click);
+        g.pairs.push([id, to]); n++;
+      }
+    }
+    const toggles = [...groups.values()].map(g => ({ click: g.click, ...(g.alt.length ? { alt: g.alt } : {}), pairs: g.pairs }));
+    if (toggles.length) app.toggles = toggles; else delete app.toggles;
+  }
+  return n;
+}
+
 // On unless demo.json engine.shareControls or the hand edits say false. Set before the hand edits run, so a demo's
 // own wiring for the same thing can stand down where the engine does it (`if (!flow.shareControls) …`).
 export function controlsDefault(flow, cfg = {}) {
@@ -177,5 +205,5 @@ export function controlsDefault(flow, cfg = {}) {
 export function controlsStep(flow, cfg = {}, opts = {}) {
   controlsDefault(flow, cfg);
   if (flow.shareControls !== true) return null;
-  return { paired: pairEquivalents(flow, opts), shared: shareControls(flow) };
+  return { paired: pairEquivalents(flow, opts), shared: shareControls(flow), toggles: togglePairs(flow) };
 }

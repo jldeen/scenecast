@@ -117,3 +117,8 @@ test('an in-place toggle recorded one way goes back the other', () => {
   assert.equal(back.to, 'new');
   assert.equal(f.states.new.on.filter(t => t.click && /Toggle/.test(t.click.sel)).length, 1);
 });
+
+test('in-place toggles recorded as pairs are grouped for the player to make the other half', () => {
+  const f = flow(); controlsStep(f);
+  assert.deepEqual(f.apps[0].toggles, [{ click: { sel: 'button[aria-label="Toggle sidebar"]' }, pairs: [['new', 'collapsed']] }]);
+});

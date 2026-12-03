@@ -8,7 +8,7 @@ import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow } from './presenter-swap.js';
 import { createPanZoom } from './pan-zoom.js';
-import { regionKey, sameRegion, trailAfter, openerOf, backOf as trailBack, isOverlayClose } from './nav.js';
+import { regionKey, sameRegion, trailAfter, openerOf, backOf as trailBack, isOverlayClose, togglePatch, patchScore, applyPatch } from './nav.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -303,7 +303,57 @@ function trailLand(app, stateId, how) {
   app.opener = null;
   if (top && top.overlay && !openerOf(app.trail, stateId)) guessOpener(app, stateId).catch(note);
   learnRegions(app).catch(note);
+  learnToggles(app).catch(note);
   syncSend(app);
+}
+// ---- toggles made from a recorded pair (flow.apps[].toggles, compile/controls.mjs togglePairs) ----------------
+// Toggle sidebar recorded on one screen collapses it on any other with the same control: the attributes the
+// recorded toggle changed (nav.js togglePatch), changed the same way here. The same control undoes it; it stays as
+// she left it as the app moves between screens, until ⌥0 or a beat.
+const togglesOf = app => (flow.apps.find(a => a.id === app.id) || {}).toggles || [];
+const tgPatch = new Map();
+async function learnToggles(app) {
+  for (const tg of togglesOf(app)) for (const [a, b] of tg.pairs) {
+    const k = a + '|' + b;
+    if (tgPatch.has(k)) continue;
+    tgPatch.set(k, null);
+    try { const [da, db] = await Promise.all([a, b].map(async id => parse(subst(app, await getText(snapUrl(S[id].snap)))))); tgPatch.set(k, togglePatch(da, db)); } catch (e) { tgPatch.delete(k); note(e); }
+  }
+}
+function findToggle(app, target, doc) {
+  if (doc !== app.iframe.contentDocument) return null;
+  const tgs = togglesOf(app);
+  for (let i = 0; i < tgs.length; i++) for (const m of [tgs[i].click, ...(tgs[i].alt || [])]) if (matchUp(target, m) && tgPick(app, i)) return { i };
+  return null;
+}
+// Which recorded pair fits this page, and which way: the one most of whose changes start from what this page has.
+function tgPick(app, i) {
+  const on = (app.tg || {})[i];
+  if (on) return { ...on, dir: on.dir === 'ab' ? 'ba' : 'ab', undo: true };
+  const body = app.iframe.contentDocument.body;
+  let best = null;
+  for (const [a, b] of togglesOf(app)[i].pairs) {
+    const p = tgPatch.get(a + '|' + b); if (!p || !p.length) continue;
+    for (const dir of ['ab', 'ba']) { const sc = patchScore(body, p, dir); if (sc >= 0.5 && (!best || sc > best.sc)) best = { key: a + '|' + b, dir, sc }; }
+  }
+  return best;
+}
+function toggleNow(app, i) {
+  const pick = tgPick(app, i); if (!pick) return false;
+  hvClear(app);
+  applyPatch(app.iframe.contentDocument.body, tgPatch.get(pick.key), pick.dir);
+  app.tg = app.tg || {};
+  if (pick.undo) { delete app.tg[i]; delete (app.flags || {})['toggle' + i]; }
+  else { app.tg[i] = { key: pick.key, dir: pick.dir }; app.flags = { ...(app.flags || {}), ['toggle' + i]: true }; }
+  app.morphGen = (app.morphGen || 0) + 1;
+  applyLayout(app); hvRehover(app);
+  return true;
+}
+// After a move to another screen: the toggles she left on, on again (where the page has their starting values).
+function tgReapply(app) {
+  const body = app.iframe.contentDocument && app.iframe.contentDocument.body;
+  if (!body) return;
+  for (const [i, on] of Object.entries(app.tg || {})) { const p = tgPatch.get(on.key); if (p) applyPatch(body, p, on.dir); }
 }
 // A Send button with an empty box is disabled, as on the page (aria-disabled, so it still looks and lays out the same
 // way the app draws a disabled Send): every Send the app's transitions know, with the field it sends from.
@@ -373,6 +423,8 @@ const INTERACTIVE = 'button, a[href], [role=button], [role=link], [role=tab], [r
 function resolveClick(app, doc, target, x, y) {
   const own = findTransition(app, 'click', target, doc);
   if (own) return { how: 'transition', ...own };
+  const tg = findToggle(app, target, doc);
+  if (tg) return { how: 'toggle', ...tg };
   const ov = overlayOf(app, doc);
   const outside = ov && !ov.el.contains(target);
   const c = clkFind(app, doc, target);
@@ -442,6 +494,7 @@ function onClick(e, app, doc) {
     if (r && r.how === 'click') { e.preventDefault(); e.stopPropagation(); clkApply(app, doc, r.c.d, r.c.el, r.c.anc, r.c.ops); return; }
     if (r && (r.how === 'exit' || r.how === 'back')) { e.preventDefault(); e.stopPropagation(); setTimeout(() => leave(app, r), 0); return; }
     if (r && r.how === 'current') { e.preventDefault(); e.stopPropagation(); hvRehover(app); return; }
+    if (r && r.how === 'toggle') { e.preventDefault(); e.stopPropagation(); toggleNow(app, r.i); return; }
     if (!r) {
       // A field she clicks into takes the cursor: that's not a miss.
       const ctl = e.target.closest && e.target.closest(INTERACTIVE);
@@ -1378,6 +1431,7 @@ function floatCaptured(app) {
 }
 
 function applyLayout(app) {
+  if (app.tg && Object.keys(app.tg).length && app.tgGen !== app.morphGen) { tgReapply(app); app.tgGen = app.morphGen; }
   for (const h of hvState(app).on) hvPlace(h);
   for (const r of clkState(app).open) hvPlace(r.place);
   if (!app.state || S[app.state]?.fallback) return;
@@ -1787,7 +1841,7 @@ function switchApp(d) { activate(order[(order.indexOf(active) + d + order.length
 async function loadApp(app, stateId) {
   hvClear(app); clkClear(app);
   // A fresh start (⌥0, a beat jump): panes, sections, flags and sizes as captured.
-  clkState(app).sticky.clear(); grpState(app).open.clear(); app.flags = {}; app.sizes = {}; app.playing = null;
+  clkState(app).sticky.clear(); grpState(app).open.clear(); app.flags = {}; app.tg = {}; app.sizes = {}; app.playing = null;
   app.state = stateId; app.hover = null; app.subst = []; app.keep = null; app.morphGen = (app.morphGen || 0) + 1;
   const snap = S[stateId].snap;
   const state = S[stateId];
@@ -1972,6 +2026,10 @@ window.d1 = {
     return { x: x + r.width / 2, y: y + r.height / 2 };
   },
   dead, misses: dead,
+  // A toggle's recorded pairs and their changes ready, and one applied on purpose (the toggle check compares a pair's
+  // made-up half with a real capture).
+  toggles: id => togglesOf(apps[id || active]).map(t => ({ name: t.click.label || t.click.text || t.click.sel, pairs: t.pairs.map(([a, b]) => ({ a, b, changes: (tgPatch.get(a + '|' + b) || []).length })) })),
+  toggleWith(id, a, b, dir) { const app = apps[id || active], p = tgPatch.get(a + '|' + b); if (!p) return -1; const n = applyPatch(app.iframe.contentDocument.body, p, dir || 'ab'); app.morphGen = (app.morphGen || 0) + 1; applyLayout(app); return n; },
   trail: id => (apps[id || active].trail || []).map(x => x.state),
   clicks: id => clkState(apps[id || active]).open.map(r => ({ id: r.d.id, name: r.d.name, sticky: !!r.d.sticky })),
   // What a click at a point would do: a transition, a recorded click, or nothing (with the hover off, as a click is).
