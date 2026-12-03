@@ -73,6 +73,10 @@ pub struct Resolution {
     pub value: Option<String>,
     pub used: Vec<String>,
     pub missing: Vec<(String, String)>,
+    /// The captures' index entries (urls.json) this call read, directly or through a stylesheet it resolved: what
+    /// its result depends on besides its own input (the engine's per-screen cache keys on them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
 }
 
 /// A stylesheet or resource already resolved in this build, and what it reported missing on the way (replayed, so
@@ -81,6 +85,7 @@ pub struct Resolution {
 struct Memo {
     value: Option<String>,
     missing: Vec<(String, String, bool)>,
+    reads: Vec<String>,
 }
 
 pub struct AssetResolver {
@@ -97,6 +102,8 @@ pub struct AssetResolver {
     picks: HashMap<[u8; 32], Result<crate::compose::CssPick, &'static str>>,
     /// What's reported missing while a memoized value is worked out (one list per value in progress).
     logs: Vec<Vec<(String, String, bool)>>,
+    /// The index entries read while a value or a call is worked out (one list per value or call in progress).
+    reads: Vec<Vec<String>>,
 }
 
 impl AssetResolver {
@@ -116,6 +123,7 @@ impl AssetResolver {
             local_memo: HashMap::new(),
             picks: HashMap::new(),
             logs: Vec::new(),
+            reads: Vec::new(),
         })
     }
 
@@ -123,7 +131,16 @@ impl AssetResolver {
         for (url, reason, limit) in &memo.missing {
             self.missing(url, reason, *limit);
         }
+        for url in &memo.reads {
+            self.read(url);
+        }
         memo.value
+    }
+
+    fn read(&mut self, url: &str) {
+        for reads in &mut self.reads {
+            reads.push(url.to_owned());
+        }
     }
 
     fn use_asset(&mut self, name: &str) {
@@ -206,7 +223,8 @@ impl AssetResolver {
         self.asset(&bytes, extension).map(Some)
     }
 
-    fn blob(&self, url: &str) -> Result<Option<PathBuf>, AssetError> {
+    fn blob(&mut self, url: &str) -> Result<Option<PathBuf>, AssetError> {
+        self.read(url);
         let Some(name) = self
             .index
             .get(url)
@@ -232,14 +250,17 @@ impl AssetResolver {
             return Ok(self.replay(memo).expect("a resolved resource"));
         }
         self.logs.push(Vec::new());
+        self.reads.push(Vec::new());
         let value = self.local_uncached(url);
         let missing = self.logs.pop().expect("log pushed");
+        let reads = self.reads.pop().expect("reads pushed");
         if let Ok(v) = &value {
             self.local_memo.insert(
                 url.to_owned(),
                 Memo {
                     value: Some(v.clone()),
                     missing,
+                    reads,
                 },
             );
         }
@@ -303,14 +324,17 @@ impl AssetResolver {
             return Ok(self.replay(memo));
         }
         self.logs.push(Vec::new());
+        self.reads.push(Vec::new());
         let value = self.css_file_uncached(url, depth);
         let missing = self.logs.pop().expect("log pushed");
+        let reads = self.reads.pop().expect("reads pushed");
         if let Ok(v) = &value {
             self.css_memo.insert(
                 key,
                 Memo {
                     value: v.clone(),
                     missing,
+                    reads,
                 },
             );
         }
@@ -480,7 +504,27 @@ impl AssetResolver {
     ) -> Result<Resolution, AssetError> {
         self.missing.clear();
         let used_before = self.used.len();
-        let value = match op {
+        self.reads.push(Vec::new());
+        let value = self.resolve_op(op, value, inline);
+        let mut reads = self.reads.pop().expect("reads pushed");
+        let value = value?;
+        reads.sort();
+        reads.dedup();
+        Ok(Resolution {
+            value,
+            used: self.used[used_before..].to_vec(),
+            missing: self.missing.clone(),
+            reads,
+        })
+    }
+
+    fn resolve_op(
+        &mut self,
+        op: &str,
+        value: &str,
+        inline: Option<&str>,
+    ) -> Result<Option<String>, AssetError> {
+        Ok(match op {
             "local" => Some(self.local(value, inline)?),
             "data" => self.data(value)?,
             "css" => self.css_file(value, 0)?,
@@ -570,11 +614,6 @@ impl AssetResolver {
                 )
             }
             _ => return Err(AssetError::Invalid("unknown asset operation")),
-        };
-        Ok(Resolution {
-            value,
-            used: self.used[used_before..].to_vec(),
-            missing: self.missing.clone(),
         })
     }
 }

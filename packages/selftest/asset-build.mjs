@@ -2,7 +2,7 @@ import './reap.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { selftestGuard } from './guard.mjs';
@@ -116,16 +116,20 @@ try {
   const clean = (label, extra = {}) => {
     const copy = join(temp, label);
     cpSync(demo, copy, { recursive: true, filter: f => !/[\\/](data|\.out)$|manifest\.json$/.test(f) });
-    const r = spawnSync(binary, ['build', '--demo', copy, '--force'], { env: { ...env, SCENECAST_SCRUB_CACHE: 'off', ...extra }, encoding: 'utf8', timeout: 60000 });
+    const r = spawnSync(binary, ['build', '--demo', copy, '--force', '--no-cache'], { env: { ...env, SCENECAST_SCRUB_CACHE: 'off', ...extra }, encoding: 'utf8', timeout: 60000 });
+    assert.ok(!existsSync(join(copy, '.out', 'build-cache')), '--no-cache keeps no per-screen cache');
     assert.equal(r.status, 0, r.stderr + r.stdout);
     return output(copy);
   };
+  // The per-screen cache: how many pages and frames came from it (SCENECAST_CACHE_STATS).
+  const cached = () => { const r = spawnSync(binary, ['build', '--demo', demo], { env: { ...env, SCENECAST_CACHE_STATS: '1' }, encoding: 'utf8', timeout: 60000 }); assert.equal(r.status, 0, r.stderr + r.stdout); const m = /build cache: (\d+) from the cache, (\d+) resolved/.exec(r.stderr); return m ? { hits: +m[1], misses: +m[2] } : null; };
   run(binary, ['build', '--demo', demo]);
   assert.ok(readFileSync(join(demo, '.out', 'scrub-cache.txt'), 'utf8').split('\n').length > 5, 'the scrub cache is kept');
   assert.deepEqual(output(demo), clean('clean-1'), 'everything from the cache: as a clean build');
   const snap = join(raw, 'snaps', 'part.json');
   writeFileSync(snap, readFileSync(snap, 'utf8').replace('source part', 'source part, again'));
-  run(binary, ['build', '--demo', demo]);
+  const one = cached();
+  assert.ok(one && one.hits > 0 && one.misses === 1, 'one capture changed: only it is resolved again ' + JSON.stringify(one));
   assert.match(readFileSync(join(demo, 'data', 'snaps', 'start.html'), 'utf8'), /source part, again/);
   assert.deepEqual(output(demo), clean('clean-2'), 'one capture changed: as a clean build');
   // The other changes a cached build has to follow, each against a clean build of the same inputs.
@@ -134,7 +138,8 @@ try {
   const changed = what => { const now = output(demo); assert.notDeepEqual(now, prev, `${what} changed the output`); prev = now; };
   const over = join(demo, 'flow.overrides.mjs');
   writeFileSync(over, readFileSync(over, 'utf8').replace('flow.clickPages =', "flow.edits = [{ replace: ['source part, again', 'source part, edited'] }];\n    flow.clickPages ="));
-  run(binary, ['build', '--demo', demo]);
+  const edited = cached();
+  assert.ok(edited && edited.misses === 0, 'a one-word edit resolves nothing again ' + JSON.stringify(edited));
   assert.match(readFileSync(join(demo, 'data', 'snaps', 'start.html'), 'utf8'), /source part, edited/);
   changed('a one-word edit');
   assert.deepEqual(output(demo), clean('clean-3'), 'a one-word edit: as a clean build');
@@ -148,6 +153,10 @@ try {
   run(binary, ['build', '--demo', demo]);
   changed('another theme');
   assert.deepEqual(output(demo), clean('clean-5'), 'another theme: as a clean build');
+  // Verify mode: every page resolved again and compared with its cached copy.
+  const v = spawnSync(binary, ['build', '--demo', demo, '--force'], { env: { ...env, SCENECAST_CACHE_VERIFY: '1' }, encoding: 'utf8', timeout: 60000 });
+  assert.equal(v.status, 0, v.stderr + v.stdout);
+  assert.deepEqual(output(demo), clean('clean-6'), 'a verified build: as a clean build');
   // A token planted in a capture is caught whether the capture is new or its content was scanned before, the same as
   // without the cache.
   const token = ['ghp', '_', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('');
