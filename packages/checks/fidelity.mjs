@@ -1280,6 +1280,19 @@ try {
     add('layout', 'Every window size and zoom', rep.pass ? 'pass' : 'fail', r.out.trim().split('\n').filter(l => !/^\S.*: \d+ screens/.test(l)).slice(0, 60).join('\n'));
   } });
 
+  tasks.push({ id: 'cards', deps: [], run: async () => {
+    // ---- cards: every Adaptive Card shows whole, at the demo's size and at 1454×674 at 110% (card-check.mjs), against
+    // its screen's own capture at the same size.
+    if (!want('cards')) return;
+    const a = ['--demo', demo.dir, '--url', URL];
+    if (QUICK && SCOPE.size) a.push('--states', [...SCOPE].join(','));
+    const r = await node('checks/card-check.mjs', a);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'cards', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep) return add('cards', 'Cards show whole', 'fail', r.out.slice(-1500));
+    if (!rep.cards) return add('cards', 'Cards show whole', 'skip', 'no Adaptive Cards on any screen');
+    add('cards', 'Cards show whole', rep.off.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
+  } });
+
   tasks.push({ id: 'notes', deps: [], run: async () => {
     // ---- notes: the presenter guide (⌥G) and its notes agree with the script and the replica (checks/notes-check.mjs).
     // Quick: only when the notes, the script, the pictures, the beats or the focus points changed.
@@ -1332,7 +1345,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'flash', 'layout', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'flash', 'layout', 'cards', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };

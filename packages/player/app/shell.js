@@ -2289,6 +2289,12 @@ window.d1 = {
   // Morphs to a state the way a transition does (panes, sections and sizes she set stay), unlike go.
   morph: async (id, st) => { busy++; try { await go(apps[id], st, { scroll: 'target' }); } finally { busy--; } },
   doc: id => apps[id || active].iframe.contentDocument,
+  // The capture an app shows now: a zoom capture's band at this width (responsive), else its screen's own.
+  shownSnap(id) {
+    const app = apps[id || active], doc = app.iframe.contentDocument;
+    for (const r of (layoutOf(app.id) || {}).responsive || []) { const p = doc && partOf(doc, r.part); if (p && p.__d1band) return p.__d1band; }
+    return S[app.state] ? S[app.state].snap : null;
+  },
   text(m, id) { const el = findEl(apps[id || active].iframe.contentDocument, m); return el ? textOf(el) : null; },
   reveal(m, id) { const el = findEl(apps[id || active].iframe.contentDocument, m); if (el) el.scrollIntoView({ block: 'center', inline: 'nearest' }); return !!el; },
   locate(m, id) {
