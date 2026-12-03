@@ -149,13 +149,15 @@ pub fn build(args: &Passthrough) -> Result<i32> {
 
 fn print_redact(report: &stuntdouble_build::redact::RedactReport) {
     if report.pass() {
-        println!(
-            "redact: {} mark(s), {} image region(s): none of it in the build",
-            report.marks, report.images
-        );
+        if report.marks + report.images > 0 {
+            println!(
+                "redact: {} mark(s), {} image region(s): none of it in the build",
+                report.marks, report.images
+            );
+        }
     } else {
         eprintln!(
-            "build stopped: {} place(s) still have a redacted text (see .out/redact-report.json)",
+            "build stopped: {} place(s) still have a redacted text or a redaction marker (see .out/redact-report.json)",
             report.leaks.len()
         );
         for line in report.lines(20) {
@@ -220,7 +222,7 @@ pub fn redact(args: &RedactArgs) -> Result<i32> {
                 Ok(0)
             } else {
                 eprintln!(
-                    "redact: {} place(s) still have a redacted text (see .out/redact-report.json)",
+                    "redact: {} place(s) still have a redacted text or a redaction marker (see .out/redact-report.json)",
                     report.leaks.len()
                 );
                 for line in report.lines(50) {

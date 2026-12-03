@@ -46,3 +46,15 @@ test('the check: every form, by file and offset, never the text', async () => {
     assert.ok(leaks.every(l => !/jessica/i.test(JSON.stringify(l)) && l.mark.startsWith('J…')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('neutral: same shape, known again, the same as the Rust half; markers are found', async () => {
+  const { neutral, isNeutral, MARKER } = await import('./redact.mjs');
+  assert.equal(neutral('seth@example.com'), 'vdkv@hjtiyyz.zbw');
+  const g = '72f988bf-86f1-41af-91ab-2d7cd011db47', n = neutral(g);
+  assert.match(n, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.ok(n !== g && isNeutral(n) && !isNeutral(g) && neutral(n) === n);
+  assert.ok(isNeutral(n + '/~'), 'dots and slashes around it don\'t matter');
+  const t = neutral('4l4JyRSjQx6bchkWNEKU0w%3D');
+  assert.ok(t.endsWith('%3D') && t.length === 25 && isNeutral(t), t);
+  assert.equal(('<a href="?tid=[REDACTED]">' + '%5bRedacted%5D &lt;removed&gt;').match(MARKER).length, 3);
+});

@@ -233,12 +233,12 @@ try {
   } });
 
   tasks.push({ id: 'redact', deps: [], run: async () => {
-    // ---- redact: nothing the presenter marked as sensitive (redact.json) in any form in anything the build wrote.
+    // ---- redact: nothing the presenter marked as sensitive (redact.json) in any form, and no marker such as
+    // "[REDACTED]" (a hover shows an href in the status bar), in anything the build wrote.
     if (!want('redact')) return;
     const list = redactOriginals(readRedact(demo.dir));
-    if (!list.length) { if (!QUICK) add('redact', 'Redacted for good', 'skip', 'nothing marked (redact.json)'); return; }
     const leaks = findLeaks([demo.data, join(demo.dir, 'manifest.json')], list);
-    add('redact', 'Redacted for good', leaks.length ? 'fail' : 'pass', leaks.length ? leaks.slice(0, 30).map(l => `${l.file}:${l.offset} ${l.mark} (${l.form})`).join('\n') + (leaks.length > 30 ? `\n… and ${leaks.length - 30} more` : '') : `${list.length} mark(s): none of them in the build, in any form`);
+    add('redact', 'Redacted for good', leaks.length ? 'fail' : 'pass', leaks.length ? leaks.slice(0, 30).map(l => `${l.file}:${l.offset} ${l.mark} (${l.form})`).join('\n') + (leaks.length > 30 ? `\n… and ${leaks.length - 30} more` : '') : `${list.length} mark(s): none of them in the build, in any form; no redaction marker`);
   } });
 
   tasks.push({ id: 'two-run', deps: [], run: async () => {

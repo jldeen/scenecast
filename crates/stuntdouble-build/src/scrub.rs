@@ -48,6 +48,7 @@ impl ScrubCache {
     pub fn at(path: Option<PathBuf>, allowlist: &[String]) -> Self {
         let mut salt = Sha256::new();
         salt.update(include_bytes!("scrub.rs"));
+        salt.update(include_bytes!("redact.rs"));
         for a in allowlist {
             salt.update((a.len() as u64).to_le_bytes());
             salt.update(a.as_bytes());
@@ -498,7 +499,7 @@ fn scrub_json_strings(
                         finding.line = 0;
                     }
                     findings.extend(found);
-                    *value = serde_json::Value::String("[REDACTED]".to_owned());
+                    *value = serde_json::Value::String(crate::redact::neutral(&value.to_string()));
                 }
             }
         }
@@ -721,11 +722,26 @@ fn scrub_text_with(
             {
                 continue;
             }
+            // A value an earlier pass already made neutral (the JavaScript build's, or this one's last time).
+            if crate::redact::is_neutral(m.as_str()) {
+                continue;
+            }
             next.push_str(&current[start..m.start()]);
             // Redacting raw captures (only_credentials), a JWT goes entirely: an empty attribute, as the recorder
-            // leaves it since Scenecast 0.4.5 and as replica-kit's build did.
+            // leaves it since Scenecast 0.4.5 and as replica-kit's build did. Anything else becomes neutral text of
+            // the same shape (never a marker: a hover shows an href in the status bar); "Bearer" stays itself.
             if !(only_credentials && rule.kind == "jwt") {
-                next.push_str("[REDACTED]");
+                let value = m.as_str();
+                let keep = if rule.kind == "bearer-token" {
+                    value
+                        .find(char::is_whitespace)
+                        .map(|i| i + value[i..].len() - value[i..].trim_start().len())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                next.push_str(&value[..keep]);
+                next.push_str(&crate::redact::neutral(&value[keep..]));
             }
             start = m.end();
             line += current[counted..m.start()]
@@ -785,11 +801,23 @@ mod tests {
                 && out.contains("ticketbooth@1.0.0"),
             "{out}"
         );
+        // Neutral text of the same shape, never a marker: a GUID stays a GUID, an email an email.
+        let tenant = crate::redact::neutral(guid);
         assert!(
-            out.contains("tenantId: [REDACTED]") && out.contains("[REDACTED]</li>"),
+            out.contains(&format!("tenantId: {tenant}")) && !out.contains("REDACTED"),
             "{out}"
         );
+        assert!(
+            regex::Regex::new(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+                .unwrap()
+                .is_match(&tenant)
+                && tenant != guid
+        );
+        let email = crate::redact::neutral("seth@example.com");
+        assert!(out.contains(&format!("{email}</li>")), "{out}");
         assert_eq!(findings.len(), 2);
+        // Scanned again, the neutral values are known: nothing found, nothing changed.
+        assert_eq!(scrub_text(&out, &[]), (out.clone(), vec![]));
     }
 
     #[test]
@@ -1156,8 +1184,11 @@ mod tests {
         let mut report = ScrubReport::default();
         scrub_tree(dir.path(), "built", &[], true, &mut report).unwrap();
         let result: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(result["client_secret"], "[REDACTED]");
-        assert_eq!(result["person"], "[REDACTED]");
+        assert_eq!(result["client_secret"], crate::redact::neutral("synthetic"));
+        assert_eq!(
+            result["person"],
+            crate::redact::neutral("person@example.test")
+        );
         assert!(report.has_credentials());
 
         fs::write(
@@ -1178,7 +1209,7 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.path().join("allowlisted.json")).unwrap())
                 .unwrap();
         assert_eq!(result["person"], "person@example.test");
-        assert_eq!(result["token"], "[REDACTED]");
+        assert_eq!(result["token"], crate::redact::neutral("12345"));
         assert!(report.has_credentials());
     }
 }

@@ -296,6 +296,9 @@ of the replica for good. Nothing is blurred or covered up: what was there is gon
   (or `scenecast redact add "Contoso 4471"`). Everywhere it's written (screens, answer frames, even a frame cut
   mid-word, hovers, attributes, links, titles) it becomes neutral text of the same shape: `Contoso 4471` turns into
   something like `Vefewof 4863`, always the same. `--block` makes it a solid bar instead.
+- **A piece of a link:** an ID in a URL path (Azure's encoded subscription id, `…/subscriptions/4l4JyRSjQx6bchkWNEKU0w/…`)
+  is a text mark like any other: `scenecast record redact "4l4JyRSjQx6bchkWNEKU0w"`. Every link, image address and
+  CSS `url()` that has it gets a segment of the same shape, so the link still looks real on hover.
 - **An element:** **Element**, then click it. It becomes a solid block of the same size, with none of its content or
   attributes; its own text and labels go everywhere else too.
 - **A region:** **Region**, then drag a box. What's wholly inside is blocked, the text it crosses is swapped, and the
@@ -305,7 +308,10 @@ Marks live in the demo's `redact.json`, on this computer only (it holds the orig
 and it's never in a bundle or an export). After the swap, the build searches every file it wrote for each original
 as written in any case, HTML-escaped, URL-encoded, JSON-escaped and in base64, and fails if one is there, listing
 `file:offset` and the mark as its first letter, length and a hash, never the text. Every export is searched the same
-way. `scenecast redact check` runs that search on its own (on an export folder or zip too), and `scenecast check` and
+way. The build's own secret scrub works the same way: a token, a signature, a tenant GUID or an email it finds
+becomes a neutral value of the same shape (a GUID stays a GUID), never a marker like `[REDACTED]`, which Chrome would
+show in its status bar on hover. The search fails on any such marker in a build or an export, whether or not the demo
+marks anything. `scenecast redact check` runs that search on its own (on an export folder or zip too), and `scenecast check` and
 `quick` have it as **Redacted for good**. Text inside a picture can't be read: mark a region over it, or the image as
 an element.
 

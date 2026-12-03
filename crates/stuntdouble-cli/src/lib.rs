@@ -121,7 +121,7 @@ enum Command {
     Scrub {
         /// The folder (a demo's raw captures).
         dir: PathBuf,
-        /// Replace each credential with [REDACTED], in place.
+        /// Replace each credential with neutral text of the same shape, in place.
         #[arg(long)]
         redact: bool,
     },

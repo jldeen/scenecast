@@ -178,6 +178,197 @@ pub fn shape(original: &str) -> String {
     original.chars().map(|_| '#').collect()
 }
 
+/// What a character is, for [`neutral`]: kept as is, or swapped within its class.
+#[derive(Clone, Copy, PartialEq)]
+enum Class {
+    Keep,
+    Digit,
+    Upper,
+    Lower,
+}
+
+fn classes(chars: &[char]) -> Vec<Class> {
+    let mut out: Vec<Class> = chars
+        .iter()
+        .map(|&c| {
+            if c.is_ascii_digit() {
+                Class::Digit
+            } else if c.is_ascii_uppercase() {
+                Class::Upper
+            } else if c.is_ascii_lowercase() || (!c.is_ascii() && c.is_alphabetic()) {
+                Class::Lower
+            } else {
+                Class::Keep
+            }
+        })
+        .collect();
+    // A %HH escape stays as it is (an encoded "=" or "/" in a URL is not the secret, and must stay valid).
+    for i in 0..chars.len() {
+        if chars[i] == '%'
+            && i + 2 < chars.len()
+            && chars[i + 1].is_ascii_hexdigit()
+            && chars[i + 2].is_ascii_hexdigit()
+        {
+            out[i + 1] = Class::Keep;
+            out[i + 2] = Class::Keep;
+        }
+    }
+    out
+}
+
+const HEX: &[u8] = b"0123456789abcdef";
+const DIGITS: &[u8] = b"0123456789";
+const UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const LOWER: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+
+fn alphabet(class: Class) -> &'static [u8] {
+    match class {
+        Class::Digit => DIGITS,
+        Class::Upper => UPPER,
+        _ => LOWER,
+    }
+}
+
+/// Hex mode: 8 or more letters and digits, all hex (a GUID, a hash): the new value is hex too, in the same case.
+fn hex_case(chars: &[char], cls: &[Class]) -> Option<bool> {
+    let alnum: Vec<char> = chars
+        .iter()
+        .zip(cls)
+        .filter(|(_, c)| **c != Class::Keep)
+        .map(|(c, _)| *c)
+        .collect();
+    if alnum.len() < 8 || !alnum.iter().all(char::is_ascii_hexdigit) {
+        return None;
+    }
+    let upper = alnum.iter().any(|c| matches!(c, 'A'..='F'));
+    let lower = alnum.iter().any(|c| matches!(c, 'a'..='f'));
+    Some(upper && !lower)
+}
+
+/// How many of the last letters and digits are a check over the rest, so a neutral value is known as one later.
+fn check_len(n: usize) -> usize {
+    match n {
+        16.. => 6,
+        8..=15 => 4,
+        4..=7 => 2,
+        _ => 0,
+    }
+}
+
+/// Over the letters and digits only (the check's own as `*`), so a scan that takes a few more or fewer dots or
+/// slashes around a value still knows it.
+fn check_digest(chars: &[char], cls: &[Class], positions: &[usize]) -> [u8; 32] {
+    let masked: String = chars
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| cls[*i] != Class::Keep)
+        .map(|(i, c)| if positions.contains(&i) { '*' } else { *c })
+        .collect();
+    let mut h = Sha256::new();
+    h.update(b"scenecast-neutral-check\0");
+    h.update(masked.as_bytes());
+    h.finalize().into()
+}
+
+fn pick(set: &[u8], b: u8, upper: bool) -> char {
+    let c = set[b as usize % set.len()] as char;
+    if upper { c.to_ascii_uppercase() } else { c }
+}
+
+/// Neutral text of the same shape for a value the scrub found (a token, a GUID, an email): digits stay digits,
+/// letters stay letters in their case, a hex value stays hex, everything else (dots, dashes, @, %HH) stays as it is.
+/// The same value always gives the same text; its last letters and digits are a check, so [`is_neutral`] knows it
+/// again and a later scan doesn't take it for a secret. Never a visible marker. The same function as `neutral()` in
+/// `@stuntdouble/core/lib/redact.mjs`.
+pub fn neutral(original: &str) -> String {
+    if is_neutral(original) {
+        return original.to_owned();
+    }
+    let chars: Vec<char> = original.chars().collect();
+    let cls = classes(&chars);
+    let hex = hex_case(&chars, &cls);
+    let alnum: Vec<usize> = (0..chars.len())
+        .filter(|&i| cls[i] != Class::Keep)
+        .collect();
+    let k = check_len(alnum.len());
+    let mut seed: [u8; 32] = {
+        let mut h = Sha256::new();
+        h.update(b"scenecast-neutral-v1\0");
+        h.update(original.as_bytes());
+        h.finalize().into()
+    };
+    for _ in 0..8 {
+        let mut stream = Vec::with_capacity(alnum.len() + 32);
+        let mut block = seed;
+        while stream.len() < alnum.len() {
+            stream.extend_from_slice(&block);
+            block = Sha256::digest(block).into();
+        }
+        let mut out = chars.clone();
+        for (j, &i) in alnum.iter().enumerate() {
+            out[i] = match hex {
+                Some(up) => pick(HEX, stream[j], up),
+                None => pick(alphabet(cls[i]), stream[j], false),
+            };
+        }
+        let check = &alnum[alnum.len() - k..];
+        let d = check_digest(&out, &cls, check);
+        for (t, &i) in check.iter().enumerate() {
+            out[i] = match hex {
+                Some(up) => pick(HEX, d[t], up),
+                None => pick(alphabet(cls[i]), d[t], false),
+            };
+        }
+        let out: String = out.into_iter().collect();
+        if !out.eq_ignore_ascii_case(original) {
+            return out;
+        }
+        seed = Sha256::digest(seed).into();
+    }
+    chars
+        .iter()
+        .zip(&cls)
+        .map(|(c, k)| if *k == Class::Keep { *c } else { '0' })
+        .collect()
+}
+
+/// A value [`neutral`] made (its check holds).
+pub fn is_neutral(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let cls = classes(&chars);
+    let alnum: Vec<usize> = (0..chars.len())
+        .filter(|&i| cls[i] != Class::Keep)
+        .collect();
+    let k = check_len(alnum.len());
+    if k == 0 {
+        return false;
+    }
+    let check = &alnum[alnum.len() - k..];
+    let d = check_digest(&chars, &cls, check);
+    let by_class = check
+        .iter()
+        .enumerate()
+        .all(|(t, &i)| pick(alphabet(cls[i]), d[t], false) == chars[i]);
+    by_class
+        || hex_case(&chars, &cls).is_some_and(|up| {
+            check
+                .iter()
+                .enumerate()
+                .all(|(t, &i)| pick(HEX, d[t], up) == chars[i])
+        })
+}
+
+/// A redaction marker ("[REDACTED]", "<removed>", "%5Bredacted%5D", …): never in a replica, where a hover shows it.
+fn markers() -> &'static regex::bytes::Regex {
+    static RE: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::bytes::Regex::new(
+            r"(?i)(?:\[|%5b|<|&lt;|&#0*60;|\(|\{|\*\*\*)\s*(?:redacted|removed|scrubbed)\s*(?:\]|%5d|>|&gt;|&#0*62;|\)|\}|\*\*\*)",
+        )
+        .expect("marker pattern")
+    })
+}
+
 /// How a mark is named in a report: its first character, its length and a short hash; never the text.
 pub fn label(original: &str) -> String {
     let hash = Sha256::digest(original.as_bytes());
@@ -472,6 +663,14 @@ fn scan_bytes(
     originals: &[String],
     out: &mut Vec<Leak>,
 ) {
+    for m in markers().find_iter(bytes) {
+        out.push(Leak {
+            file: name.to_owned(),
+            offset: m.start(),
+            mark: "a redaction marker".to_owned(),
+            form: "marker",
+        });
+    }
     let lower = bytes.to_ascii_lowercase();
     for n in list {
         let hay = if n.fold { &lower[..] } else { bytes };
@@ -512,13 +711,10 @@ fn scan_zip(
     Ok(())
 }
 
-/// Every place any form of any mark is in `roots` (folders or files; a zip is opened and each file in it searched):
+/// Every place any form of any mark, or a redaction marker such as "[REDACTED]", is in `roots` (folders or files; a zip is opened and each file in it searched):
 /// as is, in any case, HTML-escaped, URL-encoded, JSON-escaped, and its base64. Empty: none of it is there.
 pub fn find_leaks(roots: &[PathBuf], originals: &[String]) -> Result<Vec<Leak>, RedactError> {
     let mut out = Vec::new();
-    if originals.is_empty() {
-        return Ok(out);
-    }
     let list = needles(originals, true);
     for root in roots {
         if !root.exists() {
@@ -852,6 +1048,50 @@ mod tests {
         assert!(leaks[0].file.ends_with("b64.js") && leaks[0].form == "base64");
         let shown = leaks[0].to_string();
         assert!(!shown.to_lowercase().contains("contoso") && shown.contains("J…"));
+    }
+
+    #[test]
+    fn neutral_keeps_the_shape_and_is_known_again() {
+        let guid = "72f988bf-86f1-41af-91ab-2d7cd011db47";
+        let n = neutral(guid);
+        assert_ne!(n, guid);
+        assert!(
+            n.chars()
+                .zip(guid.chars())
+                .all(|(a, b)| (a == '-') == (b == '-') && (a.is_ascii_hexdigit() || a == '-'))
+        );
+        assert!(is_neutral(&n) && !is_neutral(guid));
+        assert_eq!(neutral(&n), n, "neutral twice is the same");
+        let tok = "4l4JyRSjQx6bchkWNEKU0w%3D%3D";
+        let t = neutral(tok);
+        assert!(
+            t.ends_with("%3D%3D") && t.len() == tok.len() && is_neutral(&t),
+            "{t}"
+        );
+        for (a, b) in tok.chars().zip(t.chars()) {
+            assert_eq!(a.is_ascii_digit(), b.is_ascii_digit());
+            assert_eq!(a.is_ascii_uppercase(), b.is_ascii_uppercase());
+        }
+        // The same function as the JavaScript half: one fixed value both test.
+        assert_eq!(neutral("seth@example.com"), "vdkv@hjtiyyz.zbw");
+        assert_eq!(neutral(guid), "d2f77096-6764-10b5-0682-38230b4b3d1c");
+        assert_eq!(t, "5a2QcJLcLw3jjqfGNMEZ4e%3D%3D");
+    }
+
+    #[test]
+    fn a_marker_fails_the_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("a.html"),
+            "<a href=\"/x?tid=%5BREDACTED%5D\">x</a> [Redacted] &lt;removed&gt; data-sc-redacted",
+        )
+        .unwrap();
+        let leaks = find_leaks(&[tmp.path().to_path_buf()], &[]).unwrap();
+        assert_eq!(
+            leaks.iter().filter(|l| l.form == "marker").count(),
+            3,
+            "{leaks:?}"
+        );
     }
 
     #[test]

@@ -80,6 +80,54 @@ export function shape(s) {
   }
   return [...s].map(() => '#').join('');
 }
+// Neutral text of the same shape for a value a scrub found (a token, a GUID, an email, a signed URL's parameter):
+// digits stay digits, letters letters in their case, a hex value hex, everything else (dots, dashes, @, %HH) as it
+// is; the same value always gives the same text, and its last letters and digits are a check so isNeutral() knows it
+// again. Never a visible marker. The same function as neutral() in crates/stuntdouble-build/src/redact.rs (both
+// test "seth@example.com" → "vdkv@hjtiyyz.zbw").
+const HEXA = '0123456789abcdef', DIG = '0123456789', UP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', LOW = 'abcdefghijklmnopqrstuvwxyz';
+const sha = (...parts) => { const h = createHash('sha256'); for (const p of parts) h.update(p); return h.digest(); };
+function classesOf(chars) {
+  const c = chars.map(ch => /^[0-9]$/.test(ch) ? 'd' : /^[A-Z]$/.test(ch) ? 'u' : /^[a-z]$/.test(ch) || (ch.codePointAt(0) > 127 && /\p{Alphabetic}/u.test(ch)) ? 'l' : 'k');
+  for (let i = 0; i + 2 < chars.length; i++) if (chars[i] === '%' && /^[0-9a-f]$/i.test(chars[i + 1]) && /^[0-9a-f]$/i.test(chars[i + 2])) { c[i + 1] = 'k'; c[i + 2] = 'k'; }
+  return c;
+}
+const alpha = c => c === 'd' ? DIG : c === 'u' ? UP : LOW;
+function hexCase(chars, cls) {
+  const a = chars.filter((_, i) => cls[i] !== 'k');
+  if (a.length < 8 || !a.every(c => /^[0-9a-fA-F]$/.test(c))) return null;
+  return a.some(c => /[A-F]/.test(c)) && !a.some(c => /[a-f]/.test(c)) ? 'up' : 'low';
+}
+const checkLen = n => n >= 16 ? 6 : n >= 8 ? 4 : n >= 4 ? 2 : 0;
+const checkDigest = (chars, cls, pos) => sha('scenecast-neutral-check\0', chars.map((c, i) => cls[i] === 'k' ? '' : pos.includes(i) ? '*' : c).join(''));
+const pick = (set, b, up) => { const c = set[b % set.length]; return up ? c.toUpperCase() : c; };
+export function isNeutral(s) {
+  const chars = [...String(s)], cls = classesOf(chars), alnum = chars.map((_, i) => i).filter(i => cls[i] !== 'k'), k = checkLen(alnum.length);
+  if (!k) return false;
+  const check = alnum.slice(alnum.length - k), d = checkDigest(chars, cls, check), hx = hexCase(chars, cls);
+  return check.every((i, t) => pick(alpha(cls[i]), d[t], false) === chars[i]) || (hx !== null && check.every((i, t) => pick(HEXA, d[t], hx === 'up') === chars[i]));
+}
+export function neutral(s) {
+  s = String(s);
+  if (isNeutral(s)) return s;
+  const chars = [...s], cls = classesOf(chars), hx = hexCase(chars, cls), alnum = chars.map((_, i) => i).filter(i => cls[i] !== 'k'), k = checkLen(alnum.length);
+  let seed = sha('scenecast-neutral-v1\0', s);
+  for (let r = 0; r < 8; r++) {
+    let stream = Buffer.alloc(0), block = seed;
+    while (stream.length < alnum.length) { stream = Buffer.concat([stream, block]); block = sha(block); }
+    const out = chars.slice();
+    alnum.forEach((i, j) => { out[i] = hx ? pick(HEXA, stream[j], hx === 'up') : pick(alpha(cls[i]), stream[j], false); });
+    const check = alnum.slice(alnum.length - k), d = checkDigest(out, cls, check);
+    check.forEach((i, t) => { out[i] = hx ? pick(HEXA, d[t], hx === 'up') : pick(alpha(cls[i]), d[t], false); });
+    const o = out.join('');
+    if (o.toLowerCase() !== s.toLowerCase()) return o;
+    seed = sha(seed);
+  }
+  return chars.map((c, i) => cls[i] === 'k' ? c : '0').join('');
+}
+// A redaction marker ("[REDACTED]", "<removed>", "%5Bredacted%5D", …): never in a replica, where a hover shows it.
+export const MARKER = /(?:\[|%5b|<|&lt;|&#0*60;|\(|\{|\*\*\*)\s*(?:redacted|removed|scrubbed)\s*(?:\]|%5d|>|&gt;|&#0*62;|\)|\}|\*\*\*)/gi;
+
 // A mark in a report: first character, length, hash; never the text.
 export const label = s => `${[...s][0] || '?'}… (${[...s].length} chars, #${createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 8)})`;
 
@@ -208,7 +256,7 @@ export function redactor(v, { elementEnd }) {
 }
 
 // ---- the check -----------------------------------------------------------------------------------------------------
-// Every place any form of a mark is in the given folders or files: as written in any case, HTML-escaped, URL-encoded,
+// Every place any form of a mark, or a redaction marker ("[REDACTED]"), is in the given folders or files: as written in any case, HTML-escaped, URL-encoded,
 // JSON-escaped, and its base64 (the same forms as the Rust check, crates/stuntdouble-build/src/redact.rs, which the
 // build and every export run). [{ file, offset, mark: label, form }]: never the text.
 const lowerAscii = buf => { const b = Buffer.from(buf); for (let i = 0; i < b.length; i++) if (b[i] >= 65 && b[i] <= 90) b[i] += 32; return b; };
@@ -235,6 +283,8 @@ export function findLeaks(roots, list) {
   ]);
   const out = [];
   const scan = (name, bytes) => {
+    const text = bytes.toString('latin1');
+    for (const m of text.matchAll(MARKER)) out.push({ file: name, offset: m.index, mark: 'a redaction marker', form: 'marker' });
     const low = lowerAscii(bytes);
     for (const n of needles) { const hay = n.fold ? low : bytes; for (let i = hay.indexOf(n.find); i >= 0; i = hay.indexOf(n.find, i + n.find.length)) out.push({ file: name, offset: i, mark: label(n.o), form: n.fold ? 'text' : 'base64' }); }
   };

@@ -596,7 +596,7 @@ pub fn export_live(
     if !leaks.is_empty() {
         let shown: Vec<String> = leaks.iter().take(10).map(|l| l.to_string()).collect();
         return Err(ExportError::Invalid(format!(
-            "{} place(s) in the export still have a redacted text (build again: scenecast build): {}",
+            "{} place(s) in the export still have a redacted text or a redaction marker (build again: scenecast build): {}",
             leaks.len(),
             shown.join("; ")
         )));

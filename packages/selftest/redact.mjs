@@ -17,7 +17,7 @@ import { join, resolve } from 'node:path';
 import { deflateSync, crc32 } from 'node:zlib';
 import { chromium } from 'playwright-core';
 import { selftestGuard } from './guard.mjs';
-import { shape } from '@stuntdouble/core/lib/redact.mjs';
+import { shape, neutral } from '@stuntdouble/core/lib/redact.mjs';
 
 const temp = mkdtempSync(join(tmpdir(), 'scenecast-redact-'));
 await selftestGuard({ tmp: temp });
@@ -44,6 +44,10 @@ function png(w, h, rgba) {
 }
 const TEAL = [0, 128, 128, 255];
 const TEXT = 'Contoso 4471', LABEL = 'Projects';
+// A portal link as Azure writes it: an encoded subscription id in the path (marked while recording), a tenant id and a
+// signature in the query (the scrub's own finds).
+const SEG = '4l4JyRSjQx6bchkWNEKU0w', TID = '72f988bf-86f1-41af-91ab-2d7cd011db47', SIG = 'q8ZtR2mVx0LkP4nYw7Hs3JcB';
+const PORTAL = `https://portal.example/#@fixture/resource/subscriptions/${SEG}/overview?tid=${TID}&amp;sig=${SIG}`;
 
 let srv = null, browser = null;
 const stop = () => { if (!srv) return; if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(srv.pid), '/T', '/F'], { stdio: 'ignore' }); else srv.kill(); srv = null; };
@@ -75,13 +79,22 @@ try {
   writeFileSync(join(raw, 'snaps', 'chat.json'), JSON.stringify({ docs: [{
     key: 'main', parent: null, frameUrl: '', urls: ['https://fixture.invalid/icon.png'], inline: {},
     meta: { title: `${TEXT} · Fixture`, url: 'https://fixture.invalid/', viewport: { w: 1200, h: 800, dpr: 1 }, colorScheme: 'light', customElements: [] },
-    html: `<!doctype html><html><head><style>body{margin:0;font:16px/1.4 Arial,sans-serif}.side{padding:20px}.brand img{display:block}.sec{font:inherit;padding:4px 12px}</style></head><body><nav aria-label="Sidebar" class="side"><div class="brand"><img src="d1res://0" alt="" width="40" height="40"> <span class="label">Fixture</span></div><button class="sec label" aria-expanded="true" aria-label="${LABEL}">${LABEL}</button><ul class="proj"><li>Kestrel</li><li>${TEXT}</li></ul></nav><main><h1 class="hello">Hi Jessica, what are we working on?</h1><p title="${TEXT.toUpperCase()}">Supplier <b>Contoso</b> 4471 moved the ship date.</p><a href="https://fixture.invalid/po?vendor=${encodeURIComponent(TEXT)}">PO-450101</a><p data-vendor="${TEXT.toLowerCase()}">${TEXT}</p></main></body></html>`,
+    html: `<!doctype html><html><head><style>body{margin:0;font:16px/1.4 Arial,sans-serif}.side{padding:20px}.brand img{display:block}.sec{font:inherit;padding:4px 12px}</style></head><body><nav aria-label="Sidebar" class="side"><div class="brand"><img src="d1res://0" alt="" width="40" height="40"> <span class="label">Fixture</span></div><button class="sec label" aria-expanded="true" aria-label="${LABEL}">${LABEL}</button><ul class="proj"><li>Kestrel</li><li>${TEXT}</li></ul></nav><main><h1 class="hello">Hi Jessica, what are we working on?</h1><p title="${TEXT.toUpperCase()}">Supplier <b>Contoso</b> 4471 moved the ship date.</p><a href="https://fixture.invalid/po?vendor=${encodeURIComponent(TEXT)}">PO-450101</a><p data-vendor="${TEXT.toLowerCase()}">${TEXT}</p><a id="portal" href="${PORTAL}" title="Subscription ${SEG}" style="background:url(/x/${SEG}.png) no-repeat">Open in the portal</a></main></body></html>`,
   }] }));
   mkdirSync(join(raw, 'streams', 'answer'));
-  ['Kestrel moved the date for Cont', `Kestrel moved the date for ${TEXT} by six days.`].forEach((t, n) => writeFileSync(join(raw, 'streams', 'answer', `${n}.json`), JSON.stringify({ n, t: n * 100, urls: [], inline: {}, html: `<body><div class="msg-ai"><p>${t}</p></div></body>` })));
+  ['Kestrel moved the date for Cont', `Kestrel moved the date for ${TEXT} by six days. See subscription ${SEG}.`].forEach((t, n) => writeFileSync(join(raw, 'streams', 'answer', `${n}.json`), JSON.stringify({ n, t: n * 100, urls: [], inline: {}, html: `<body><div class="msg-ai"><p>${t}</p></div></body>` })));
   writeFileSync(join(demo, 'recording.json'), JSON.stringify({ states: { chat: { app: 'app', snap: 'chat' } }, streams: { answer: { to: 'chat', frames: [0, 1] } }, beats: [{ label: 'Chat', active: 'app', states: { app: 'chat' } }] }));
+  // A signature in a raw capture stops the build until it's redacted: same shape, never a marker.
+  assert.equal(run(['build', '--demo', demo, '--force'], false).status, 1);
+  run(['scrub', raw, '--redact']);
+  const rawSnap = readFileSync(join(raw, 'snaps', 'chat.json'), 'utf8');
+  assert.ok(rawSnap.includes(`sig=${neutral(SIG)}`) && !/redacted/i.test(rawSnap), 'the raw signature is neutral');
   run(['build', '--demo', demo, '--force']);
   assert.match(readFileSync(join(demo, 'data', 'snaps', 'chat.html'), 'utf8'), /Contoso/, 'the first build has the text (nothing marked yet)');
+
+  // ---- marked while recording: a URL path segment ----
+  const rec = run(['record', 'redact', SEG, '--demo', demo]);
+  assert.match(rec.stdout, /"added":\s*true/, rec.stdout);
 
   // ---- marked in the editor ---------------------------------------------------------------------------------------
   browser = await chromium.launch({ headless: true });
@@ -99,7 +112,7 @@ try {
   const r3 = await d1(b => window.d1.editor.redactRegion(b), { x: img.x - 4, y: img.y - 4, w: 24, h: 24 });
   assert.ok(r3 && r3.ok, 'region marked');
   const marks = JSON.parse(readFileSync(join(demo, 'redact.json'), 'utf8'));
-  assert.equal(marks.text[0].from, TEXT);
+  assert.deepEqual(marks.text.map(t => t.from), [SEG, TEXT]);
   assert.equal(marks.elements[0].snap, 'chat');
   assert.equal(marks.elements[0].selector, 'button[aria-label="Projects"]');
   assert.deepEqual(marks.elements[0].texts, [LABEL]);
@@ -111,8 +124,8 @@ try {
 
   // ---- built ------------------------------------------------------------------------------------------------------
   const built = run(['build', '--demo', demo]);
-  assert.match(built.stdout, /redact: 2 mark\(s\), 1 image region\(s\): none of it in the build/, built.stdout);
-  const originals = [TEXT, LABEL];
+  assert.match(built.stdout, /redact: 3 mark\(s\), 1 image region\(s\): none of it in the build/, built.stdout);
+  const originals = [TEXT, LABEL, SEG, TID, SIG];
   const forms = o => [o, o.toLowerCase(), o.toUpperCase(), encodeURIComponent(o), o.replace(/ /g, '+'), JSON.stringify(o).slice(1, -1), Buffer.from(o).toString('base64').slice(0, 12)];
   const absent = (root, what) => {
     for (const f of files(root)) {
@@ -133,6 +146,16 @@ try {
   const frames = readdirSync(join(demo, 'data', 'streams', 'answer')).filter(f => f.endsWith('.html')).map(f => readFileSync(join(demo, 'data', 'streams', 'answer', f), 'utf8'));
   assert.ok(frames.some(f => f.includes(`for ${to.slice(0, 4)}</p>`)) && frames.some(f => f.includes(`for ${to} by six days`)), frames.join('\n'));
   PASS('the text has the same shape everywhere it was (attributes, query, any case), and a frame cut mid-word too');
+
+  // The portal link stays believable: the segment is a segment of the same shape, the tenant id a GUID, the signature a
+  // signature; no marker anywhere (a hover shows the href in the status bar).
+  const href = /<a id="portal" href="([^"]*)"/.exec(html)[1];
+  assert.equal(href, `https://portal.example/#@fixture/resource/subscriptions/${shape(SEG)}/overview?tid=${neutral(TID)}&amp;sig=${neutral(SIG)}`);
+  assert.match(neutral(TID), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.match(shape(SEG), /^\d[a-z]\d[A-Za-z]{7}\d[A-Za-z]{9}\d[a-z]$/);
+  assert.ok(html.includes(`url(/x/${shape(SEG)}.png)`) && frames.some(f => f.includes(`subscription ${shape(SEG)}.`)), 'css url() and a frame');
+  for (const f of files(join(demo, 'data'))) assert.ok(!/redacted\]|\[redacted|removed\]/i.test(readFileSync(f, 'latin1')), f);
+  PASS('a marked URL path segment, the tenant id and the signature are neutral values of the same shape; no marker');
 
   // ---- in the replica: the block's box, the logo's pixels ---------------------------------------------------------
   url = await serve(['serve']);
@@ -165,11 +188,12 @@ try {
   // An original planted in a copy of the export: the check fails, says where, never what.
   const planted = join(temp, 'planted');
   cpSync(out, planted, { recursive: true });
-  writeFileSync(join(planted, 'assets', 'leak.txt'), `x ${TEXT.toLowerCase()} y ${Buffer.from('::' + LABEL).toString('base64')}`);
+  writeFileSync(join(planted, 'assets', 'leak.txt'), `x ${TEXT.toLowerCase()} y ${Buffer.from('::' + LABEL).toString('base64')} <a href="?tid=[REDACTED]">`);
   const bad = run(['redact', '--demo', demo, 'check', planted], false);
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
   assert.match(bad.stderr, /planted\/assets\/leak\.txt:2 C… \(12 chars, #[0-9a-f]{8}\) \(text\)/);
   assert.match(bad.stderr, /leak\.txt:\d+ P… \(8 chars, #[0-9a-f]{8}\) \(base64\)/);
+  assert.match(bad.stderr, /leak\.txt:\d+ a redaction marker \(marker\)/);
   assert.ok(!/contoso|projects/i.test(bad.stdout + bad.stderr + readFileSync(join(demo, '.out', 'redact-report.json'), 'utf8')));
   PASS('the export has none of it; the check fails on a planted original by file:offset, never showing it');
 

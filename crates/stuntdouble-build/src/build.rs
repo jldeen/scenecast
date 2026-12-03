@@ -82,6 +82,7 @@ fn algorithm_hash() -> String {
         include_bytes!("interactions.rs").as_slice(),
         include_bytes!("streams.rs").as_slice(),
         include_bytes!("publish.rs").as_slice(),
+        include_bytes!("redact.rs").as_slice(),
     ] {
         hash.update((source.len() as u64).to_le_bytes());
         hash.update(source);
@@ -492,17 +493,17 @@ fn build_with_raw(
     on(BuildProgress::Stage("sync"));
     let synced = sync_with_baseline(dir)?;
     let mut code = if synced.is_valid() { 0 } else { 1 };
-    // The proof: no form of any mark in anything the build wrote (data/ and the manifest).
-    let redact = if marks.is_empty() {
-        None
-    } else {
-        on(BuildProgress::Stage("redact-check"));
-        let report = crate::redact::check(dir, &[data.clone(), dir.join("manifest.json")])?;
-        if !report.pass() {
-            code = 1;
-        }
-        Some(report)
-    };
+    // The proof: no form of any mark, and no redaction marker ("[REDACTED]"), in anything the build wrote (data/ and
+    // the manifest). The manifest gets the same swap first (it's written from the flow, after data/).
+    if !marks.is_empty() {
+        crate::redact::redact_tree(&dir.join("manifest.json"), &marks.originals())?;
+    }
+    on(BuildProgress::Stage("redact-check"));
+    let checked = crate::redact::check(dir, &[data.clone(), dir.join("manifest.json")])?;
+    if !checked.pass() {
+        code = 1;
+    }
+    let redact = Some(checked);
     if code == 0
         && let Some(raw) = raw_hash
         && let Some(files) = data_files

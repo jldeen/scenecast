@@ -21,7 +21,7 @@ import { pinSchemeText } from '@stuntdouble/player/app/variants.js';
 import { activePacks, packFor, packsForDemo } from '@stuntdouble/apps/index.mjs';
 import { htmlPasses, flowPacks, packPath } from '@stuntdouble/apps/build.mjs';
 import { packRules } from '@stuntdouble/core/lib/text-rules.mjs';
-import { readRedact, redactor, redactElements } from '@stuntdouble/core/lib/redact.mjs';
+import { readRedact, redactor, redactElements, neutral, isNeutral } from '@stuntdouble/core/lib/redact.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -162,7 +162,14 @@ function local(abs, inline) {
 // JWTs and two-part signed tokens (payload.signature), e.g. Copilot's file preview links.
 const JWT = /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,})?/g;
 const SECRET_PARAMS = /([?&;](?:access_token|id_token|token|sig|signature|code|skypetoken|authorization|auth|session_state|client_info|sv|se|sp|spr|srt|ss|st|skoid|sktid|skt|ske|sks|skv)=)[^&"'\s<>]*/gi;
-const scrub = s => s.replace(JWT, '').replace(SECRET_PARAMS, '$1').replace(/Bearer\s+[A-Za-z0-9._-]{20,}/g, 'Bearer');
+// Each becomes neutral text of the same shape (lib/redact.mjs neutral(): a token stays a token-shaped value, a GUID a
+// GUID), never a marker or a gap a hover would show in the status bar; a value too short to be known again later
+// (under 4 letters and digits) is emptied.
+const neutralOr = v => { const n = neutral(v); return isNeutral(n) ? n : ''; };
+// A parameter's value: the part a later scan reads as the value (letters, digits, %._~+/=-) known again by its check,
+// the rest (a value that runs on past it) neutral too.
+const neutralValue = v => { const head = /^[A-Za-z0-9%._~+/=-]*/.exec(v)[0]; return neutralOr(head) + (v.length > head.length ? neutral(v.slice(head.length)) : ''); };
+const scrub = s => s.replace(JWT, m => neutralOr(m)).replace(SECRET_PARAMS, (m, k) => k + (m.length > k.length ? neutralValue(m.slice(k.length)) : '')).replace(/(Bearer\s+)([A-Za-z0-9._~+/-]{20,})/g, (m, b, v) => b + neutralOr(v));
 
 // flow.edits: sentences removed from the captured text, with any apostrophe form and the space that follows.
 // { replace: [a, b] } without `in` replaces a text the same way, everywhere. Edits limited to some captures (e.in) are
@@ -256,7 +263,7 @@ for (const f of readdirSync(snapsDir)) {
     writeFileSync(join(OUT, 'snaps', name), rewriteDoc(d, id, byKey));
   }
   const main = byKey.main;
-  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: REDACT.plain(main.meta.title), url: scrub(main.meta.url).split('?')[0], viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
+  writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: REDACT.plain(main.meta.title), url: REDACT.plain(scrub(main.meta.url).split('?')[0]), viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
   report.snaps.push(id);
 }
 // Streams: one <body> file per frame (git delta-compresses them well), plus an index with the real timings.
