@@ -73,8 +73,10 @@ export function buildInputs(demo, flow) {
   const hook = B.hook ? sha([B.hook, ...(B.hookFiles || [])].map(f => { try { return readFileSync(join(demo.dir, f), 'utf8'); } catch (e) { return f + ':missing'; } }).join('\u0000')) : undefined;
   // redact.json: what's marked as sensitive (only a build applies it).
   const redact = existsSync(join(demo.dir, 'redact.json')) ? sha(readFileSync(join(demo.dir, 'redact.json'), 'utf8')) : undefined;
+  // demo.json variant.theme: the theme the build answers prefers-color-scheme for (capture/process.mjs).
+  const theme = ((demo.cfg && demo.cfg.variant) || {}).theme || undefined;
   return {
-    code: codeHash, raw: rawSig(demo.raw), vendor, hook, packs, redact,
+    code: codeHash, raw: rawSig(demo.raw), vendor, hook, packs, redact, theme,
     parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, sha(JSON.stringify(v))])),
     // Text edits, one signature each: the server applies the ones not built in yet.
     edits: (flow.edits || []).filter(e => e.remove || e.replace).map(editSig),
@@ -96,6 +98,7 @@ export function buildDiff(last, inputs) {
   if (L.hook !== inputs.hook) why.push('the demo\'s build hook changed');
   if (L.packs !== inputs.packs) why.push('app packs changed');
   if (L.redact !== inputs.redact) why.push('redactions changed');
+  if (L.theme !== inputs.theme) why.push('the theme changed');
   for (const [k, v] of Object.entries(inputs.parts)) if ((L.parts || {})[k] !== v) why.push(`flow ${k} changed`);
   const bakedSigs = new Set(L.edits || []), liveSigs = new Set(inputs.edits);
   const baked = (L.edits || []).filter(s => !liveSigs.has(s)).map(unsig);
