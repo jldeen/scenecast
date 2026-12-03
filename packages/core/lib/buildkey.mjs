@@ -4,7 +4,7 @@
 //   - the server knows which tweaks are already baked in, which it can apply as it serves (text edits), and which
 //     only a build can make (everything else the build reads).
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { at } from './at.mjs';
 import { editSig } from './edits.mjs';
@@ -12,8 +12,25 @@ import { activePacks } from '@stuntdouble/apps/index.mjs';
 import { htmlPasses, packPath } from '@stuntdouble/apps/build.mjs';
 
 const sha = s => createHash('sha256').update(s).digest('hex').slice(0, 16);
-const CODE = ['capture/process.mjs', 'capture/compose.mjs', 'core/lib/edits.mjs', 'core/lib/text-rules.mjs', 'core/lib/redact.mjs', 'checks/fixer/patches.mjs', 'apps/index.mjs', 'apps/build.mjs'];
 let codeHash = null;
+// The build's code: capture/process.mjs and every engine module it imports, followed through their own imports (not
+// a list kept by hand, so a new module can't be left out and a build by older code is never taken as current).
+const IMPORT = /(?:^|[;\n])\s*(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|(?:^|[;\n])\s*import\s*['"]([^'"]+)['"]/g;
+export function buildCode(entry = at('capture', 'process.mjs')) {
+  const seen = new Set(), files = [];
+  const visit = f => {
+    if (seen.has(f)) return; seen.add(f);
+    let text; try { text = readFileSync(f, 'utf8'); } catch (e) { return; }
+    files.push([f, text]);
+    for (const m of text.matchAll(IMPORT)) {
+      const spec = m[1] || m[2];
+      if (spec.startsWith('.')) visit(join(dirname(f), spec));
+      else if (/^@(stuntdouble|scenecast)\//.test(spec)) visit(at(...spec.split('/').slice(1)));
+    }
+  };
+  visit(entry);
+  return files;
+}
 
 // Parts of the flow the build reads, by name (so a change can say which part needs a build).
 export function flowParts(flow) {
@@ -46,7 +63,7 @@ function rawSig(raw) {
   return sha(parts.join('\n'));
 }
 export function buildInputs(demo, flow) {
-  if (!codeHash) codeHash = sha(CODE.map(f => readFileSync(at(f), 'utf8')).join('\u0000'));
+  if (!codeHash) codeHash = sha(buildCode().map(([, text]) => text).join('\u0000'));
   const parts = flowParts(flow);
   const vendor = sha((flow.clickPages || []).flatMap(c => c.vendorCss || []).map(f => { try { return readFileSync(packPath(f) || join(demo.dir, f), 'utf8'); } catch (e) { return f + ':missing'; } }).join('\u0000'));
   // The app packs' build rules, attributes to strip and CSS repairs (packages/apps, and private packs).

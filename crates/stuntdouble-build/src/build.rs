@@ -74,16 +74,15 @@ struct BuildFingerprint {
     algorithm: String,
 }
 
+include!(concat!(env!("OUT_DIR"), "/algorithm_sources.rs"));
+
+/// Every source file of this crate (build.rs at the crate root lists them), so a change to any module, the scrub
+/// included, builds again instead of keeping stale output.
 fn algorithm_hash() -> String {
     let mut hash = Sha256::new();
-    for source in [
-        include_bytes!("assets.rs").as_slice(),
-        include_bytes!("compose.rs").as_slice(),
-        include_bytes!("interactions.rs").as_slice(),
-        include_bytes!("streams.rs").as_slice(),
-        include_bytes!("publish.rs").as_slice(),
-        include_bytes!("redact.rs").as_slice(),
-    ] {
+    for (name, source) in ALGORITHM_SOURCES {
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
         hash.update((source.len() as u64).to_le_bytes());
         hash.update(source);
     }
@@ -580,6 +579,31 @@ fn build_with_raw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_algorithm_hash_covers_every_source_file() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut on_disk: Vec<String> = fs::read_dir(&src)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".rs"))
+            .collect();
+        on_disk.sort();
+        let hashed: Vec<String> = ALGORITHM_SOURCES
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .collect();
+        assert_eq!(hashed, on_disk);
+        for (name, bytes) in ALGORITHM_SOURCES {
+            assert_eq!(
+                *bytes,
+                fs::read(src.join(name)).unwrap().as_slice(),
+                "{name}"
+            );
+        }
+        assert!(hashed.iter().any(|n| n == "scrub.rs"));
+    }
 
     #[test]
     fn reports_raw_scrub_failure_and_progress_before_running_engine() {
