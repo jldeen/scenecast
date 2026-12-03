@@ -14,7 +14,7 @@
 //     dots?: 18,             // the pane's first background layer is a dot grid that pans and zooms with the map
 //     release?: 1.08,        // held rules (`hold`) let go when she zooms out below this
 //     buttons?: { in: '<selector>', out: '<selector>', step: 1.25 },
-//     reset?: { sel, text? },  // a control (the "All agents" breadcrumb) that puts the view back as the screen came,
+//     reset?: { sel, text? } | [...],  // a control or controls (the "All agents" breadcrumb, Fit map to view) that puts the view back as the screen came,
 //                            // once she has wheeled, dragged or zoomed (a screen's own transition for it wins)
 //     empty?: { as?: { sel, text? } },  // a click on the map's empty space (not on a bubble or a control): does
 //                            // what `as` does on this screen (its recorded "Zoom out"), else puts the view back
@@ -173,7 +173,8 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {} }) {
   }
 
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
-  const hits = (target, m) => { for (let el = target; el && el.matches; el = el.parentElement) if (el.matches(m.sel || '*') && (m.text === undefined || norm(el.innerText) === m.text)) return el; return null; };
+  const hit1 = (target, m) => { for (let el = target; el && el.matches; el = el.parentElement) if (el.matches(m.sel || '*') && (m.text === undefined || norm(el.innerText) === m.text)) return el; return null; };
+  const hits = (target, m) => { for (const x of [].concat(m)) { const el = hit1(target, x); if (el) return el; } return null; };
   const CONTROL = 'button, a[href], [role=button], [role=link], input, select, textarea';
   function resetView(app, doc, e) {
     const st = stateOf(app, doc, e); if (!st || !st.engaged) return false;
