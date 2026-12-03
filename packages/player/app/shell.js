@@ -110,7 +110,7 @@ function prepare(doc, app) {
   doc.addEventListener('wheel', e => { if (!busy && !S[app.state]?.fallback) pz.wheel(e, app, doc); }, { capture: true, passive: false });
   doc.addEventListener('auxclick', e => { if (e.target.closest && e.target.closest('a')) e.preventDefault(); }, true);
   doc.addEventListener('submit', e => e.preventDefault(), true);
-  doc.addEventListener('keydown', e => { quietFocus(e, doc); onKey(e, app, doc); }, true);
+  doc.addEventListener('keydown', e => { quietFocus(e, doc); escNote(e, app, doc); onKey(e, app, doc); }, true);
   doc.addEventListener('pointerdown', () => { doc.__d1ptr = performance.now(); }, true);
   doc.addEventListener('focusin', e => { e.target.__d1ptr = performance.now() - (doc.__d1ptr || -1e9) < 500; }, true);
   doc.addEventListener('input', e => onInput(e, app, doc), true);
@@ -705,6 +705,9 @@ function frag(doc, html) {
 }
 const isHovered = el => { try { return el.matches(':hover'); } catch (e) { return false; } };
 function hvState(app) { return app.hv || (app.hv = { on: new Set(), timers: new Map() }); }
+const HV_CTL = 'button, a[href], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=tab], [role=treeitem]';
+// Hovers held off their element (hvApply): until the pointer is somewhere outside it.
+function hvHold(app) { const st = hvState(app); return st.held || (st.held = new Map()); }
 // What the hovers did, last 300 events (for the checks: why a hover didn't show).
 const hvLog = [];
 const hvTrace = (...a) => { hvLog.push([Math.round(performance.now()), ...a].join(' ')); if (hvLog.length > 300) hvLog.shift(); };
@@ -738,6 +741,9 @@ function hvDefsAt(app, doc, target) {
       let el = matchUp(target, { ...a, up: 40 });
       // The part of the anchor the changes are in: the pointer has to be in it.
       if (el && d.scope && d.scope.length) { el = walk(el, d.scope); if (!el || !el.contains(target)) el = null; }
+      // A change to a part that holds several controls, made by one of them (a menu item opening its submenu): only
+      // with the pointer on that one.
+      if (el && d.target && el.querySelectorAll(HV_CTL).length > 1) { const t = matchUp(target, { ...d.target, up: 12 }); if (!t || !el.contains(t)) el = null; }
       if (el) { out.push({ d, el }); break; }
     }
   }
@@ -767,6 +773,9 @@ function hvDefsAt(app, doc, target) {
 }
 function hvNamed(el, text, doc) {
   const pt = norm(text);
+  // An icon button names itself in its label ("Dismiss MAI Code 2 promotion" for the "Dismiss" tooltip).
+  const lab = norm(el.getAttribute && el.getAttribute('aria-label'));
+  if (lab && pt && (lab.startsWith(pt) || pt.startsWith(lab))) return true;
   for (let e = el, i = 0; e && e !== doc.body && i < 8; e = e.parentElement, i++) {
     const t = norm(e.innerText);
     if (!t) continue;
@@ -789,8 +798,11 @@ function hvOver(e, app, doc, now) {
   if (busy) { hvTrace('over-busy', hvName(e.target)); return; }
   if (e.clientX !== undefined) app.ptr = { doc, x: e.clientX, y: e.clientY };
   const st = hvState(app);
+  const held = hvHold(app);
+  for (const [k, hel] of [...held]) if (!hel.isConnected || !hel.contains(e.target)) held.delete(k);
   for (const { d, el } of hvDefsAt(app, doc, e.target)) {
     const k = d.id;
+    if (held.get(k) === el) continue;
     if ([...st.on].some(h => h.d === d && h.el === el)) continue;
     // Still waiting on this element: the pointer only moved within it. A wait for another element is started over.
     const was = st.timers.get(k);
@@ -865,6 +877,18 @@ function hvApply(app, doc, d, el) {
       if (t) { const old = t.data; t.data = op.text; h.undo.push(() => { t.data = old; }); }
     }
   }
+  // A hover never moves its own element out from under the pointer: the pointer would leave, the hover go off, the
+  // element come back under it, the hover come on, and so on (a row that grows or shifts flashes). Such a change is
+  // undone at once and held until the pointer really leaves the element.
+  if (h.undo.length && app.ptr && app.ptr.doc === doc) {
+    const at = doc.elementFromPoint(app.ptr.x, app.ptr.y);
+    if (at && !(el === at || el.contains(at))) {
+      for (const f of h.undo.reverse()) { try { f(); } catch (e) {} }
+      hvHold(app).set(d.id, el);
+      hvTrace('held', d.id);
+      return;
+    }
+  }
   for (const q of d.portals || []) {
     let parent = doc.body; let root = null;
     for (const tag of q.shells) { const sh = frag(doc, tag + '</' + /^<([a-zA-Z0-9-]+)/.exec(tag)[1] + '>'); if (!sh) continue; parent.appendChild(sh); parent = sh; root = root || sh; }
@@ -929,7 +953,9 @@ const inSafeZone = e => !!(e && e.closest && e.closest('[data-safe-zone]'));
 function portalPos(q, node) {
   const pos = walk(node, q.pos.path);
   if (!pos) return null;
-  const own = { pos, rect: q.pos.rect, placement: q.pos.placement };
+  // A Base UI positioner names its side and alignment; a recording that has none takes them from it.
+  const al0 = pos.getAttribute('data-align');
+  const own = { pos, rect: q.pos.rect, placement: q.pos.placement || (pos.getAttribute('data-side') ? pos.getAttribute('data-side') + (al0 && al0 !== 'center' ? '-' + al0 : '') : '') };
   if (/translate/.test(q.pos.transform || '') && !inSafeZone(pos)) return own;
   const p = [node, ...node.querySelectorAll('[data-side],[data-popper-placement]')].find(e => (e.hasAttribute('data-side') || e.hasAttribute('data-popper-placement')) && !inSafeZone(e) && (e.__d1p0 || /translate(3d)?\(/.test(e.style.transform || '')));
   if (!p || p === pos) return own;
@@ -952,16 +978,25 @@ function hvPlace(h) {
     if (!fp) continue;
     const pos = fp.pos;
     const W = h.doc.defaultView, vw = W.innerWidth, vh = W.innerHeight;
-    const T = hvTrigger(h.el, q.trigger, q.triggerRect).getBoundingClientRect(), T0 = q.triggerRect, P0 = fp.rect;
+    const T = hvTrigger(h.el, q.trigger, q.triggerRect).getBoundingClientRect(), T0 = q.triggerRect;
     const R = pos.getBoundingClientRect(), w = R.width, ht = R.height;
     const vp = q.vp || [1920, 1080];
-    const [side, align] = sideOf(fp.placement, P0, T0);
+    let P0 = fp.rect, [side, align] = sideOf(fp.placement, P0, T0);
+    // Above or to the left only because below or to the right didn't fit in the recorded window (a menu opened from
+    // a composer at the bottom, a submenu at the right edge): the app's own side is the other one, and it's tried
+    // first here (the flip below brings it back where it doesn't fit). The box mirrored across the control.
+    const flipped = side === 'top' ? T0.y + T0.h + (T0.y - P0.y - P0.h) + P0.h > vp[1] : side === 'left' ? T0.x + T0.w + (T0.x - P0.x - P0.w) + P0.w > vp[0] : false;
+    if (flipped && side === 'top') { P0 = { ...P0, y: T0.y + T0.h + (T0.y - P0.y - P0.h) }; side = 'bottom'; }
+    else if (flipped && side === 'left') { P0 = { ...P0, x: T0.x + T0.w + (T0.x - P0.x - P0.w) }; side = 'right'; }
     const vert = side === 'top' || side === 'bottom';
     // Cross axis: aligned like the capture; an edge it was pushed against there is kept here too.
     const [t0, tl0, p0, pl0, view0, tl, tlen, plen, view] = vert ? [T0.x, T0.w, P0.x, P0.w, vp[0], T.x, T.width, w, vw] : [T0.y, T0.h, P0.y, P0.h, vp[1], T.y, T.height, ht, vh];
     const ref0 = align === 'start' ? t0 : align === 'end' ? t0 + tl0 : t0 + tl0 / 2;
     const pref0 = align === 'start' ? p0 : align === 'end' ? p0 + pl0 : p0 + pl0 / 2;
     let off = pref0 - ref0, pad = 0;
+    // Slid along the control to fit the recorded window (a long submenu pulled up from a row near the bottom): the
+    // slide was the window's, not the app's, so it isn't kept; the window here gets its own below.
+    if (Math.abs(off) > Math.max(24, tl0) && p0 <= t0 && p0 + pl0 >= t0 + tl0) off = 0;
     if (Math.abs(off) > 1.5) { if (p0 <= 12) { pad = Math.max(0, p0); off = 0; } else if (p0 + pl0 >= view0 - 12) { pad = Math.max(0, view0 - p0 - pl0); off = 0; } }
     const adj = len => align === 'start' ? 0 : align === 'end' ? len : len / 2;
     const shift0 = p0 - (ref0 + off - adj(pl0));
@@ -1170,7 +1205,26 @@ function clkEscape(app) {
   const rec = [...clkState(app).open].reverse().find(r => r.d.restore === 'escape' || r.d.popup);
   if (!rec) return false;
   clkUndo(app, rec, true);
+  // As the real menu does: the focus goes back to its control, with the keyboard's ring.
+  if (rec.el && rec.el.isConnected) { try { rec.el.focus({ preventScroll: true, focusVisible: true }); } catch (e) {} }
   return true;
+}
+// Escape on a screen whose menu is open goes to the screen after it (the menu closed): there, like the real menu,
+// the focus goes back to the control that opened it, with the keyboard's ring. escNote takes the control's name as
+// the key goes down; escFocus finds it on the new screen once the page has changed.
+function escNote(e, app, doc) {
+  if (e.key !== 'Escape' || !app) return;
+  const t = doc.querySelector('[aria-haspopup][aria-expanded="true"]');
+  const name = t && (t.getAttribute('aria-label') || norm(t.innerText));
+  app.escFocus = name ? { name, from: app.state, at: performance.now() } : null;
+}
+function escFocus(app) {
+  const f = app.escFocus;
+  if (!f || f.from === app.state || performance.now() - f.at > 3000) return;
+  app.escFocus = null;
+  const doc = app.iframe.contentDocument;
+  const el = [...doc.querySelectorAll('[aria-haspopup]')].find(e => (e.getAttribute('aria-label') || norm(e.innerText)) === f.name && e.getAttribute('aria-expanded') !== 'true');
+  if (el) { try { el.focus({ preventScroll: true, focusVisible: true }); } catch (e) {} }
 }
 
 // Drags. live: the pane follows the pointer; release: the new size applies when she lets go (Teams).
@@ -1445,30 +1499,53 @@ async function snapViewport(snap) {
   snapVps.set(snap, null);
   try { const m = await getJson(snapUrl(snap).replace(/\.html(?=$|\?)/, '.json')); if (m && m.viewport && m.viewport.w) snapVps.set(snap, [m.viewport.w, m.viewport.h]); } catch (e) {}
 }
+// Where the real page had a popup's control, from the popup itself: Base UI's positioner keeps the control's size
+// (--anchor-width, --anchor-height) and where the control is from the popup (--transform-origin: the gap on the side
+// it opens to, and the control's middle or edge across), with data-side and data-align. Read from the capture, so the
+// replica's own layout (a card the build took out moved the composer up 219 px) can't stand in for the real one.
+// Null for anything else.
+function baseAnchor(p) {
+  const st = p.style, side = p.getAttribute('data-side'), align = p.getAttribute('data-align') || 'center';
+  const m = /translate\(\s*(-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(st.transform || '');
+  const aw = parseFloat(st.getPropertyValue('--anchor-width')), ah = parseFloat(st.getPropertyValue('--anchor-height'));
+  const parts = (st.getPropertyValue('--transform-origin') || '').trim().match(/calc\([^)]*\)|\S+/g);
+  if (!m || !/^(top|bottom|left|right)$/.test(side || '') || !(aw >= 0) || !(ah >= 0) || !parts || parts.length < 2) return null;
+  const r = p.getBoundingClientRect(), P = { x: +m[1], y: +m[2], w: r.width, h: r.height };
+  const val = (tok, len) => { let c = /^calc\(100% ([+-]) (-?[\d.]+)px\)$/.exec(tok); if (c) return len + (c[1] === '+' ? 1 : -1) * c[2]; c = /^(-?[\d.]+)%$/.exec(tok); if (c) return len * c[1] / 100; c = /^(-?[\d.]+)px$/.exec(tok); return c ? +c[1] : null; };
+  const ox = val(parts[0], P.w), oy = val(parts[1], P.h);
+  if (ox === null || oy === null) return null;
+  // Across: a px origin is the control's middle; a % one says only the side it lines up with.
+  const across = (tok, p0, plen, alen, o) => /%$/.test(tok) ? (align === 'start' ? p0 : align === 'end' ? p0 + plen - alen : p0 + plen / 2 - alen / 2) : p0 + o - alen / 2;
+  let tx, ty;
+  if (side === 'top' || side === 'bottom') { ty = side === 'bottom' ? P.y + oy - ah : P.y + oy; tx = across(parts[0], P.x, P.w, aw, ox); }
+  else { tx = side === 'right' ? P.x + ox - aw : P.x + ox; ty = across(parts[1], P.y, P.h, ah, oy); }
+  return { P, T: { x: tx, y: ty, w: aw, h: ah }, placement: side + (align !== 'center' ? '-' + align : '') };
+}
+// Popups open in a capture (the model menu, a tooltip the pointer was on) sit where the real page put them, in its
+// pixels. Here the control can be elsewhere (another window size, a part the build took out): each popup is placed
+// against its control as the real one was (same side, gap and alignment, hvPlace), on every layout. The control:
+// the one naming the popup (aria-controls, aria-describedby), else the open one of the recorded size.
 function floatCaptured(app) {
-  const doc = app.iframe.contentDocument, W = doc && doc.defaultView, snap = S[app.state].snap, vp = snapVps.get(snap);
-  if (!W || !vp) return;
-  const pops = [...doc.querySelectorAll('[data-side][data-open]')].filter(e => /translate/.test(e.style.transform || '') && !e.closest('[data-d1-hv],[data-d1-clk]'));
+  const doc = app.iframe.contentDocument, W = doc && doc.defaultView, snap = S[app.state].snap, vp = snapVps.get(snap) || [W ? W.innerWidth : 1600, W ? W.innerHeight : 900];
+  if (!W) return;
+  const pops = [...doc.querySelectorAll('[data-side][data-open]')].filter(e => (e.__d1f || /translate/.test(e.style.transform || '')) && !e.closest('[data-d1-hv],[data-d1-clk]'));
   if (!pops.length) return;
-  const triggerOf = pop => {
+  const triggerOf = (pop, T) => {
     for (const id of [pop, ...pop.querySelectorAll('[id]')].map(e => e.id).filter(Boolean)) {
       const t = doc.querySelector(`[aria-controls~="${CSS.escape(id)}"],[aria-describedby~="${CSS.escape(id)}"]`);
       if (t && !pop.contains(t)) return t;
     }
-    return null;
+    if (!T) return null;
+    const near = e => { const r = e.getBoundingClientRect(); return Math.abs(r.width - T.w) <= 2 && Math.abs(r.height - T.h) <= 2; };
+    return [...doc.querySelectorAll('[data-popup-open],[aria-expanded="true"]')].find(e => !pop.contains(e) && !e.closest('[data-side][data-open]') && near(e)) || null;
   };
-  const todo = pops.filter(p => !p.__d1f || p.__d1f.snap !== snap).map(p => ({ p, t: triggerOf(p) })).filter(x => x.t);
-  if (todo.length) {
-    const f = app.iframe, at = W.innerWidth === vp[0] && W.innerHeight === vp[1], was = [f.style.width, f.style.height];
-    if (!at) { f.style.width = vp[0] + 'px'; f.style.height = vp[1] + 'px'; }
-    try {
-      for (const { p, t } of todo) {
-        const T = t.getBoundingClientRect(), P = p.getBoundingClientRect(), align = p.getAttribute('data-align');
-        p.__d1f = { snap, t, q: { pos: { rect: { x: P.x, y: P.y, w: P.width, h: P.height }, path: [], placement: p.getAttribute('data-side') + (align && align !== 'center' ? '-' + align : '') }, triggerRect: { x: T.x, y: T.y, w: T.width, h: T.height }, trigger: null, vp } };
-      }
-    } finally { if (!at) { f.style.width = was[0]; f.style.height = was[1]; } }
+  for (const p of pops) {
+    if (p.__d1f && p.__d1f.snap === snap) continue;
+    const g = baseAnchor(p);
+    const t = triggerOf(p, g && g.T);
+    p.__d1f = { snap, t, q: g && { pos: { rect: g.P, path: [], placement: g.placement }, triggerRect: g.T, trigger: null, vp } };
   }
-  for (const p of pops) if (p.__d1f && p.__d1f.snap === snap && p.__d1f.t.isConnected) hvPlace({ el: p.__d1f.t, doc, portals: [{ q: p.__d1f.q, node: p }] });
+  for (const p of pops) if (p.__d1f.snap === snap && p.__d1f.q && p.__d1f.t && p.__d1f.t.isConnected) hvPlace({ el: p.__d1f.t, doc, portals: [{ q: p.__d1f.q, node: p }] });
 }
 
 function applyLayout(app) {
@@ -1755,7 +1832,7 @@ async function goTo(app, stateId, { scroll = 'target', keep } = {}) {
   applyLayout(app);
   await afterFonts(app, docs => { for (const d of docs) post(d, scroll, []); applyLayout(app); });
   if (prev !== stateId) prepareLayout(app).catch(note);
-  if (app.id === active) { syncChrome(); if (!kept.some(k => k.focused)) autofocus(app); }
+  if (app.id === active) { syncChrome(); if (!kept.some(k => k.focused)) autofocus(app); escFocus(app); }
   prefetch(app);
   hvRehover(app);
 }
@@ -2161,6 +2238,15 @@ window.d1 = {
     const each = (kind, did, place) => { for (const { q, node } of place.portals) if (q.pos) out.push({ kind, id: did, ...popBox(place.el, q, node) }); };
     for (const h of hvState(app).on) each('hover', h.d.id, h);
     for (const r of clkState(app).open) if (r.place) each('click', r.d.id, r.place);
+    // Popups open in the screen's capture, against where Base UI's positioner says the real control was.
+    const doc = app.iframe.contentDocument;
+    if (doc) for (const p of doc.querySelectorAll('[data-side][data-open]')) {
+      const f = p.__d1f;
+      if (!f || f.snap !== (S[app.state] || {}).snap) continue;
+      const text = norm(p.innerText).slice(0, 60);
+      if (!f.q || !f.t || !f.t.isConnected) { out.push({ kind: 'captured', id: text, text, unanchored: true }); continue; }
+      out.push({ kind: 'captured', id: text, ...popBox(f.t, f.q, p) });
+    }
     return out;
   },
 };
@@ -2180,6 +2266,13 @@ function popBox(el, q, node) {
   const across = (p, t0, l0, tt, l, far) => p + (far ? tt + l - t0 - l0 : tt - t0);
   const wx = vert ? along(P0.x, T0.x, T0.w, tx, t.width) : across(P0.x, T0.x, T0.w, tx, t.width, side === 'right');
   const wy = vert ? across(P0.y, T0.y, T0.h, ty, t.height, side === 'bottom') : along(P0.y, T0.y, T0.h, ty, t.height);
-  return { text: norm(node.innerText).slice(0, 60), got: { x: r(x), y: r(y), w: r(w), h: r(h) }, want: { x: r(wx), y: r(wy), w: r(P0.w), h: r(P0.h) } };
+  // The same gap on the control's other side (where the app opens it when the recorded side was only a flip: hvPlace),
+  // and both kept inside the window, as the app keeps them.
+  const gap = side === 'bottom' ? wy - (ty + t.height) : side === 'top' ? ty - (wy + P0.h) : side === 'right' ? wx - (tx + t.width) : tx - (wx + P0.w);
+  const ax = side === 'right' ? tx - gap - P0.w : side === 'left' ? tx + t.width + gap : wx, ay = side === 'bottom' ? ty - gap - P0.h : side === 'top' ? ty + t.height + gap : wy;
+  let vw = 0, vh = 0;
+  for (let win = pos.ownerDocument.defaultView; win; win = win.frameElement ? win.parent : null) { vw = win.innerWidth; vh = win.innerHeight; }
+  const keep = (bx, by) => ({ x: r(Math.max(0, Math.min(bx, vw - P0.w))), y: r(Math.max(0, Math.min(by, vh - P0.h))), w: r(P0.w), h: r(P0.h) });
+  return { text: norm(node.innerText).slice(0, 60), got: { x: r(x), y: r(y), w: r(w), h: r(h) }, want: keep(wx, wy), alt: keep(ax, ay) };
 }
 Object.assign(window.d1, exposed);
