@@ -54,5 +54,10 @@ export function stripHoverLeftovers(html, { keepTooltips = false } = {}) {
   if (n) out = out.replace(/<([a-z][\w-]*)\b([^>]*?)\sdata-popup-open=""([^>]*)>/g, (t, tag, a, b) => /\saria-expanded="true"/.test(a + b) ? t : `<${tag}${a}${b}>`);
   const before = out.length;
   out = out.replace(/(<[a-z][\w-]*\b[^>]*?)\sdata-highlighted=""/g, '$1');
-  return { html: out, tooltips: n, highlighted: before !== out.length };
+  // Keyboard focus the recorder left (its zoom keys, Esc out of a menu): Tabster's data-keyboard-nav and Fluent's
+  // data-fui-focus-visible/-within draw a focus ring for good (Teams' ⋯ in every zoom capture). The replica shows
+  // one when she uses the keyboard, from her own focus.
+  const keyed = out.length;
+  out = out.replace(/<[a-z][\w-]*\s[^>]*>/g, t => t.includes('data-fui-focus') || t.includes('data-keyboard-nav') ? t.replace(/\s(?:data-fui-focus-visible|data-fui-focus-within|data-keyboard-nav)(?:="[^"]*")?(?=[\s/>])/g, '') : t);
+  return { html: out, tooltips: n, highlighted: before !== keyed, focus: keyed !== out.length };
 }
