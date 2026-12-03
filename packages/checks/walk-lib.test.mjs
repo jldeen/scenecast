@@ -26,6 +26,12 @@ test('classify tells a dead click from one that did something', () => {
   assert.equal(classify(base, { ...base, sig: '2' }).outcome, 'changed');
   // A player that counts the clicks it had nothing for is believed over a page that moved.
   assert.equal(classify({ ...base, misses: 0 }, { ...base, sig: '2', misses: 1 }).outcome, 'dead');
+  // What the player said before the click: the screen already showing, a zoom button, a disabled control.
+  assert.deepEqual(classify(base, { ...base }, { how: 'current' }), { outcome: 'inert', why: 'current' });
+  assert.deepEqual(classify(base, { ...base }, { how: null, disabled: true }), { outcome: 'inert', why: 'disabled' });
+  assert.deepEqual(classify(base, { ...base }, { how: 'zoom' }), { outcome: 'changed', why: 'zoom' });
+  assert.equal(classify(base, { ...base }, { how: null }).outcome, 'dead');
+  assert.equal(classify({ ...base, misses: 0 }, { ...base, misses: 1 }, { how: 'current' }).outcome, 'dead');
 });
 
 const flow = {

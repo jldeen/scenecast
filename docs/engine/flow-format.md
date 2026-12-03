@@ -409,7 +409,7 @@ the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms ou
 
 - **1** (frontier-7382-nav): added, optional: `shareControls`, `apps[].shared` (`from`, `when`, `alt`),
   transitions' `paired`, states' `escClose`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`, `current`, `zoom`) and
-  `to`; `d1.dead`, `d1.trail`.
+  `to`, and `disabled` (the control is); `d1.dead`, `d1.trail`.
 - **1** (after scenecast 0.5.7): added, optional: `panZoom` (maps that pan and zoom: Caldova's agent map).
 - **1**: added, optional: focus points' `via` (from replica-kit's LTG1189/LTG1194 replicas); `source: "plan"` points
   in `focus.json`, from Make it from my script.

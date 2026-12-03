@@ -1985,7 +1985,9 @@ window.d1 = {
     // step: the click goes to another screen (a flag or a scoped change stays on this one).
     const step = (!!hit && !!(hit.t.stream || hit.t.query || (!hit.t.flag && !hit.t.scope && hit.t.to))) || !!(r && (r.how === 'exit' || r.how === 'back'));
     const to = hit ? (hit.t.stream ? (flow.streams[hit.t.stream] || {}).to : hit.t.to) || null : r && r.to || null;
-    return { target: t && t.localName, busy, how: r ? r.how : null, to, transition: hit && JSON.stringify(hit.t).slice(0, 120), step, click: c && c.d.id, defs: clickDefs(app).length };
+    const ctl = t && t.closest && t.closest(INTERACTIVE);
+    const disabled = !!(ctl && (ctl.disabled || ctl.getAttribute('aria-disabled') === 'true'));
+    return { target: t && t.localName, busy, how: r ? r.how : null, to, disabled, transition: hit && JSON.stringify(hit.t).slice(0, 120), step, click: c && c.d.id, defs: clickDefs(app).length };
   },
   // Step groups: which are open, and every group button on the screen with its state (for the checks).
   groups: id => { const st = grpState(apps[id || active]); return { open: [...st.open], live: st.live.map(r => r.key) }; },

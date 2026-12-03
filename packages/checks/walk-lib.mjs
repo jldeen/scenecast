@@ -114,8 +114,10 @@ export function pickControls(list, { cap = 0, skip = () => false } = {}) {
 // popover opened or closed; toggle: a step group, flag or "+N" changed; changed: the page changed some other way
 // (a checkbox, a pane the page handles itself); dead: nothing. The player draws nothing for a click it has no
 // recording of (on stage, anything drawn would give the replica away), so a silent click is a dead one. A player
-// that counts them (d1.misses) is believed when it says it missed.
-export function classify(before, after) {
+// that counts them (d1.misses) is believed when it says it missed. dry: what the player said the click would do
+// before it (d1.clickAt): a control for the screen already showing (current), a map's zoom button (zoom) or a
+// disabled one did what the page does, nothing visible: inert, not dead.
+export function classify(before, after, dry = null) {
   if (after.active !== before.active) return { outcome: 'state', to: `${after.active}:${after.states[after.active]}` };
   const moved = Object.keys(after.states).find(a => after.states[a] !== before.states[a]);
   if (moved) return { outcome: 'state', to: after.states[moved] };
@@ -123,6 +125,8 @@ export function classify(before, after) {
   if (after.flags !== before.flags || after.groups !== before.groups) return { outcome: 'toggle' };
   if (after.misses != null && before.misses != null && after.misses > before.misses) return { outcome: 'dead' };
   if (after.sig !== before.sig) return { outcome: 'changed' };
+  if (dry && dry.how === 'zoom') return { outcome: 'changed', why: 'zoom' };
+  if (dry && (dry.how === 'current' || dry.disabled)) return { outcome: 'inert', why: dry.disabled ? 'disabled' : 'current' };
   return { outcome: 'dead' };
 }
 

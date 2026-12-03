@@ -14,7 +14,8 @@
 //             clicked with the mouse from a fresh arrival there. Each must go to a recorded screen, open or close a
 //             recorded menu or pane, or change the page; anything else is a dead click. The player draws nothing
 //             for a click it has no recording of (on stage anything drawn would give it away), so a silent click
-//             is dead; a player that counts them (window.d1.misses) is believed. Dead clicks fail on the path's
+//             is dead; a player that counts them (window.d1.misses) is believed, and so is its dry run (d1.clickAt):
+//             a control for the screen already showing, a zoom button or a disabled control is inert, not dead. Dead clicks fail on the path's
 //             screens and the ones its recorded clicks reach; on others (--all) they're listed. Disabled, inert,
 //             covered and window title-bar controls are skipped; --cap clicks at most N per screen (the rest are
 //             reported as capped).
@@ -197,7 +198,7 @@ for (const st of Object.values(S)) for (const t of st.on || []) if (t.click) ent
 for (const a of flow.apps) for (const t of a.on || []) if (t.click) entered.add(t.to);
 const visit = (STATES.length ? STATES : Object.keys(S).filter(id => process.argv.includes('--all') || scope.has(id))).filter(id => S[id]);
 const deadClicks = [], works = [];
-const reach = { states: 0, tried: 0, live: 0, dead: 0, deadListed: 0, moved: 0, skipped: {}, perState: {} };
+const reach = { states: 0, tried: 0, live: 0, inert: 0, dead: 0, deadListed: 0, moved: 0, skipped: {}, perState: {} };
 const exits = { opened: 0, tried: 0, trapped: 0, broken: 0, perState: {} };
 async function reachState(page, id) {
   const app = S[id].app;
@@ -217,13 +218,15 @@ async function reachState(page, id) {
         if (!now.some(n => n.role === c.role && n.name === c.name && Math.abs(n.x - c.x) < 3 && Math.abs(n.y - c.y) < 3)) { reach.moved++; out.tried.push({ control: label(c), outcome: 'moved' }); continue; }
       }
       const from = await errorsAt(page);
+      const dry = await page.evaluate(([x, y, a]) => window.d1.clickAt ? window.d1.clickAt(x, y, a) : null, [c.x, c.y, app]).catch(() => null);
       await clickAt(page, c.x, c.y);
-      const r = classify(base, await snap(page, app));
+      const r = classify(base, await snap(page, app), dry);
       const errs = await errorsSince(page, from);
       reach.tried++;
       out.tried.push({ control: label(c), ...r, errors: errs.length ? errs : undefined });
       if (errs.length) fail('reach', id, label(c), `the click errored: ${errs.slice(0, 2).join(' | ')}`);
       if (r.outcome === 'dead') { deadClicks.push({ app, state: id, c }); if (scope.has(id)) reach.dead++; else reach.deadListed++; }
+      else if (r.outcome === 'inert') reach.inert++;
       else { reach.live++; works.push({ app, c }); }
       if (r.outcome !== 'dead' || errs.length) dirty = true;
     }
@@ -344,7 +347,7 @@ try {
 const secs = Math.round((Date.now() - T0) / 1000);
 const counts = {
   steps: { walked: walk.walked, passed: walk.passed, failed: walk.failed, skipped: walk.skipped },
-  controls: { states: reach.states, tried: reach.tried, live: reach.live, dead: reach.dead, deadLikely: failures.filter(f => f.likely).length, deadOffPath: reach.deadListed, moved: reach.moved, skipped: reach.skipped, cap: CAP || null },
+  controls: { states: reach.states, tried: reach.tried, live: reach.live, inert: reach.inert, dead: reach.dead, deadLikely: failures.filter(f => f.likely).length, deadOffPath: reach.deadListed, moved: reach.moved, skipped: reach.skipped, cap: CAP || null },
   overlays: { opened: exits.opened, exitsTried: exits.tried, trapped: exits.trapped, brokenExits: exits.broken },
   composer: { tried: composer.tried, passed: composer.passed, skipped: composer.skipped },
 };
@@ -372,7 +375,7 @@ const md = [
   `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${secs} s · ${failures.length ? `**${failures.length} failing**` : 'all pass'} · ?speed=${SPEED}`, '',
   '| | Tried | Passed / live | Failed | Skipped |', '|---|---|---|---|---|',
   `| Walk (steps) | ${walk.walked} | ${walk.passed} | ${walk.failed} | ${walk.skipped} |`,
-  `| Reach (controls, ${reach.states} screens) | ${reach.tried} | ${reach.live} | ${reach.dead} dead (${first.length} she'll hit first)${reach.deadListed ? ` (+${reach.deadListed} listed off the path)` : ''} | ${Object.entries(reach.skipped).map(([k, v]) => `${v} ${k}`).join(', ') || 0}${reach.moved ? `, ${reach.moved} moved` : ''} |`,
+  `| Reach (controls, ${reach.states} screens) | ${reach.tried} | ${reach.live}${reach.inert ? ` (+${reach.inert} inert)` : ''} | ${reach.dead} dead (${first.length} she'll hit first)${reach.deadListed ? ` (+${reach.deadListed} listed off the path)` : ''} | ${Object.entries(reach.skipped).map(([k, v]) => `${v} ${k}`).join(', ') || 0}${reach.moved ? `, ${reach.moved} moved` : ''} |`,
   `| Exits (opened screens) | ${exits.opened} (${exits.tried} exits) | ${exits.opened - exits.trapped} | ${exits.trapped} traps, ${exits.broken} broken | |`,
   `| Composer (paths) | ${composer.tried} | ${composer.passed} | ${composer.tried - composer.passed} | ${composer.skipped} |`, '',
   byPart('walk').length && ['## Walk', '', ...byPart('walk').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
