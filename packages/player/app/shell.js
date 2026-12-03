@@ -1388,7 +1388,7 @@ async function go(app, stateId, { scroll = 'target', keep } = {}) {
   morphFrames(doc, S[stateId].snap, scroll, frames, later);
   restoreKeep(doc, kept);
   const prev = app.state;
-  app.state = stateId;
+  app.state = stateId; notePath(app);
   parsedSnaps.set(S[stateId].snap, parsedSnaps.get(S[stateId].snap) || target);
   applyLayout(app);
   for (const fn of later) await fn();
@@ -1525,7 +1525,7 @@ async function loadApp(app, stateId) {
   hvClear(app); clkClear(app);
   // A fresh start (⌥0, a beat jump): panes, sections, flags and sizes as captured.
   clkState(app).sticky.clear(); grpState(app).open.clear(); app.flags = {}; app.sizes = {}; app.playing = null;
-  app.state = stateId; app.hover = null; app.subst = []; app.keep = null; app.morphGen = (app.morphGen || 0) + 1;
+  app.state = stateId; app.hover = null; app.subst = []; app.keep = null; app.morphGen = (app.morphGen || 0) + 1; notePath(app);
   const snap = S[stateId].snap;
   const state = S[stateId];
   app.customElements = state.fallback ? [] : ((await getJson(snapRelated(snap, '.json')).catch(() => ({}))).customElements) || [];
@@ -1582,22 +1582,31 @@ async function fill(app) {
 
 // ⌥N does the screen's next scripted step (a click, a fill + Enter, or a switch to the next app).
 // The recorded path's step after the screen showing (⌥N on a screen without a `next` of its own), as in frontier-7382's
-// pathNext; a screen the path visits more than once takes the visit at or after the last step ⌥N took.
+// pathNext; a screen the path visits more than once takes the visit at or after the last path screen shown. On a
+// screen off the path (a tab or nav page she clicked), ⌥N goes back to the path screen she left.
 let pathAt = 0;
+const pathIndex = (st, from) => { const p = flow.path || [], at = f => p.findIndex((s, k) => k >= f && s.checkpoint === st); const i = at(Math.max(0, from)); return i >= 0 ? i : at(0); };
+// Every screen change: the path position follows the screen shown, by ⌥N, a click or a jump.
+function notePath(app) { const i = pathIndex(app.state, pathAt); if (i >= 0) pathAt = i; }
 function pathNext(app) {
-  const p = flow.path || [], at = from => p.findIndex((s, k) => k >= from && s.checkpoint === app.state);
-  let i = at(pathAt); if (i < 0) i = at(0);
-  if (i < 0 || i + 1 >= p.length) return null;
+  const p = flow.path || [], i = pathIndex(app.state, pathAt);
+  if (i < 0) { const back = p[pathAt]; return back && back.checkpoint && (S[back.checkpoint] || {}).app === app.id && back.checkpoint !== app.state ? { to: back.checkpoint } : null; }
+  if (i + 1 >= p.length) return null;
   const s = p[i + 1];
-  pathAt = i + 1;
   if (s.app && s.app !== app.id) return { app: s.app };
   if (s.click) return { click: s.click };
   if (s.enter) return { enter: s.enter };
   if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
   return null;
 }
+// ⌥N presses while a step is still under way wait their turn (at most 3), instead of being dropped.
+let nextQueued = 0, nextTimer = null;
 async function next(app) {
-  if (busy) return;
+  if (busy) {
+    nextQueued = Math.min(3, nextQueued + 1);
+    if (!nextTimer) nextTimer = setInterval(() => { if (busy) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
+    return;
+  }
   const st = S[app.state] || {};
   const n = st.next || pathNext(app);
   if (!n) return;
@@ -1605,6 +1614,7 @@ async function next(app) {
   if (n.app) return activate(n.app);
   if (n.click) { const el = findEl(doc, n.click); if (el) el.click(); return; }
   if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
+  if (n.to) { run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
 }
 
