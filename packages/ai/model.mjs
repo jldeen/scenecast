@@ -19,12 +19,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { emailSpans } from '@stuntdouble/core/lib/presenter.mjs';
 import * as stub from './stub.mjs';
 
+const noEmails = s => { let out = '', i = 0; for (const [a, b] of emailSpans(s)) { out += s.slice(i, a) + '[email]'; i = b; } return out + s.slice(i); };
+
 export function redact(s) {
-  return String(s ?? '')
-    .replace(/https?:\/\/[^\s"'<>)]+/g, u => { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return u; } })
-    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
+  return noEmails(String(s ?? '')
+    .replace(/https?:\/\/[^\s"'<>)]+/g, u => { try { const x = new URL(u); return x.origin + x.pathname; } catch (e) { return u; } }))
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]')
     .replace(/\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}/g, '[token]')
     .replace(/\b(?=[A-Za-z0-9_\-+/=]*\d)(?=[A-Za-z0-9_\-+/=]*[A-Za-z])[A-Za-z0-9_\-+/=]{32,}\b/g, '[token]');

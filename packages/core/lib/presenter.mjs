@@ -23,6 +23,25 @@ const GREET = new RegExp(`>\\s*(?:Hi|Hello|Hey|Welcome back|Good (?:morning|afte
 const nameFromEmail = email => { const local = String(email || '').split('@')[0]; const w = local.split(/[._-]+/).filter(x => /^[a-z]{2,}$/i.test(x)); return w.length ? w.map(x => x[0].toUpperCase() + x.slice(1).toLowerCase()).join(' ') : ''; };
 const count = (map, k, why) => { if (!k) return; const e = map.get(k) || { n: 0, why }; e.n++; map.set(k, e); };
 
+// Where /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g matches, as [start, end] pairs, in one pass: the regex itself retries from
+// every letter of a long run with no @, and a 150,000-letter run took minutes. A match ends at a domain, starts as far
+// back from its @ as the run goes but not into the last match, and the domain is the regex's own.
+const LOCAL = /[\w.+-]/, DOMAIN = /[\w-]+(?:\.[\w-]+)+/y;
+export function emailSpans(s) {
+  const out = [];
+  let from = 0;
+  for (let at = s.indexOf('@'); at >= 0; at = s.indexOf('@', at + 1)) {
+    let start = at;
+    while (start > from && LOCAL.test(s[start - 1])) start--;
+    if (start === at) continue;
+    DOMAIN.lastIndex = at + 1;
+    if (!DOMAIN.test(s)) continue;
+    out.push([start, DOMAIN.lastIndex]);
+    from = DOMAIN.lastIndex;
+  }
+  return out;
+}
+
 // From captured markup (strings) and the demo's settings: the recorded presenter, or null when nothing names them.
 export function detectPresenter(pages, cfg = {}) {
   const set = cfg.presenter || {};
@@ -55,7 +74,7 @@ export function detectPresenter(pages, cfg = {}) {
   // Emails: the demo account, and any address whose local part is the presenter's name.
   const emails = new Set(account ? [account] : []);
   const local = name.toLowerCase().split(/\s+/);
-  for (const html of pages) for (const m of html.matchAll(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) { const l = m[0].split('@')[0].toLowerCase(); if (local.every(w => l.includes(w)) && local[0].length > 1) emails.add(m[0]); }
+  for (const html of pages) for (const [a, b] of emailSpans(html)) { const m = html.slice(a, b), l = m.split('@')[0].toLowerCase(); if (local.every(w => l.includes(w)) && local[0].length > 1) emails.add(m); }
   // Photos: an image labeled as the presenter (their name, or an account marker), by its file name.
   const photos = new Set();
   const label = new RegExp(`(?:alt|aria-label|title)="[^"]*(?:${[name, ...full.keys()].map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})[^"]*"`, 'u');
