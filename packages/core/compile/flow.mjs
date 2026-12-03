@@ -197,8 +197,9 @@ export async function finishFlow(demo, flow, rec) {
 // to its screen. A path step's checkpoint is where it lands: its target is on the screen of the checkpoint before it.
 export function targetsAfterEdits(flow) {
   const compiled = compileWording(flow.edits);
-  const apply = (t, snap) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, () => e.to); } return t; };
-  const inSel = (sel, snap) => sel.replace(/(=\s*)(["'])((?:\\.|(?!\2)[^\\])*)\2/g, (m, eq, q, v) => eq + q + apply(v, snap).replace(new RegExp(q, 'g'), '\\' + q) + q);
+  const apply = (t, snap, esc = s => s) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, () => esc(e.to)); } return t; };
+  // In a selector's quoted value, only the new words are escaped: its existing escapes stay as recorded.
+  const inSel = (sel, snap) => sel.replace(/(=\s*)(["'])((?:\\.|(?!\2)[^\\])*)\2/g, (m, eq, q, v) => eq + q + apply(v, snap, s => s.replace(/\\/g, '\\\\').replace(new RegExp(q, 'g'), '\\' + q)) + q);
   const fix = (step, snap) => {
     for (const k of ['click', 'hover', 'type', 'dblclick', 'enter', 'clear']) {
       const c = step && step[k]; if (!c || typeof c !== 'object') continue;

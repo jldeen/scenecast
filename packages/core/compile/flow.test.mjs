@@ -138,6 +138,10 @@ test('a renamed control is clicked by its new name, in the path and in each stat
     path: [{ checkpoint: 'a' }, { click: { text: 'Open' }, checkpoint: 'b' }, { click: { text: 'Open' } }] };
   targetsAfterEdits(hop);
   assert.deepEqual(hop.path.slice(1).map(s => s.click.text), ['Launch', 'Start']);
+  // Escapes already in a selector stay as they are; only new words are escaped.
+  const esc = { edits: [{ replace: ['Old', 'New "one"'] }], states: {}, path: [{ click: { sel: 'a[aria-label="Open \\"quoted\\" item"]' } }, { click: { sel: 'b[title="Old"]' } }] };
+  targetsAfterEdits(esc);
+  assert.deepEqual(esc.path.map(s => s.click.sel), ['a[aria-label="Open \\"quoted\\" item"]', 'b[title="New \\"one\\""]']);
   const dropped = { edits: [{ dropRow: 'Expert' }], states: { s: { snap: 's', on: [{ click: { text: 'Expert' } }] } }, path: [] };
   targetsAfterEdits(dropped);
   assert.equal(dropped.states.s.on[0].click.text, 'Expert', 'a dropRow leaves a target\'s words');
