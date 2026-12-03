@@ -26,6 +26,7 @@ import { scan } from './secrets.mjs';
 import { comparePngs, luminance } from './compare.mjs';
 import { textOverlaps } from './overlap.mjs';
 import { focusLands } from './lands.mjs';
+import { offBoxes, describeOff } from './popover-place.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -748,7 +749,7 @@ try {
         const stateOfSnap = snap => (Object.entries(S).find(([, s]) => s.snap === snap) || [snap])[0];
         const sig = (app, frame) => bodySig(page, app, frame);
         const isOpen = async (app, d) => (await page.evaluate(a => window.d1.clicks(a), app)).some(c => c.id === d.id || c.name === d.name);
-        const bad = [], rows = []; let ok = 0, onPath = 0, ruled = 0;
+        const bad = [], rows = [], placed = []; let ok = 0, onPath = 0, ruled = 0;
         const outDir = join(demo.out, 'clicks'); mkdirSync(join(outDir, 'rows'), { recursive: true });
         for (const cp of pages) for (const d of defsOf(cp.app).filter(x => x.page === cp.page)) {
           const st = stateOfSnap(cp.base);
@@ -777,6 +778,9 @@ try {
           const openedNow = d.restore === 'auto' && await isOpen(cp.app, d);
           await page.mouse.move(vp.width - 1, vp.height / 2, { steps: 2 }); await sleep(AFTER);
           const opened = openedNow || await isOpen(cp.app, d);
+          // A menu or flyout it opened: where and how big, against the real page's next to the same control.
+          const off = opened ? offBoxes((await page.evaluate(a => window.d1.popovers(a), cp.app)).filter(x => x.id === d.id)) : [];
+          placed.push(...off);
           const png = await page.screenshot();
           let stays = true;
           if (d.sticky && opened) { await page.evaluate(([a, s]) => window.d1.morph(a, s), [cp.app, st]); await sleep(300); stays = await isOpen(cp.app, d); }
@@ -793,6 +797,7 @@ try {
           rows.push({ d, cp, file, real: d.shot && existsSync(real) ? real : null, ok: opened && closed && same && stays });
         }
         const errs = [...(await page.evaluate(() => window.d1.errors)), ...page.noise];
+        bad.push(...placed.map(o => `${describeOff(o)}: not where or as the real page opened it (more than 4 px off)`));
         await page.context().close();
         if (rows.length) {
           const sp = await (await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 })).newPage();
@@ -1115,7 +1120,9 @@ try {
           // show; they're listed, and the share is of the ones whose control is there.
           const absent = Object.values(rep.pages || {}).flatMap(p => p.missing || []);
           const share = rep.total - absent.length ? rep.shown / (rep.total - absent.length) : 1;
-          add('hovers', 'Hover states', share >= 0.9 && !rep.errors.length ? (rep.failed.length || absent.length ? 'warn' : 'pass') : 'fail', `${rep.shown}/${rep.total - absent.length} shown` + (rep.failed.length ? '\n' + rep.failed.slice(0, 20).map(f => `${f.id}: ${f.text}${f.at ? ` (${JSON.stringify(f.at)})` : ''}${f.trace && f.trace.length ? '\n  ' + f.trace.join('\n  ') : ''}`).join('\n') : '') + (absent.length ? `\n${absent.length} captured hovers have no control on the replica's screens:\n` + absent.slice(0, 30).join('\n') : ''));
+          // A tooltip or card that shows somewhere else, or at another size (its CSS didn't come with it), fails.
+          const off = rep.placed || [];
+          add('hovers', 'Hover states', share >= 0.9 && !rep.errors.length && !off.length ? (rep.failed.length || absent.length ? 'warn' : 'pass') : 'fail', `${rep.shown}/${rep.total - absent.length} shown` + (off.length ? `\n${off.length} not where or as the real page showed them (more than 4 px off):\n` + off.slice(0, 20).map(describeOff).join('\n') : '') + (rep.failed.length ? '\n' + rep.failed.slice(0, 20).map(f => `${f.id}: ${f.text}${f.at ? ` (${JSON.stringify(f.at)})` : ''}${f.trace && f.trace.length ? '\n  ' + f.trace.join('\n  ') : ''}`).join('\n') : '') + (absent.length ? `\n${absent.length} captured hovers have no control on the replica's screens:\n` + absent.slice(0, 30).join('\n') : ''));
         }
       }
     }

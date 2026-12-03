@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { comparePngs } from './compare.mjs';
+import { offBoxes } from './popover-place.mjs';
 import { loadDemo, bundleFlow, arg as argOf } from '@stuntdouble/core/lib/demo.mjs';
 // A picture of part of the page. Headless Chrome on the macOS runners sometimes never hands one over (the capture
 // hangs after the fonts load); asked again after a frame, through the DevTools protocol, it does.
@@ -54,7 +55,7 @@ const settle = () => p.evaluate(() => Promise.race([
   new Promise(r => requestAnimationFrame(() => setTimeout(r))).then(() => window.d1.idle()).then(() => true),
   new Promise(r => setTimeout(() => r(false), 20000)),
 ]));
-const rows = []; const report = { pages: {}, failed: [] };
+const rows = []; const report = { pages: {}, failed: [], placed: [] };
 
 for (const hp of flow.hoverPages) {
   if (APPS.length && !APPS.includes(hp.app)) continue;
@@ -112,6 +113,8 @@ for (const hp of flow.hoverPages) {
     for (let t = 0; t < 10 && !(shown = (await p.evaluate(app => window.d1.hovers(app), hp.app)).some(h => h.id === d.id)); t++) await p.waitForTimeout(200);
     // The picture: the card's own CSS transitions finish (they run on the page's clock too).
     await p.waitForTimeout(SPEED > 1 ? 150 : 400);
+    // Where it showed against where the real page had it, next to the same element.
+    if (shown) report.placed.push(...offBoxes((await p.evaluate(app => window.d1.popovers(app), hp.app)).filter(x => x.id === d.id)));
     if (shown) r.shown++; else { const why = await p.evaluate(([x, y, app]) => window.d1.hoverAt(x, y, app), [cx, cy, hp.app]); const trace = await p.evaluate(() => window.d1.hoverTrace ? window.d1.hoverTrace().slice(-40) : []); report.failed.push({ id: d.id, text: ((d.portals || [])[0] || {}).text || JSON.stringify(d.anchors[0]).slice(0, 90) + (settled ? '' : ' (the player never settled)'), at: why, trace }); }
     // Same picture area as the real one, moved by however far the element sits from where it was.
     const real = `${RAWH}${d.shot}`;
