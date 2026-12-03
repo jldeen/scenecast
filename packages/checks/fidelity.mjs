@@ -47,6 +47,10 @@ const skip = new Set((arg(args, '--skip', '') || '').split(',').filter(Boolean))
 const only = new Set((arg(args, '--only', '') || '').split(',').filter(Boolean));
 const want = id => !skip.has(id) && (!only.size || only.has(id));
 const VP = demo.cfg.viewport;
+// --sizes, --zooms, --matrix (matrix.mjs): the walk, the hovers and the flash check again at each window size and
+// zoom, failing if any size fails. The layout check always runs at them (--matrix stage without).
+const MX = ['--sizes', '--zooms', '--matrix'].flatMap(k => arg(args, k, null) ? [k, arg(args, k, null)] : []);
+const SKIP_APPS = arg(args, '--skip-apps', null);
 // The recorded size and a presenter's narrower stage windows (62.5% and half): a narrower window plays other captures.
 const SIZES = [[VP.width, VP.height], [Math.round(VP.width * 0.625), Math.round(VP.height * 0.8)], [Math.round(VP.width * 0.5), Math.round(VP.height * 0.75)]];
 const items = [];
@@ -673,7 +677,7 @@ try {
     if (!want('walk')) return;
     const a = ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--jobs', String(JOBS)];
     if (QUICK) a.push(...(SCOPE.size ? ['--states', [...SCOPE].join(',')] : ['--parts', 'walk,composer']));
-    const r = await node('checks/walk.mjs', a);
+    const r = await node('checks/walk.mjs', [...a, ...MX]);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'walk', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('walk', 'Presenter walk (real mouse and keyboard)', 'fail', r.out.slice(-1500));
     add('walk', 'Presenter walk (real mouse and keyboard)', rep.pass ? 'pass' : 'fail', `${rep.summary} (walk/report.md)` + (rep.pass ? '' : '\n' + rep.failures.slice(0, 60).map(f => f.line).join('\n') + (rep.failures.length > 60 ? `\n… ${rep.failures.length - 60} more in walk/report.md` : '')));
@@ -1234,7 +1238,7 @@ try {
       if (!(flow.hoverPages || []).length) add('hovers', 'Hover states', 'warn', 'no hover captures: run scenecast record side hovers on each screen with hover cards or tooltips');
       else {
         if (QUICK && !changedHovers.size) return;
-        const r = await node('checks/hover-check.mjs', ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--no-sheet', ...(QUICK ? ['--apps', [...changedHovers].join(',')] : [])]);
+        const r = await node('checks/hover-check.mjs', ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--no-sheet', ...(QUICK ? ['--apps', [...changedHovers].join(',')] : []), ...MX]);
         let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'hovers', 'report.json'), 'utf8')); } catch (e) {}
         if (!rep) add('hovers', 'Hover states', 'fail', r.out.slice(-800));
         else {
@@ -1256,10 +1260,24 @@ try {
     if (!want('flash')) return;
     const a = ['--demo', demo.dir, '--url', URL, '--jobs', String(JOBS)];
     if (QUICK && SCOPE.size) a.push('--states', [...SCOPE].join(','));
-    const r = await node('checks/flash-check.mjs', a);
+    const r = await node('checks/flash-check.mjs', [...a, ...MX]);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'flash', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('flash', 'No flash on hover', 'fail', r.out.slice(-1500));
     add('flash', 'No flash on hover', rep.flashes.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
+  } });
+
+  tasks.push({ id: 'layout', deps: [], run: async () => {
+    // ---- layout: every screen at every window size, density and zoom (layout-check.mjs), and the window resized in
+    // the middle of the path as when her laptop is plugged into the venue's display: no card, frame, table cell or
+    // dialog cut short, no sideways scroll, the app filling the window, no popup off it or away from its control.
+    // Quick: the changed screens, at her laptop size and a 4K display, without the resize.
+    if (!want('layout')) return;
+    const a = ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--jobs', String(JOBS), ...(MX.length ? MX : ['--matrix', 'stage']), ...(SKIP_APPS ? ['--skip-apps', SKIP_APPS] : [])];
+    if (QUICK) { if (!(SCOPE && SCOPE.size)) return; a.splice(a.indexOf(MX.length ? MX[0] : '--matrix'), MX.length || 2, '--sizes', '1454x674@1.1,d3840x2160*2'); a.push('--states', [...SCOPE].join(','), '--no-resize'); }
+    const r = await node('checks/layout-check.mjs', a);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'layout', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep) return add('layout', 'Every window size and zoom', 'fail', r.out.slice(-1500));
+    add('layout', 'Every window size and zoom', rep.pass ? 'pass' : 'fail', r.out.trim().split('\n').filter(l => !/^\S.*: \d+ screens/.test(l)).slice(0, 60).join('\n'));
   } });
 
   tasks.push({ id: 'notes', deps: [], run: async () => {
@@ -1314,7 +1332,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'flash', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'flash', 'layout', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };

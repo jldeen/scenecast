@@ -33,6 +33,8 @@
 // --states limits reach and exits to those screens; --all takes every screen. Writes <out>/report.json and report.md
 // (out: .out/walk, or $REPLICA_OUT/walk). Exits 1 on any failure.
 import { chromium } from 'playwright-core';
+import { fileURLToPath } from 'node:url';
+import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cpus } from 'node:os';
@@ -42,6 +44,8 @@ import { CONTROL_SEL, scanControls, scanOpen, scanPopups, popupOff, pickControls
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
+// --sizes, --zooms, --matrix: the walk once per window size (matrix.mjs); --size: this run's.
+await perSizeMain(fileURLToPath(import.meta.url), args, demo, 'walk');
 const URL0 = arg(args, '--url', demo.url);
 const SPEED = +arg(args, '--speed', 10);
 const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
@@ -49,7 +53,7 @@ const CAP = args.includes('--no-cap') ? 0 : +arg(args, '--cap', 30);
 const PARTS = new Set(String(arg(args, '--parts', 'walk,clicker,reach,exits,composer')).split(','));
 const OUT = arg(args, '--out', join(demo.out, 'walk'));
 const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
-const VP = demo.cfg.viewport;
+const VP = sizeOf(args, demo.cfg.viewport), SIZED = args.includes('--size');
 const fileBase = new globalThis.URL(URL0).protocol === 'file:' ? new globalThis.URL('.', URL0).href : null;
 const URL = (u => { if (SPEED > 1) u.searchParams.set('speed', String(SPEED)); return u.href; })(new globalThis.URL(URL0));
 const flow = await bundleFlow(URL0);
@@ -71,7 +75,8 @@ const release = () => { const w = waiting.shift(); if (w) w(); else slots++; };
 async function withPage(fn) {
   await acquire();
   // The demo's viewport; at 1x (clicks land in CSS pixels the same at any density, and 2x draws four times the pixels).
-  const ctx = await browser.newContext({ viewport: { width: VP.width, height: VP.height }, deviceScaleFactor: 1 });
+  // At a given --size, its density and zoom, as Chrome has them.
+  const ctx = await browser.newContext(SIZED ? contextFor(VP) : { viewport: { width: VP.width, height: VP.height }, deviceScaleFactor: 1 });
   try {
     const page = await ctx.newPage();
     page.noise = [];

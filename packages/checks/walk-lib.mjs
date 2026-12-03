@@ -221,7 +221,7 @@ export function scanPopups(app) {
   const top = window.d1.doc(app), out = [];
   const docs = [[top, 0, 0]];
   for (const f of top.querySelectorAll('iframe')) { try { if (f.contentDocument && f.contentDocument.body) { const r = f.getBoundingClientRect(); docs.push([f.contentDocument, r.x, r.y]); } } catch (e) { /* another origin */ } }
-  const SEL = '[data-side][data-open], [role=menu], [role=listbox], [role=tooltip]';
+  const SEL = '[data-side][data-open], [data-popper-placement], [role=menu], [role=listbox], [role=tooltip]';
   for (const [d, ox, oy] of docs) for (const e of d.querySelectorAll(SEL)) {
     if (e.parentElement && e.parentElement.closest(SEL)) continue;
     const r = e.getBoundingClientRect(), cs = d.defaultView.getComputedStyle(e);

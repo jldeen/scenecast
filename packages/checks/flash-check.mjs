@@ -6,6 +6,8 @@
 // Triggers: controls with a popup (aria-haspopup) and controls a recorded hover belongs to (d1.hoverAt). Writes
 // .out/flash/report.json; exits 1 on any flash.
 import { chromium } from 'playwright-core';
+import { fileURLToPath } from 'node:url';
+import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cpus } from 'node:os';
@@ -15,6 +17,8 @@ import { startRecorder, stopRecorder, flashes } from './flash-lib.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
+// --sizes, --zooms, --matrix: once per window size (matrix.mjs); --size: this run's.
+await perSizeMain(fileURLToPath(import.meta.url), args, demo, 'flash');
 const URL0 = arg(args, '--url', demo.url);
 const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
 const HOLD = +arg(args, '--hold', 900);
@@ -23,7 +27,7 @@ const flow = await bundleFlow(URL0);
 const S = flow.states;
 const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
 const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback);
-const VP = demo.cfg.viewport;
+const VP = sizeOf(args, demo.cfg.viewport);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const b = await chromium.launch({ channel: process.env.REPLICA_CHROME_CHANNEL || 'chrome', headless: true });
@@ -98,7 +102,7 @@ const n = Math.max(1, Math.min(JOBS, visit.length));
 const parts = Array.from({ length: n }, () => []);
 visit.forEach((id, i) => parts[i % n].push(id));
 await Promise.all(parts.map(async list => {
-  const page = await (await b.newContext({ viewport: { width: VP.width, height: VP.height }, deviceScaleFactor: VP.dpr || 1 })).newPage();
+  const page = await (await b.newContext(contextFor(VP))).newPage();
   page.on('pageerror', e => report.errors.push(e.message));
   await page.goto(URL0); await page.waitForFunction(() => window.d1 && window.d1.state.active);
   for (const id of list) { try { await stateJob(page, id); } catch (e) { report.errors.push(`${id}: ${e.message.split('\n')[0]}`); } }

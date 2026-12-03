@@ -5,7 +5,8 @@
 // from the real gap and alignment). Also counts, for every screen of the app, which hovers find their element there.
 //   node checks/hover-check.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--only page] [--no-sheet]
 // Writes .out/hovers/report.json and hover-sheet-NN.png (real vs replica).
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
 import { chromium } from 'playwright-core';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { comparePngs } from './compare.mjs';
@@ -22,6 +23,9 @@ async function shotOf(p, clip) {
 }
 
 const demo = loadDemo(process.argv.slice(2));
+// --sizes, --zooms, --matrix: once per window size (matrix.mjs); --size: this run's.
+await perSizeMain(fileURLToPath(import.meta.url), process.argv.slice(2), demo, 'hovers');
+const SIZE = sizeOf(process.argv.slice(2), demo.cfg.viewport);
 const arg = (k, d) => argOf(process.argv.slice(2), k, d);
 const URL0 = arg('--url', demo.url);
 const ROOT = demo.dir + '/';
@@ -36,10 +40,10 @@ const APPS = (arg('--apps', '') || '').split(',').filter(Boolean);
 const SPEED = +arg('--speed', 1);
 const flow = await bundleFlow(URL0);
 const stateOf = snap => (Object.entries(flow.states).find(([, s]) => s.snap === snap) || [snap])[0];
-const VPW = demo.cfg.viewport.width, VPH = demo.cfg.viewport.height;
+const VPW = SIZE.width, VPH = SIZE.height;
 
 const b = await chromium.launch({ channel: process.env.REPLICA_CHROME_CHANNEL || 'chrome', headless: true });
-const ctx = await b.newContext({ viewport: { width: VPW, height: VPH }, deviceScaleFactor: demo.cfg.viewport.dpr });
+const ctx = await b.newContext(contextFor(SIZE));
 const p = await ctx.newPage();
 // SCENECAST_LATE_TIMERS=ms: every timer in the page runs that much late, as on a loaded runner (on Windows CI a
 // hover's 32 ms delay fired 277 ms after the pointer arrived). Proves the check doesn't depend on the machine's speed.
