@@ -355,6 +355,10 @@ fn build_with_raw(
             path.as_os_str().to_owned(),
         ));
     }
+    // SCENECAST_BUILD_TIMES: the asset resolver's own time per request kind (the engine reports its wait per kind).
+    let op_times = std::env::var_os("SCENECAST_BUILD_TIMES").is_some();
+    let mut ops: std::collections::BTreeMap<String, (u64, std::time::Duration)> =
+        Default::default();
     let mut publication_error = None;
     let mut asset_error = None;
     let mut resolver = None;
@@ -367,8 +371,11 @@ fn build_with_raw(
                 value: String,
                 inline: Option<String>,
             }
+            let started = std::time::Instant::now();
+            let mut kind = String::new();
             let response = (|| {
                 let request: Request = serde_json::from_str(request)?;
+                kind.clone_from(&request.op);
                 if resolver.is_none() {
                     resolver = Some(AssetResolver::new(&raw, &data.join(".next/assets"))?);
                 }
@@ -378,14 +385,20 @@ fn build_with_raw(
                     request.inline.as_deref(),
                 )
             })();
-            return Some(match response {
+            let reply = match response {
                 Ok(result) => serde_json::to_string(&result).expect("resolution serializes"),
                 Err(error) => {
                     let message = error.to_string();
                     asset_error = Some(error);
                     serde_json::json!({"error": message}).to_string()
                 }
-            });
+            };
+            if op_times {
+                let entry = ops.entry(kind).or_default();
+                entry.0 += 1;
+                entry.1 += started.elapsed();
+            }
+            return Some(reply);
         }
         let mode = match line {
             "SCENECAST_PUBLISH_V1" => PublishMode::Captures,
@@ -417,6 +430,9 @@ fn build_with_raw(
         Some(&mut control),
     );
     drop(base);
+    for (op, (n, t)) in &ops {
+        eprintln!("@rust-op {op} {n} {:.3}", t.as_secs_f64());
+    }
     on(BuildProgress::Stage("scrub-built"));
     // data/ as it is after the scrub (its files' hashes, redactions included): the output fingerprint, with no
     // second read.

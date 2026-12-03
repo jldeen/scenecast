@@ -34,13 +34,16 @@ flowPacks(flow, demo.cfg);
 const T0 = Date.now();
 // SCENECAST_BUILD_TIMES=1: each pass's seconds on stderr ("@pass <name> <secs>"), and the asset resolver's round trips
 // ("@ipc <count> <secs waiting>"), to see where a build's time goes.
-const PASS = process.env.SCENECAST_BUILD_TIMES ? { at: Date.now(), name: 'setup', ipc: 0, ipcMs: 0 } : null;
+const PASS = process.env.SCENECAST_BUILD_TIMES ? { at: Date.now(), name: 'setup', ipc: 0, ipcMs: 0, ops: {} } : null;
 const pass = name => {
   if (!PASS) return;
   const now = Date.now();
   process.stderr.write(`@pass ${PASS.name} ${((now - PASS.at) / 1000).toFixed(2)}\n`);
   Object.assign(PASS, { at: now, name });
-  if (!name) process.stderr.write(`@ipc ${PASS.ipc} ${(PASS.ipcMs / 1000).toFixed(2)}\n`);
+  if (!name) {
+    process.stderr.write(`@ipc ${PASS.ipc} ${(PASS.ipcMs / 1000).toFixed(2)}\n`);
+    for (const [op, o] of Object.entries(PASS.ops)) process.stderr.write(`@ipc-op ${op} ${o.n} ${(o.ms / 1000).toFixed(3)} ${o.sent} ${o.got}\n`);
+  }
 };
 const INPUTS = buildInputs({ ...demo, raw: RAW }, flow), KEY = buildKey(INPUTS);
 const MANIFEST = join(DATA, 'build.json');
@@ -68,8 +71,12 @@ const used = new Set();
 const missing = new Map();
 let assetReply = Buffer.alloc(0);
 function rustAsset(op, value, inline) {
-  const t0 = PASS ? Date.now() : 0;
-  try { return rustAssetCall(op, value, inline); } finally { if (PASS) { PASS.ipc++; PASS.ipcMs += Date.now() - t0; } }
+  if (!PASS) return rustAssetCall(op, value, inline);
+  const t0 = performance.now(), o = PASS.ops[op] = PASS.ops[op] || { n: 0, ms: 0, sent: 0, got: 0 };
+  const r = rustAssetCall(op, value, inline);
+  const ms = performance.now() - t0;
+  PASS.ipc++; PASS.ipcMs += ms; o.n++; o.ms += ms; o.sent += (value || '').length + (inline ? JSON.stringify(inline).length : 0); o.got += typeof r === 'string' ? r.length : JSON.stringify(r || '').length;
+  return r;
 }
 function rustAssetCall(op, value, inline) {
   writeFileSync(1, 'SCENECAST_ASSET_V1 ' + JSON.stringify({ op, value, inline }) + '\n');
