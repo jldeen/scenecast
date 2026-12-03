@@ -76,6 +76,28 @@ export async function guidePictures(browser, url) {
 // A frame on screen with no picture, a blank one (one colour) or a near-black one: what Jessica saw on Nov 21.
 export const blankFrames = g => g.frames.filter(f => f.shown && (!f.loaded || f.light < 10 || f.spread < 12));
 
+// ⌥N on the fixture's admin screens, which have no `next` of their own: the path clicks the result, then Esc goes back
+// to the search (a screen the path visits twice). A press during the first move waits for it to finish.
+export async function pathPresses(DEMO) {
+  const srv = await serveDemo(DEMO);
+  let b = null;
+  try {
+    b = await chromium.launch({ channel: process.env.REPLICA_CHROME_CHANNEL || 'chrome', headless: true });
+    const p = await b.newPage({ viewport: { width: 1512, height: 900 } });
+    await p.goto(srv.url); await p.waitForFunction(() => window.d1 && window.d1.go);
+    const states = await p.evaluate(async () => {
+      await window.d1.go('admin', 'admin-01-search-tools-by-name'); await window.d1.idle();
+      const at = () => window.d1.state.states.admin, seen = [at()];
+      window.d1.next();
+      for (let i = 0; i < 40 && !window.d1.state.busy; i++) await new Promise(r => setTimeout(r, 5));
+      window.d1.next();
+      for (let i = 0; i < 100 && seen.length < 3; i++) { await new Promise(r => setTimeout(r, 50)); if (at() !== seen[seen.length - 1]) seen.push(at()); }
+      return seen;
+    });
+    return [states.join() === 'admin-01-search-tools-by-name,admin-02-alpha-6,admin-01-search-tools-by-name', JSON.stringify(states)];
+  } finally { srv.stop(); if (b) await b.close().catch(() => {}); }
+}
+
 export async function presenterWalk({ DEMO, check, BIN = binary() }) {
   const run = (...a) => scenecast(BIN, DEMO, ...a);
   const notesOf = () => JSON.parse(readFileSync(join(DEMO, 'presenter', 'notes.json'), 'utf8'));
@@ -167,6 +189,7 @@ export async function presenterWalk({ DEMO, check, BIN = binary() }) {
       check('presenter: on Windows Alt+G does nothing, Ctrl+Alt+G opens the guide', altAlone === 1 && pages() === 2, JSON.stringify({ altAlone, after: pages() }));
     } finally { srv.kill(); if (b) await b.close().catch(() => {}); }
   }
+  check('presenter: ⌥N follows the recorded path, and a press during a move waits its turn', ...await pathPresses(DEMO));
   // A change to the script shows: the check says notes.json is out of date until `scenecast notes` runs.
   writeFileSync(SCRIPT, fixtureScript(flow).replace('Line two of beat 2.', 'Line two of beat 2, changed.'));
   r = await run('notes', '--check');
