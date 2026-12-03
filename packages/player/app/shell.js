@@ -172,9 +172,11 @@ function post(doc, scroll, before) {
     const src = c.getAttribute('data-d1-canvas');
     if (!src || !/^(?:(?:\/|\.\.\/)assets\/|data:image\/)/.test(src) || c.__d1drawn === src) continue;
     c.__d1drawn = src;
-    const img = new doc.defaultView.Image();
-    img.onload = () => { const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0); };
-    img.src = src;
+    // Loaded by the player's own window, not the screen's: moving on to the next screen before the picture arrives
+    // would cancel a load the screen started (a failed request), and the next screen wants the same picture.
+    const img = new Image();
+    img.onload = () => { if (!c.isConnected) return; const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0); };
+    img.src = src.startsWith('data:') ? src : new URL(src, doc.baseURI).href;
   }
   for (const el of doc.querySelectorAll('[data-d1-popover]')) { try { if (!el.matches(':popover-open')) el.showPopover(); } catch (e) {} }
   for (const el of doc.querySelectorAll('dialog[data-d1-modal]')) { try { if (!el.matches(':modal')) { el.removeAttribute('open'); el.showModal(); } } catch (e) {} }
