@@ -98,3 +98,12 @@ test('typing recorded to one place is never shared backwards', () => {
   controlsStep(f);
   assert.deepEqual(f.apps[0].shared.find(t => t.click).when, ['typed', 'answer']);
 });
+
+test('Send pairs with Enter only where the page has a Send button', () => {
+  const f = flow();
+  f.states.search = { app: 'c', snap: 'search', on: [{ enter: { sel: 'input[aria-label="Search tools by name"]' }, to: 'start' }] };
+  const pages = { typed: '<div aria-label="Message"></div><button aria-label="Send message"></button>', search: '<input aria-label="Search tools by name">' };
+  controlsStep(f, {}, { capture: snap => pages[snap] ?? null });
+  assert.ok(f.states.typed.on.some(t => t.click && t.paired === 'enter'));
+  assert.ok(!f.states.search.on.some(t => t.click));
+});

@@ -290,7 +290,8 @@ the hand edits turns it off). The recording walks each control once, on one scre
 every screen that shows them. After the hand edits, the compiler (`compile/controls.mjs`):
 
 - **pairs equivalent controls** on each screen: a recorded Enter in a field gets the form's Send button (`click`,
-  with `typedFrom` the field), a recorded Send click gets Enter in its field; a recorded `esc` gets the overlay's
+  with `typedFrom` the field) where the screen's capture has a Send button, a recorded Send click gets Enter in its
+  field; a recorded `esc` gets the overlay's
   own Close (X) button (`aria-label` exactly Close, Dismiss or Close dialog, inside a dialog, menu or popover); a
   recorded click on such a Close gets `escClose: { click, to }`, which Escape presses only while that Close is inside
   the screen's open overlay ("Close issue" is never paired). Each added transition has
@@ -315,7 +316,8 @@ no `esc`, Escape, its Close (X) and a click outside it go back to the screen it 
 before it without one; after a jump, the nearest recorded screen before it without one); a click outside a dialog on
 a control with a transition of its own (the left nav under a drawer's backdrop) does that instead. **Back** controls
 (`aria-label` Back or Go back, with nothing recorded) and the browser's Back go to the app's screen before. A click
-on a control with none of these does nothing on screen; it's listed in `d1.dead` for the checks.
+on a control with none of these does nothing, on screen or in the console; it's listed in `d1.dead` (`d1.misses`) for
+the checks.
 
 ### Overrides-only fields
 

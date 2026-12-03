@@ -170,7 +170,7 @@ export async function finishFlow(demo, flow, rec) {
   // Controls that work wherever they are (compile/controls.mjs): Enter ↔ Send and Escape ↔ Close on each screen, and
   // each recorded click and typing on every other screen of the app that shows the same control. After every edit,
   // so the hand-made transitions are shared too and a screen's own always wins.
-  controlsStep(flow, cfg);
+  controlsStep(flow, cfg, { capture: snap => captureHtml(demo, snap) });
   // Focus points (⌥F, engine/app/focus.js): the demo's focus.mjs, whose default export is the points (or a function
   // of the flow that returns them) and whose `options` export can set { zoom, pen, color }, and focus.json (written
   // by scenecast script and the editor's dots), merged in beat order. The kit's focus module loads when there are any.
@@ -195,6 +195,17 @@ export async function finishFlow(demo, flow, rec) {
   const problems = validate(flow);
   writeFileSync(demo.flowPath, JSON.stringify(flow, null, 1) + '\n');
   return { flow, problems };
+}
+
+// A screen's captured page, as built (data/snaps) or as recorded (raw/snaps), for the controls step to look in.
+function captureHtml(demo, snap) {
+  try {
+    const built = join(demo.dir, 'data', 'snaps', snap + '.html');
+    if (existsSync(built)) return readFileSync(built, 'utf8');
+    const raw = join(demo.raw, 'snaps', snap + '.json');
+    if (existsSync(raw)) { const r = JSON.parse(readFileSync(raw, 'utf8')); return (r.docs || []).map(d => d.html || '').join('\n'); }
+  } catch (e) {}
+  return null;
 }
 
 export function focusAfterEdits(points, edits, states) {

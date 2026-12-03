@@ -358,7 +358,7 @@ function resolveClick(app, doc, target, x, y) {
   if (target.closest && target.closest(BACK)) { const b = backOf(app); if (b) return { how: 'back', ...b }; }
   return null;
 }
-// Presenter-only: controls that did nothing (d1.dead, for the checks; nothing on screen).
+// Presenter-only: controls that did nothing (d1.dead, d1.misses, for the checks; nothing on screen or in the console).
 const dead = [];
 
 // ---- events --------------------------------------------------------------------------------------------------
@@ -397,7 +397,7 @@ function onClick(e, app, doc) {
     if (r && (r.how === 'exit' || r.how === 'back')) { e.preventDefault(); e.stopPropagation(); setTimeout(() => leave(app, r), 0); return; }
     if (!r) {
       const ctl = e.target.closest && e.target.closest(INTERACTIVE);
-      if (ctl) { const name = norm(ctl.getAttribute('aria-label') || ctl.innerText).slice(0, 80); dead.push({ app: app.id, state: app.state, name }); if (dead.length > 200) dead.shift(); console.debug('[d1] nothing recorded for', JSON.stringify(name), 'on', app.state); }
+      if (ctl) { const name = norm(ctl.getAttribute('aria-label') || ctl.innerText).slice(0, 80); dead.push({ app: app.id, state: app.state, name }); if (dead.length > 200) dead.shift(); }
       return;
     }
     hit = r;
@@ -1922,7 +1922,7 @@ window.d1 = {
     while (w.frameElement) { const fr = w.frameElement.getBoundingClientRect(); x += fr.x; y += fr.y; w = w.parent; }
     return { x: x + r.width / 2, y: y + r.height / 2 };
   },
-  dead,
+  dead, misses: dead,
   trail: id => (apps[id || active].trail || []).map(x => x.state),
   clicks: id => clkState(apps[id || active]).open.map(r => ({ id: r.d.id, name: r.d.name, sticky: !!r.d.sticky })),
   // What a click at a point would do: a transition, a recorded click, or nothing (with the hover off, as a click is).

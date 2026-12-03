@@ -41,7 +41,9 @@ const isClose = m => /^(close|dismiss|close dialog)$/i.test(nameOf(m));
 const goes = t => !!(t.to || t.stream || t.query);
 
 // 1. Enter ↔ Send, Escape ↔ Close, on each screen.
-export function pairEquivalents(flow) {
+// capture(snap): the screen's captured HTML (null if there's none to look in); without it, every screen is paired.
+const HAS_SEND = /aria-label="Send(?: message)?"|aria-label="Send |type="submit"/;
+export function pairEquivalents(flow, { capture } = {}) {
   const added = [];
   for (const [id, st] of Object.entries(flow.states || {})) {
     const on = st.on || [];
@@ -49,6 +51,8 @@ export function pairEquivalents(flow) {
     for (const t of on.filter(t => t.enter && goes(t))) {
       if (has('click', isSend)) continue;
       const send = findSendFor(flow, st.app, t) || SEND;
+      // Only where the page has a Send button (a search box's Enter has none).
+      if (capture && !HAS_SEND.test(capture(st.snap) || '')) continue;
       const { enter, ...rest } = t;
       on.push({ ...rest, click: send, typedFrom: enter, paired: 'enter' }); added.push(`${id}: Send → like Enter`);
     }
@@ -153,8 +157,8 @@ export function shareControls(flow) {
 export function controlsDefault(flow, cfg = {}) {
   if (flow.shareControls === undefined) flow.shareControls = !(cfg.engine && cfg.engine.shareControls === false);
 }
-export function controlsStep(flow, cfg = {}) {
+export function controlsStep(flow, cfg = {}, opts = {}) {
   controlsDefault(flow, cfg);
   if (flow.shareControls !== true) return null;
-  return { paired: pairEquivalents(flow), shared: shareControls(flow) };
+  return { paired: pairEquivalents(flow, opts), shared: shareControls(flow) };
 }
