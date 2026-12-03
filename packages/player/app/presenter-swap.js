@@ -73,8 +73,9 @@ export function presenterSwap(cfg) {
   const own = presenterForms(recorded, now, keep);
   const photos = (recorded && recorded.photos || []).filter(Boolean);
   if (!own.length && !(photos.length && now && (now.photo || now.name))) return null;
-  // Kept names first: at the same place, "Jessica Park" is matched before "Jessica", and left as it is.
-  const forms = own.length ? [...keepForms(keep), ...own] : [];
+  // Longest first, kept and presenter forms together: at the same place, "Jessica Park" (kept) is matched before
+  // "Jessica", and "Jessica Deen" before a kept "Jessica". A kept name wins a tie (the sort is stable).
+  const forms = own.length ? [...keepForms(keep), ...own].sort((x, y) => y.from.length - x.from.length) : [];
   const re = forms.length ? new RegExp(forms.map(f => f.kind === 'keep' ? `(?<![\\p{L}\\p{N}_@.])(${ws(f.from)})(?![\\p{L}\\p{N}_])` : formSource(f)).join('|'), 'giu') : null;
   const exact = forms.map(f => f.kind === 'email' ? null : new RegExp(`^${ws(f.from)}$`, 'u'));
   const photo = safePhoto(now.photo) || initialsAvatar(now.name);

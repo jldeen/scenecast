@@ -52,6 +52,9 @@ test('kept names are never swapped; a first name they share is left alone', () =
   assert.deepEqual(ambiguousForms(recorded, story.keep).map(f => f.from), ['Jessica']);
   assert.ok(!presenterForms(recorded, story.now, story.keep).some(f => f.from === 'Jessica'));
 });
+test('a kept bare first name: the presenter\'s full name is still swapped, the bare name kept', () => {
+  assert.equal(presenterSwap({ recorded, now: { name: 'Anne Krupke' }, keep: ['Jessica'] })('<p>Jessica Deen met Jessica.</p>'), '<p>Anne Krupke met Jessica.</p>');
+});
 test('a kept name with the same last name, or the same initials', () => {
   const s = presenterSwap({ recorded, now: { name: 'Anne Krupke' }, keep: ['Jordan Deen'] });
   assert.equal(s('<p>Jordan Deen met Jessica Deen. Deen left.</p><span>JD</span>'), '<p>Jordan Deen met Anne Krupke. Deen left.</p><span>JD</span>');
