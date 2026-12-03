@@ -459,6 +459,29 @@ try {
             if (got !== want) bad.push(`${id} at ${w} px: ⌥P left ${JSON.stringify(got)} in the box, not the script's ${JSON.stringify(want)}`);
           }
           await page.setViewportSize({ width: VP.width, height: VP.height });
+          // Typing is idempotent: ⌥P again on the typed screen, and coming back to it, leave exactly the script.
+          const typedTo = (st.on.find(t => t.type && t.to) || {}).to, tst = S[typedTo];
+          if (tst) {
+            await page.keyboard.press(MOD + 'KeyP'); await sleep(200);
+            await page.waitForFunction(() => !window.d1.filling, null, { timeout: 120000 }); await idle(page); n++;
+            let got = await page.evaluate(([m, a]) => window.d1.text(m, a), [st.fill[0], st.app]);
+            if (got !== want) bad.push(`${id}: ⌥P a second time left ${JSON.stringify(got)}, not the script's text`);
+            await go(page, id); await go(page, typedTo); n++;
+            const box = (tst.fill && tst.fill[0]) || st.fill[0];
+            got = await page.evaluate(([m, a]) => window.d1.text(m, a), [box, tst.app]);
+            if (got !== want) bad.push(`${typedTo}: coming back left ${JSON.stringify(got)} in the box, not the script's text`);
+            // Sending with real input: the Send button clicked with the mouse, and Enter pressed in the box, each
+            // reach the recorded next screen (a dead Send can't pass on the step runner alone).
+            for (const t of tst.on || []) {
+              const to = streamTo(t); if (!to || !(t.enter || (t.click && !t.type))) continue;
+              await go(page, typedTo); await page.evaluate(a => window.d1.activate(a), tst.app); n++;
+              const how = t.enter ? 'Enter' : 'clicking ' + JSON.stringify(t.click.sel || t.click.text);
+              if (t.enter) { await focusIn(page, t.enter, tst.app); await page.keyboard.press('Enter'); }
+              else if (!(await clickOn(page, t.click, tst.app))) { bad.push(`${typedTo}: ${how}: not on screen`); continue; }
+              const ok = await page.waitForFunction(([a, s]) => window.d1.state.states[a] === s, [tst.app, to], { timeout: 120000, polling: 250 }).then(() => true, () => false);
+              if (!ok) bad.push(`${typedTo}: ${how} left the replica on ${await stateOf(page, tst.app)}, not ${to}`);
+            }
+          }
         }
         for (const t of st.on || []) {
           if (!(t.click && t.typedFrom) || !st.typedOf && !Object.values(S).some(x => (x.on || []).some(y => y.type && y.to === id))) continue;
