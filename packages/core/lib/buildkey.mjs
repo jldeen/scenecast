@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { at } from './at.mjs';
 import { editSig } from './edits.mjs';
-import { activePacks } from '@stuntdouble/apps/index.mjs';
+import { activePacks, packsForDemo } from '@stuntdouble/apps/index.mjs';
 import { htmlPasses, packPath } from '@stuntdouble/apps/build.mjs';
 
 const sha = s => createHash('sha256').update(s).digest('hex').slice(0, 16);
@@ -67,7 +67,9 @@ export function buildInputs(demo, flow) {
   const parts = flowParts(flow);
   const vendor = sha((flow.clickPages || []).flatMap(c => c.vendorCss || []).map(f => { try { return readFileSync(packPath(f) || join(demo.dir, f), 'utf8'); } catch (e) { return f + ':missing'; } }).join('\u0000'));
   // The app packs' build rules, attributes to strip and CSS repairs (packages/apps, and private packs).
-  const packs = sha(JSON.stringify(htmlPasses(activePacks(demo.cfg), { off: ((demo.cfg && demo.cfg.packs) || {}).offRules })));
+  const active = activePacks(demo.cfg);
+  // Which pack each app uses too (apps[].pack, its url or match): its rules run on the app's streams, hovers and clicks.
+  const packs = sha(JSON.stringify([htmlPasses(active, { off: ((demo.cfg && demo.cfg.packs) || {}).offRules }), Object.entries(packsForDemo(demo.cfg || {}, active)).map(([app, p]) => [app, p.id])]));
   // demo.json build.hook and build.hookFiles: the demo's own text pass (capture/process.mjs) and what it reads.
   const B = (demo.cfg && demo.cfg.build) || {};
   const hook = B.hook ? sha([B.hook, ...(B.hookFiles || [])].map(f => { try { return readFileSync(join(demo.dir, f), 'utf8'); } catch (e) { return f + ':missing'; } }).join('\u0000')) : undefined;
