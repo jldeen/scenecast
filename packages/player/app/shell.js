@@ -2128,7 +2128,13 @@ async function next(app) {
   if (!n) return;
   const doc = app.iframe.contentDocument;
   if (n.app) return activate(n.app);
-  if (n.click) { const el = findEl(doc, n.click); if (el) el.click(); return; }
+  // A click moves the focus off the field she typed in (a mouse click would), so its ring doesn't stay for the next step.
+  if (n.click) {
+    const el = findEl(doc, n.click); if (!el) return;
+    const a = el.ownerDocument.activeElement;
+    if (a && a !== el.ownerDocument.body && a !== el && !el.contains(a) && a.blur) a.blur();
+    el.click(); return;
+  }
   if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.to) { run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.type) {
