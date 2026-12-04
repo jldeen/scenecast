@@ -674,7 +674,7 @@ function onKey(e, app, doc) {
     if (/^Digit\d$/.test(c)) jump(+c.slice(5));
     else if (c === 'ArrowRight') switchApp(1);
     else if (c === 'ArrowLeft') switchApp(-1);
-    else if (APP_KEYS[c]) activate(APP_KEYS[c]);
+    else if (APP_KEYS[c]) { nextOff(); activate(APP_KEYS[c]); }
     else if (c === 'KeyP') { const d = app && app.iframe.contentDocument, a = d && d.activeElement; const ta = d && ((a && a !== d.body && typeAlongOf(app, a, d)) || scriptFor(app, null, d)); if (ta) void typeAlong(app, ta); else fill(app); }
     else if (c === 'KeyN') next(app);
     else handled = false;
@@ -2243,7 +2243,7 @@ function activate(id) {
   autofocus(apps[id]);
   syncChrome();
 }
-function switchApp(d) { activate(order[(order.indexOf(active) + d + order.length) % order.length]); }
+function switchApp(d) { nextOff(); activate(order[(order.indexOf(active) + d + order.length) % order.length]); }
 
 async function loadApp(app, stateId) {
   hvClear(app); clkClear(app);
@@ -2266,13 +2266,16 @@ async function jump(n) {
   const b = flow.beats[n];
   if (!b) return;
   const my = ++gen;
-  { const i = (flow.path || []).findIndex(s => s.checkpoint === b.states[b.active]); pathAt = n === 0 || i < 0 ? 0 : i; }
+  // The beat's place on the path: loading the other apps moves it to their screens, so it's set again after.
+  const at = (() => { const i = (flow.path || []).findIndex(s => s.checkpoint === b.states[b.active]); return n === 0 || i < 0 ? 0 : i; })();
+  pathAt = at;
+  nextOff();
   for (const h of hooks.jump) h(n);
   busy++;
   try {
     clearTimeout(hoverTimer);
     await Promise.all(order.map(id => loadApp(apps[id], b.states[id])));
-    if (gen === my) activate(b.active);
+    if (gen === my) { pathAt = at; activate(b.active); }
   } catch (e) { note(e); } finally { busy--; }
 }
 
@@ -2356,12 +2359,14 @@ function pathNext(app) {
   if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
   return null;
 }
-// ⌥N presses while a step is still under way wait their turn (at most 3), instead of being dropped.
+// ⌥N presses while a step is still under way (or text is still being typed) wait their turn (at most 3), instead of
+// being dropped. A jump or a switch she makes drops them: they were for where she was.
 let nextQueued = 0, nextTimer = null;
+function nextOff() { nextQueued = 0; if (nextTimer) { clearInterval(nextTimer); nextTimer = null; } }
 async function next(app) {
-  if (busy) {
+  if (busy || app.filling) {
     nextQueued = Math.min(3, nextQueued + 1);
-    if (!nextTimer) nextTimer = setInterval(() => { if (busy) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
+    if (!nextTimer) nextTimer = setInterval(() => { if (busy || (apps[active] && apps[active].filling)) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
     return;
   }
   const st = S[app.state] || {};
