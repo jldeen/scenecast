@@ -7,6 +7,17 @@
 // Every resource URL becomes a "d1res://N" token; urls[N] is its absolute URL, so the capture driver can fetch it
 // and the processor can point it at a local asset. Child frames marked data-d1-frame="K" become "d1frame://K".
 // opts: { body: true } serializes only <body> (streaming frames); { css: false } leaves <style> bodies empty.
+// { ids: true } (checkpoint recording, record.mode "checkpoints") also writes, for the replica to act on what was
+// captured rather than guess it:
+//   data-sdn="N"           each element's id for this recording, the same for the same live node in every capture of
+//                          this document (window.__sdIdOf): a recorded click names the node it hit, not a selector
+//   data-sd-anchor="…"     an overlay a script placed (a menu, a list, a tooltip) right by the control last used
+//                          (window.__sdLastAct): that control's id and the overlay's offsets from it, so the replica
+//                          keeps it on its control at any window size
+//   data-sd-fit="…"        geometry a script fitted to its container for this window (a pan-and-zoom map's view, a
+//                          chart drawn at its container's width): the container's size then, so the replica fits it
+//                          again to the container it has
+// and keeps the set of elements written (window.__sdSeen) for the recorder's page half.
 // An element marked data-d1-leaveout (reset.md's Leave out, leave-out-page.js) is left out, with all that's in it.
 async (opts) => {
   opts = opts || {};
@@ -80,6 +91,48 @@ async (opts) => {
   const custom = new Set();
   const pending = [];
   let nodes = 0;
+  // Checkpoint ids (opts.ids). The id function is shared with the recorder's page half (recorder-page.js).
+  const IDS = !!opts.ids;
+  if (IDS && !window.__sdIdOf) { const ids = new WeakMap(); let n = 0; window.__sdIdOf = el => { let i = ids.get(el); if (!i) { i = ++n; ids.set(el, i); } return i; }; }
+  const seen = IDS && !opts.body && !opts.parts ? new WeakSet() : null;
+  const POPUP = '[role=menu],[role=listbox],[role=tooltip],[role=dialog],[role=tree],[role=grid][aria-label]';
+  const act = IDS && window.__sdLastAct && window.__sdLastAct.isConnected && window.__sdLastAct.ownerDocument === doc ? window.__sdLastAct : null;
+  const actRect = act ? act.getBoundingClientRect() : null;
+  const px = v => { const m = /^(-?[\d.]+)px$/.exec(v || ''); return m ? +m[1] : null; };
+  // An overlay a script placed by the control last used: positioned, a popup (or holding one), beside it, not over it.
+  const anchorOf = el => {
+    if (!act || el === act || el.contains(act) || act.contains(el)) return '';
+    const st = el.style;
+    if (!(st.top || st.left || st.right || st.bottom || st.transform || st.inset || st.translate)) return '';
+    const pos = getComputedStyle(el).position;
+    if (pos !== 'fixed' && pos !== 'absolute') return '';
+    if (!(el.matches(POPUP) || el.querySelector(POPUP))) return '';
+    const r = el.getBoundingClientRect(), t = actRect;
+    if (r.width < 8 || r.height < 8) return '';
+    if (r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top) return '';
+    if (Math.max(r.top - t.bottom, t.top - r.bottom, r.left - t.right, t.left - r.right) > 32) return '';
+    const n = x => Math.round(x * 10) / 10;
+    return ' data-sd-anchor="' + [window.__sdIdOf(act), n(r.left - t.left), n(r.top - t.top), n(r.right - t.right), n(t.width), n(t.height)].join(' ') + '"';
+  };
+  // Geometry a script fitted to its container: a "world" (inline px width and height, moved and scaled by an inline
+  // transform) inside a pane that clips it, or a chart drawn at its container's width (an <svg> or <canvas> as wide).
+  const fitOf = el => {
+    const tag = el.localName;
+    if (tag === 'svg' || tag === 'canvas') {
+      const w = tag === 'svg' ? px(el.getAttribute('width') + 'px') : el.width / (devicePixelRatio || 1);
+      const p = el.parentElement;
+      if (!w || w < 120 || !p || el.closest('button,a')) return '';
+      const cw = p.clientWidth;
+      return Math.abs(cw - el.getBoundingClientRect().width) <= 2 ? ' data-sd-fit="' + cw + ' ' + p.clientHeight + ' box"' : '';
+    }
+    const st = el.style;
+    if (!/scale|matrix/.test(st.transform || '') || px(st.width) === null || px(st.height) === null) return '';
+    for (let a = el.parentElement, up = 1; a && up <= 3; a = a.parentElement, up++) {
+      const o = getComputedStyle(a);
+      if (/hidden|clip|auto|scroll/.test(o.overflowX + o.overflowY)) return a.clientWidth > 40 && a.clientHeight > 40 ? ' data-sd-fit="' + a.clientWidth + ' ' + a.clientHeight + ' world ' + up + '"' : '';
+    }
+    return '';
+  };
 
   const adopted = root => {
     let s = '';
@@ -92,6 +145,7 @@ async (opts) => {
   const attrs = (el) => {
     const tag = el.localName;
     let s = '';
+    if (IDS) { s = ' data-sdn="' + window.__sdIdOf(el) + '"'; if (seen) seen.add(el); try { s += anchorOf(el) + fitOf(el); } catch (e) {} }
     const isInput = tag === 'input';
     const urlAttrs = URL_ATTRS[tag] || [];
     for (const a of el.attributes) {
@@ -198,6 +252,7 @@ async (opts) => {
   };
 
   const html = doc.documentElement;
+  const finish = () => { if (seen) window.__sdSeen = seen; };
   // { parts: selector }: only those elements (the hover audit's new or changed parts), with their resources.
   if (opts.parts) {
     const parts = [...doc.querySelectorAll(opts.parts)].map(e => ser(e, !!(e.parentElement && e.parentElement.closest('svg')) && e.localName !== 'foreignObject'));
@@ -222,6 +277,7 @@ async (opts) => {
   const fontFiles = opts.body ? [] : [...new Set(performance.getEntriesByType('resource').map(e => e.name).filter(u => /\.(woff2?|ttf|otf)([?#]|$)/i.test(u)))];
   for (const u of fontFiles) tok(u);
   await blobs();
+  finish();
   const se = doc.scrollingElement || html;
   return {
     html: out,

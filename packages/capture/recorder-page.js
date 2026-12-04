@@ -7,10 +7,15 @@
 // While the driver is capturing (busy), clicks and Enter are held back, so every captured state is the page as it
 // settled. Enter in a field is always held back: the driver captures the typed state first, then presses Enter
 // itself (pass), so the replica has the screen with the text in the box and the screen after it.
+// opts.ids (checkpoint recording): each matcher also names its node by its id (sdn, the same id the serializer
+// writes on it), the control last used is kept for the serializer's overlay anchors, and a click on something the
+// last capture of this page didn't have (it came after the screen was saved) is held back like a typed one: the
+// driver saves the screen as she saw it first (stale), then clicks for real.
 (opts) => {
   if (window.__rkrec) { Object.assign(window.__rkrec.opts, opts || {}); return 'ok'; }
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const R = { q: [], busy: false, pass: 0, dirty: false, opts: opts || {}, seq: 0, lastMut: Date.now(), mut: 0 };
+  if (!window.__sdIdOf) { const ids = new WeakMap(); let n = 0; window.__sdIdOf = el => { let i = ids.get(el); if (!i) { i = ++n; ids.set(el, i); } return i; }; }
   // The queue survives a same-origin navigation (a click that loads a new page).
   try { const s = sessionStorage.getItem('__rkq'); if (s) R.q = JSON.parse(s) || []; } catch (e) {}
   const save = () => { try { sessionStorage.setItem('__rkq', JSON.stringify(R.q)); } catch (e) {} };
@@ -98,6 +103,7 @@
   }
   function describe(m, el) {
     const r = el.getBoundingClientRect();
+    if (R.opts.ids) m = { ...m, sdn: window.__sdIdOf(el) };
     return { m, desc: norm(el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.innerText || el.localName).slice(0, 60), rect: { x: r.x, y: r.y, w: r.width, h: r.height }, tag: el.localName };
   }
   const ownerOf = t => { if (!t || t.nodeType !== 1) t = t && t.parentElement; if (!t) return null; const f = fieldOf(t); if (f && isField(f)) return f; return t.closest(OWNER) || t; };
@@ -163,11 +169,14 @@
   // captures the typed screen, then clicks at the same place itself (pass).
   const hold = e => { e.preventDefault(); e.stopImmediatePropagation(); };
   let down = null, held = null;
+  // A field's own click only puts the cursor there (typing makes the next screen): it's never held for this.
+  const stale = o => !!(R.opts.ids && o && window.__sdSeen && !window.__sdSeen.has(o) && !(isField(o) && !opensList(o)));
   on('pointerdown', e => {
     if (R.pass > 0) { down = null; return; }
     if (R.busy) { hold(e); push({ kind: 'blocked', what: 'click' }); down = null; return; }
     if (R.dirty) { hold(e); held = { x: e.clientX, y: e.clientY }; down = null; return; }
     const o = ownerOf(e.target);
+    if (stale(o)) { hold(e); held = { x: e.clientX, y: e.clientY, stale: true }; down = null; return; }
     down = { x: e.clientX, y: e.clientY, spec: o ? specOf(o) : null, field: isField(o) && !opensList(o), opens: opensList(o), moved: 0 };
   }, true);
   // Where the pointer is (the capture parks it in a corner, and puts it back if that changed the screen).
@@ -179,11 +188,12 @@
   on('mousedown', e => { if (!R.pass && (R.busy || held)) hold(e); }, true);
   on('mouseup', e => { if (!R.pass && (R.busy || held)) hold(e); }, true);
   on('click', e => {
-    if (R.pass > 0) { R.pass--; return; }
+    if (R.pass > 0) { R.pass--; const o = ownerOf(e.target); if (o) window.__sdLastAct = o; return; }
     if (R.busy) { hold(e); return; }
-    if (held) { hold(e); const s = R.specAt(held.x, held.y); if (s) push({ kind: 'click', spec: s, x: held.x, y: held.y, held: true, field: s.field, opens: s.opens }); held = null; return; }
+    if (held) { hold(e); const s = R.specAt(held.x, held.y); if (s) push({ kind: 'click', spec: s, x: held.x, y: held.y, held: true, stale: held.stale || undefined, field: s.field, opens: s.opens }); held = null; return; }
     if (down && down.dragged) { down = null; return; }
     const o = ownerOf(e.target);
+    if (o) window.__sdLastAct = o;
     const spec = (down && down.spec) || (o ? specOf(o) : null);
     if (spec) push({ kind: 'click', spec, x: e.clientX, y: e.clientY, field: down ? down.field : isField(o) && !opensList(o), opens: (down ? down.opens : opensList(o)) || undefined });
     down = null;
@@ -198,6 +208,7 @@
     push(ev);
   }, true);
   on('keydown', e => {
+    if (e.key === 'Enter' || e.key === 'Escape') window.__sdLastAct = document.activeElement && document.activeElement !== document.body ? document.activeElement : window.__sdLastAct;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.altKey && !e.metaKey && !e.ctrlKey) {
       const f = fieldOf(e.target);
       if (!f || !isField(f) || f.localName === 'textarea' && R.opts.textareaEnter === false) return;

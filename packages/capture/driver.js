@@ -237,20 +237,41 @@ async function cleanFor(p, id = '') {
   if (blurred) { await poll(100); if ((await look()) !== seen) { await refocus(); await poll(150); blurred = false; } }
   return async () => { if (bars) await hideBars(p, false); if (blurred) await refocus(); if (parked) await p.mouse.move(was.x, was.y).catch(() => {}); for (const f of done) await frameEval(p, f, () => { for (const s of document.querySelectorAll('style[data-sc-clean]')) s.remove(); }, undefined, 3000, { noContext: 'skip' }).catch(() => {}); };
 }
+// A checkpoint's identity (opts.ids): its documents as written, without the recording's own ids and marks, which
+// differ between captures of the same screen. Two FNV-1a hashes and the length.
+const ckHash = docs => {
+  let a = 2166136261, b = 0x811c9dc5 ^ 0x5bd1e995, n = 0;
+  for (const d of docs) {
+    const t = d.key + '\u0001' + d.html.replace(/ data-sd(?:n|-anchor|-fit)="[^"]*"/g, '');
+    n += t.length;
+    for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 16777619) ^ (b >>> 13); }
+  }
+  return (a >>> 0).toString(16) + (b >>> 0).toString(16) + ':' + n;
+};
 async function snap(p, id, opts = {}) {
   const t0 = Date.now();
+  // opts.ids (checkpoint recording): the shot is sent only once the screen is known to be a new one (opts.known).
+  let shot = null;
   if (opts.shot !== false) {
     const undo = opts.clean ? await cleanFor(p, id) : null;
-    try { const b = await p.screenshot({ timeout: 60000 }); await post('/shot', { id, b64: b.toString('base64') }); } finally { if (undo) await undo(); }
+    try { shot = await p.screenshot({ timeout: 60000 }); if (!opts.ids) await post('/shot', { id, b64: shot.toString('base64') }); } finally { if (undo) await undo(); }
   }
   const keys = await frameKeys(p);
   await exposeShadow(p).catch(e => rlog(`snap ${id}: closed shadow roots: ${e.message}`));
   const docs = [];
   for (const [f, key] of [[p.mainFrame(), 'main'], ...keys]) {
     try {
-      const r = await frameEval(p, f, SERX({}), undefined, f === p.mainFrame() ? 120000 : 20000, { noContext: 'blank' });
+      const r = await frameEval(p, f, SERX(opts.ids ? { ids: true } : {}), undefined, f === p.mainFrame() ? 120000 : 20000, { noContext: 'blank' });
       docs.push({ key, parent: f === p.mainFrame() ? null : (keys.get(f.parentFrame()) || 'main'), frameUrl: f.url(), frame: f, ...r });
     } catch (e) { await rlog(`snap ${id}: frame ${key} failed: ${e.message}`); }
+  }
+  let hash = null;
+  if (opts.ids) {
+    hash = ckHash(docs);
+    // The same screen as one already saved (or the one it started from): nothing is sent, and it's named.
+    const same = opts.known ? opts.known(hash) : null;
+    if (same) return { id, same, hash, ms: Date.now() - t0 };
+    if (shot) await post('/shot', { id, b64: shot.toString('base64') });
   }
   const stats = await fetchResources(p, docs);
   const out = docs.map(d => { const { frame, ...rest } = d; return rest; });
@@ -260,7 +281,7 @@ async function snap(p, id, opts = {}) {
   let sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 });
   for (let i = 1; sent.error && i <= 2; i++) { await rlog(`snap ${id}: not saved (${String(sent.error).slice(0, 120)}); again`); await poll(1000 * i); sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 }); }
   if (sent.error) throw new Error(`snap ${id} wasn't saved: ${String(sent.error).slice(0, 200)}`);
-  return { id, docs: out.map(d => `${d.key} ${Math.round(d.html.length / 1024)}KB ${d.urls.length} urls`), stats: { ...stats, failed: stats.failed.slice(0, 20) }, ms: Date.now() - t0 };
+  return { id, hash, docs: out.map(d => `${d.key} ${Math.round(d.html.length / 1024)}KB ${d.urls.length} urls`), stats: { ...stats, failed: stats.failed.slice(0, 20) }, ms: Date.now() - t0 };
 }
 
 // Streaming frames: <body> only (CSS comes from the final snapshot), every everyMs until it's done or maxS.

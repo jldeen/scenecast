@@ -67,6 +67,9 @@ export function loadDemo(dirOrArgs) {
   const dir = typeof dirOrArgs === 'string' ? resolve(dirOrArgs) : findDemoDir(dirOrArgs);
   const cfg = JSON.parse(readFileSync(join(dir, 'demo.json'), 'utf8'));
   const c = { ...DEFAULTS, ...cfg, viewport: { ...DEFAULTS.viewport, ...(cfg.viewport || {}) }, chrome: { ...DEFAULTS.chrome, ...(cfg.chrome || {}) }, record: { ...DEFAULTS.record, ...(cfg.record || {}) } };
+  // Checkpoint recording (docs/recorder.md): "recorder": "checkpoints" is the capture browser, recording what she does
+  // and nothing else (record.mode "checkpoints", which also works on its own in the extension).
+  if (c.recorder === 'checkpoints') { c.recorder = 'capture'; c.record = { ...c.record, mode: 'checkpoints' }; }
   // Recording in the capture browser: its profile's own settings (~/.stuntdouble/capture/<profile>.json: the tenant
   // it's signed in to, its account, the guard's extra allow entries) fill in what demo.json's capture leaves out, so a
   // demo made in the app records as one set up by hand. They name a tenant: they live with the profile, never here.

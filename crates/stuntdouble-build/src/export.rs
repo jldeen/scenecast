@@ -342,6 +342,10 @@ fn export_into(bundle: &Path, output: &Path, manifest: &BundleManifest) -> Resul
             include_bytes!("../../../packages/player/app/select.js").as_slice(),
         ),
         (
+            "app/checkpoints.js",
+            include_bytes!("../../../packages/player/app/checkpoints.js").as_slice(),
+        ),
+        (
             "app/morph.js",
             include_bytes!("../../../packages/player/app/morph.js").as_slice(),
         ),

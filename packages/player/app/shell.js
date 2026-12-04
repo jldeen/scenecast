@@ -8,6 +8,7 @@ import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
 import { presenterSwap, presenterNow, presenterCookie, swapTargets } from './presenter-swap.js';
 import { relaxSel, layoutOnlyOp, cssNotOnPage } from './select.js';
+import { placeCheckpoint, sdnUp, bySdn } from './checkpoints.js';
 
 const baseUrl = new URL('.', location.href);
 const local = path => new URL(path.replace(/^\//, ''), baseUrl).href;
@@ -209,6 +210,9 @@ function nearRect(el, rc) {
   return (Math.abs(r.x - rc.x) <= 4 && Math.abs(r.y - rc.y) <= 4) || Math.hypot(r.x + r.width / 2 - rc.x - rc.w / 2, r.y + r.height / 2 - rc.y - rc.h / 2) <= 24;
 }
 function findEl(doc, m) {
+  // A checkpoint recording's control names its node (sdn): that node, on its own document. Words only when the
+  // screen doesn't have it.
+  if (m.sdn !== undefined) for (const d of docsOf(doc)) { if ((frameKeyOf(d) || null) !== (m.frame || null)) continue; const e = bySdn(d, m.sdn); if (e) return e; }
   for (const d of docsOf(doc)) {
     if (m.frame !== undefined && frameKeyOf(d) !== m.frame) continue;
     const els = [...d.querySelectorAll(relaxSel(m.sel) || '*')].filter(e => matches(e, m));
@@ -237,7 +241,9 @@ function findTransition(app, kind, target, doc) {
   for (const t of transitions(app, kind)) {
     if ((t[kind].frame || null) !== fk) continue;
     if (t.when && !t.when.includes(app.state)) continue;
-    const el = matchUp(target, t[kind]);
+    const bySdnHit = t[kind].sdn !== undefined ? sdnUp(target, t[kind].sdn, doc) : undefined;
+    if (bySdnHit === null) continue;
+    const el = bySdnHit || matchUp(target, t[kind]);
     if (el && t[kind].nth !== undefined && findEl(doc, t[kind]) !== el) continue;
     if (el) return { t, el };
   }
@@ -1252,6 +1258,8 @@ function applyLayout(app) {
     el.style.transform = `translate3d(${x}px, ${ab.bottom + (r.gap || 0)}px, 0px)`;
     if (r.arrow) { const ar = el.querySelector(r.arrow); if (ar) ar.style.left = (ab.left + ab.width / 2 - x - r.arrowHalf) + 'px'; }
   }
+  // Checkpoint recordings: script geometry fitted again, overlays back on their controls (checkpoints.js).
+  for (const d of docsOf(doc)) placeCheckpoint(d);
   // Last: what the passes above changed can change a row's height.
   for (const d of docsOf(doc)) restackRows(d);
 }
@@ -1595,6 +1603,8 @@ function pathNext(app) {
   if (s.app && s.app !== app.id) return { app: s.app };
   if (s.click) return { click: s.click };
   if (s.enter) return { enter: s.enter };
+  // Text typed in a field: ⌥N types the screen's scripted text there, as ⌥P does.
+  if (s.type) return { type: s.type };
   if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
   return null;
 }
@@ -1613,6 +1623,7 @@ async function next(app) {
   if (n.app) return activate(n.app);
   if (n.click) { const el = findEl(doc, n.click); if (el) el.click(); return; }
   if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
+  if (n.type) { await fill(app); return; }
   if (n.to) { run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
 }

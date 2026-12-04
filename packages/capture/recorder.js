@@ -8,6 +8,11 @@
 // a stream (its frames replay at their real times); anything quicker is a plain move to the next state. A screen
 // that's the same as one already captured (same text, same open/selected/checked controls, same field values)
 // reuses that state, so closing a pane goes back to the screen before it.
+// Checkpoint recording (record.mode "checkpoints", docs/recorder.md): what she does and nothing else. No side states
+// are swept and nothing is reached again in another window; a step's screen is saved once the page is quiet (no change,
+// request or animation for quietMs, nothing busy); a screen is the same as one already saved only if its documents are
+// (the serializer's output, its ids aside: ckHash), never by its words; each recorded control names the node it hit
+// (sdn); and a click on something the last save of the page didn't have saves the page as she saw it first.
 // Side paths (recordSide): hovers (the hover audit), zoom (the page at other browser zooms), list (every row of a
 // virtualized list). recordStop posts the recording to the receiver (recording.json in the raw folder); the kit's
 // compile/flow.mjs turns it into flow.json.
@@ -264,20 +269,26 @@ async function recPutBackOff(A, state, after, want, d, first, fix, now, pic) {
   REC.notes.push(`${state}: after its ${after}, the screen wasn't as saved (${first}) and a reload didn't put it back: the take stopped before its next save`);
   return false;
 }
-async function recAddState(A, id, sig) {
+// known (checkpoint recording): a function from a screen's hash to a state it's the same as; then nothing is saved and
+// { same } comes back.
+async function recAddState(A, id, sig, known = null) {
   const tSnap = Date.now();
+  const CK = REC.opts.mode === 'checkpoints';
+  let saved = null;
   // A screen that couldn't be saved stops the saving: the browser is on it, the recording isn't, and anything recorded
   // from here would start from the wrong screen.
-  try { await H.snap(A.page, id, { clean: true }); } catch (e) {
+  try { saved = await H.snap(A.page, id, { clean: true, ...(CK ? { ids: true, known } : {}) }); } catch (e) {
     if (!REC.lost && !REC.unrestored) { REC.lost = { state: id, why: String(e.message || e).slice(0, 200) }; REC.notes.push(`${id}: its capture wasn't saved (${REC.lost.why}): the take stopped saving there`); rlogr(`${id}: not saved; nothing more is saved`); }
     throw e;
   }
+  if (saved && saved.same) { REC.time.capture += Date.now() - tSnap; return { same: saved.same, hash: saved.hash }; }
   (REC.openFp = REC.openFp || {})[id] = await A.page.mainFrame().evaluate(OPEN_STATE).catch(() => null);
   // Quick record: where the screen is and its words, for the background window to tell it got there.
   if (REC.quick) REC.quick.look[id] = { href: (REC.openFp[id] || {}).href || A.page.url(), text: await A.page.mainFrame().evaluate(QUICK_TEXT).catch(() => '') };
   REC.time.capture += Date.now() - tSnap;
   const meta = await A.page.mainFrame().evaluate(() => ({ title: document.title, cs: window.__rkrec ? window.__rkrec.colorScheme() : null })).catch(() => ({}));
   const st = { app: A.id, snap: id, sig: sig || await recSig(A.page), title: meta.title, on: [] };
+  if (CK && saved && saved.hash) { st.hash = saved.hash; (REC.hashes[A.id] = REC.hashes[A.id] || new Map()).set(saved.hash, id); }
   const focus = await recFocus(A.page);
   if (focus) st.focus = focus;
   // Light or dark, it's recorded as it looks; demo.json "theme" only says when a screen doesn't match it.
@@ -292,8 +303,44 @@ function recOn(from, t) {
   const st = REC.states[from];
   const key = JSON.stringify({ ...t, to: undefined, stream: undefined, empty: undefined });
   const same = st.on.findIndex(x => JSON.stringify({ ...x, to: undefined, stream: undefined, empty: undefined }) === key);
-  if (same >= 0) { if (JSON.stringify(st.on[same]) !== JSON.stringify(t)) REC.notes.push(`${from}: ${Object.keys(t)[0]} on ${JSON.stringify(Object.values(t)[0]).slice(0, 80)} went somewhere else the second time; the first is kept`); return; }
+  if (same >= 0) { if (JSON.stringify(st.on[same]) !== JSON.stringify(t)) REC.notes.push(`${from}: ${Object.keys(t)[0]} on ${JSON.stringify(Object.values(t)[0]).slice(0, 80)} went somewhere else the second time; the first is kept`); return null; }
   st.on.push(t);
+  return t;
+}
+// Checkpoint recording: the step that led to an app's screen, so a screen saved again as she saw it (recRefresh) is
+// where that step lands. t: the transition kept (null when an earlier one was kept), esc: the screen whose Escape it is.
+const recLanded = (A, step) => { (REC.lastStep = REC.lastStep || {})[A.id] = { ...step, path: REC.path[REC.path.length - 1] }; };
+// A click on something the screen's save doesn't have (it came after the save: late content, a toast, a list that
+// filled in): the page is saved again as she saw it, before the click. The screen the last step made, and only that
+// step's, is saved again in place; another one that's the same is used; else a new screen, and the step lands on it.
+async function recRefresh(A) {
+  const cur = REC.states[A.state];
+  if (!cur || cur.typedOf) return;
+  const fresh = (REC.fresh || {})[A.id] === A.state;
+  const id = fresh ? A.state : recUniq(`${A.state}-now`);
+  const keep = { on: cur.on, esc: cur.esc, fill: cur.fill, focus: cur.focus };
+  await recSetBusy(A.page, true);
+  try {
+    const r = await recAddState(A, id, null, h => h === cur.hash ? A.state : fresh ? null : (REC.hashes[A.id] || new Map()).get(h));
+    if (r.same === A.state) return;
+    if (fresh && !r.same) {
+      for (const [h, v] of REC.hashes[A.id]) if (v === id && h !== REC.states[id].hash) REC.hashes[A.id].delete(h);
+      Object.assign(REC.states[id], Object.fromEntries(Object.entries(keep).filter(([, v]) => v !== undefined)));
+      return rlogr(`${id}: saved again, as it was when she clicked`);
+    }
+    const to = r.same || id, step = (REC.lastStep || {})[A.id];
+    const i = REC.path.map(s => s.checkpoint).lastIndexOf(A.state);
+    if (!step || i < 0 || REC.path[i] !== step.path || (!step.t && !step.esc)) { REC.notes.push(`${A.state}: it changed after it was saved, and the step that led to it can't land on ${to}; the replica has it as saved`); return; }
+    if (step.esc) REC.states[step.esc].esc = to;
+    else if (step.t.stream) REC.streams[step.t.stream].to = to;
+    else step.t.to = to;
+    REC.path[i].checkpoint = to;
+    const beat = REC.beats[REC.beats.length - 1];
+    if (beat && beat.states[A.id] === A.state) beat.states[A.id] = to;
+    rlogr(`${A.state}: changed after it was saved; its step lands on ${to}`);
+    A.state = to;
+    REC.fresh[A.id] = r.same ? null : to;
+  } finally { await recSetBusy(A.page, false); }
 }
 function recBeat(label) {
   const b = { label, active: REC.active, states: Object.fromEntries(REC.apps.map(a => [a.id, a.state])) };
@@ -335,6 +382,7 @@ async function recTyped(A) {
   REC.states[id].on.push({ type: T.spec, empty: A.state });
   REC.states[id].typedOf = { key, base: A.state, spec: T.spec };
   REC.path.push({ type: T.spec, text: T.value, checkpoint: id });
+  if (REC.fresh) REC.fresh[A.id] = null;
   recTl('typed', tTyped, { app: A.id, state: id });
   recStep(A, { kind: 'type', spec: T.spec, text: T.value, from: A.state, to: id });
   A.state = id;
@@ -342,7 +390,7 @@ async function recTyped(A) {
 }
 // What an action changed. trigger() does the action (Enter, a held-back click); without one it already happened.
 async function recCapture(A, ev, trigger) {
-  const p = A.page, o = REC.opts;
+  const p = A.page, o = REC.opts, CK = o.mode === 'checkpoints';
   const from = REC.states[A.state];
   await recSetBusy(p, true);
   const name = `s${String(++REC.seq).padStart(3, '0')}`;
@@ -378,6 +426,9 @@ async function recCapture(A, ev, trigger) {
     if (s !== sig) { sig = s; since = now; if (first === null) first = now - t0; last = now - t0; }
     if (now - t0 > o.maxS * 1000) { REC.notes.push(`${A.state}: still changing after ${o.maxS} s; captured as it was`); break; }
     const busy = await recBusyNow(p);
+    // Checkpoint recording: settled once nothing is busy and the page is quiet (no change in its markup, no request,
+    // no animation that ends) for quietMs.
+    if (CK) { if (!busy && now - t0 >= (o.minMs || 300) && now - lastHtml >= o.quietMs && now - since >= o.quietMs && await isQuiet(p, o.quietMs)) break; continue; }
     // Settled: text and controls unchanged for settleMs, nothing busy, and the markup quiet too (or long enough
     // that what still moves is an animation).
     if (!busy && now - since >= o.settleMs && now - t0 >= o.settleMs && (now - lastHtml >= 600 || now - since >= 2 * o.settleMs)) break;
@@ -391,9 +442,17 @@ async function recCapture(A, ev, trigger) {
   REC.time.product += product; REC.time.confirm += tEnd - product;
   let to = null;
   try {
+    if (CK) {
+      // The same documents as the screen it started on: nothing changed. As another saved screen: that one.
+      const cand = recUniq(`${A.id}-${String(A.n + 1).padStart(2, '0')}-${rslug(ev.desc || ev.kind)}`);
+      const r = await recAddState(A, cand, sig, h => h === from.hash ? A.state : (REC.hashes[A.id] || new Map()).get(h));
+      if (r.same === A.state) return { changed: false };
+      if (r.same) { to = r.same; REC.fresh[A.id] = null; } else { to = cand; A.n++; REC.fresh[A.id] = cand; }
+    } else {
     if (sig === from.sig && first === null) return { changed: false };
     to = REC.sigs[A.id].get(sig);
     if (!to) { to = recUniq(`${A.id}-${String(++A.n).padStart(2, '0')}-${rslug(ev.desc || ev.kind)}`); await recAddState(A, to, sig); }
+    }
     const isStream = frames.length >= o.streamMinFrames && last !== null && last >= o.streamMinMs;
     if (isStream) REC.streams[name] = { raw: name, frames: [0, frames.length - 1], to, timing: 'real', ms: Math.max(600, Math.min(o.streamMaxMs || 10000, last + 300)), realMs: last };
     rlogr(`${ev.kind} ${ev.desc ? '"' + ev.desc + '" ' : ''}→ ${to}${isStream ? ` (stream ${name}, ${frames.length} frames, ${(last / 1000).toFixed(1)} s)` : ''}`);
@@ -412,8 +471,9 @@ async function recEnter(A, e) {
   if (!res.changed) { REC.notes.push(`${from}: Enter in "${e.spec.desc}" changed nothing`); return; }
   const t = { enter: spec };
   if (res.stream) { t.stream = res.stream; if (e.value) REC.streams[res.stream].prompt = e.value; } else t.to = res.to;
-  recOn(from, t);
+  const kept = recOn(from, t);
   REC.path.push({ enter: spec, checkpoint: res.to });
+  recLanded(A, { t: kept });
   // Enter sends (a chat box's prompt): a write, unless in a search box and nothing streamed.
   recStep(A, { kind: 'enter', spec, from, to: res.to, write: !!res.stream || !/search|filter|find/i.test(JSON.stringify(spec)) });
   A.state = res.to;
@@ -425,9 +485,11 @@ async function recClick(A, e) {
   const spec = withFrame(e.spec.m, fk);
   // A click held back because the box had text not yet captured: capture the typed screen, then click for real.
   if (A.typing && !A.typing.done) await recTyped(A);
-  const from = A.state, typedOf = REC.states[from].typedOf;
   // Clicking into a field only puts the cursor there: no capture (typing makes the next state).
   if (e.field && !e.held) return;
+  // Checkpoint recording: what she clicked came after the screen was saved: the screen as she saw it, first.
+  if (e.stale && REC.opts.mode === 'checkpoints') await recRefresh(A);
+  const from = A.state, typedOf = REC.states[from].typedOf;
   const trigger = e.held ? async () => {
     let off = { x: 0, y: 0 };
     if (e.f !== A.page.mainFrame()) { const bb = await (await e.f.frameElement()).boundingBox(); if (bb) off = bb; }
@@ -441,9 +503,10 @@ async function recClick(A, e) {
   if (res.stream) t.stream = res.stream; else t.to = res.to;
   // A send button: it sends what's in the box, like Enter.
   if (typedOf && !e.field && res.to !== typedOf.base && res.to !== from) { t.typedFrom = typedOf.spec; if (res.stream) { const fl = REC.states[from].fill; if (fl && fl[0]) REC.streams[res.stream].prompt = fl[0].value; } }
-  recOn(from, t);
+  const kept = recOn(from, t);
   const dx = e.spec.rect && e.spec.rect.w > 160 ? Math.round(Math.max(4, Math.min(e.x - e.spec.rect.x, e.spec.rect.w - 4))) : undefined;
   REC.path.push({ click: spec, dx, checkpoint: res.to });
+  recLanded(A, { t: kept });
   recStep(A, { kind: 'click', spec, dx, from, to: res.to, write: !!(res.stream || t.typedFrom) });
   A.state = res.to;
   if (res.stream) recBeat(`${A.id}: ${res.to}`);
@@ -455,6 +518,7 @@ async function recEsc(A, e) {
   if (!res.changed) return;
   REC.states[from].esc = res.to;
   REC.path.push({ key: 'Escape', checkpoint: res.to });
+  recLanded(A, { esc: from });
   recStep(A, { kind: 'esc', from, to: res.to });
   A.state = res.to;
   await recAuto(A);
@@ -887,11 +951,15 @@ async function recResume(c) {
   REC.opts.groups = { button: 'button[aria-expanded][aria-controls]', ...(REC.opts.groups || {}) };
   REC.quick = (snap.quick || c.quick) && recBg() ? Object.assign(recQuickNew(), snap.quick || {}) : null;
   REC.sigs = Object.fromEntries(Object.entries(snap.sigs).map(([k, v]) => [k, new Map(v)]));
+  REC.opts = recModeOpts(REC.opts);
+  REC.hashes = {}; REC.fresh = {}; REC.lastStep = {};
+  for (const [id, st] of Object.entries(REC.states)) if (st.hash) (REC.hashes[st.app] = REC.hashes[st.app] || new Map()).set(st.hash, id);
   REC.seen = Object.fromEntries(Object.entries(snap.seen || {}).map(([k, m]) => [k, Object.fromEntries(Object.entries(m).map(([kk, v]) => [kk, new Set(v)]))]));
   const off = [];
   for (const a of snap.apps) {
     const p = await pageFor(a.match);
     REC.apps.push({ id: a.id, match: a.match, page: p, state: a.state, n: a.n, typing: null, viewport: a.viewport, trail: a.trail || [] });
+    if (REC.opts.mode === 'checkpoints') recWatchNet(p);
     // Light again: the worker that set it is gone, and with it the tab's emulation.
     await recLight(REC.apps[REC.apps.length - 1]);
     await recInstall(p);
@@ -906,14 +974,30 @@ async function recResume(c) {
   return { recording: true, resumed: true, states: Object.keys(REC.states).length, steps: REC.path.length, active: REC.active, notOnTheirScreen: off };
 }
 
+// Checkpoint recording's options: ids on, nothing swept, a quiet page (quietMs) is a settled one.
+function recModeOpts(opts) {
+  if (opts.mode !== 'checkpoints') return opts;
+  return { ...opts, ids: true, auto: false, quietMs: opts.quietMs || 500, minMs: opts.minMs || 300 };
+}
+// Requests in flight, for "quiet" (driver isQuiet): the extension's pages count them already; a Playwright page (the
+// capture browser, the agent) from its own request events. Sockets and event streams stay open and don't count.
+function recWatchNet(p) {
+  if (p.net || typeof p.on !== 'function') return;
+  p.net = new Map(); p.netAt = Date.now();
+  const skip = /^(websocket|eventsource|ping|other|manifest)$/;
+  p.on('request', r => { try { if (skip.test(r.resourceType())) return; } catch (e) { return; } p.net.set(r, Date.now()); p.netAt = Date.now(); });
+  const done = r => { if (p.net.delete(r)) p.netAt = Date.now(); };
+  p.on('requestfinished', done); p.on('requestfailed', done);
+}
 OPS.recordStart = async c => {
   if (REC.on) return { error: 'already recording' };
-  const opts = { everyMs: 400, settleMs: 2500, typeIdleMs: 1200, streamMinMs: 1500, streamMinFrames: 4, streamMaxMs: 10000, maxS: 240, busy: [], ignore: [], ...(c.record || {}) };
+  const opts = recModeOpts({ everyMs: 400, settleMs: 2500, typeIdleMs: 1200, streamMinMs: 1500, streamMinFrames: 4, streamMaxMs: 10000, maxS: 240, busy: [], ignore: [], ...(c.record || {}) });
   opts.groups = { button: 'button[aria-expanded][aria-controls]', ...(opts.groups || {}) };
-  Object.assign(REC, { on: true, resumed: undefined, held: null, time: { sweep: 0, capture: 0, confirm: 0, product: 0 }, stop: false, paused: false, opts, apps: [], states: {}, sigs: {}, streams: {}, beats: [], path: [], notes: [], drags: [], log: [], sides: { zoom: [], lists: [], hovers: [], clicks: [], drags: [], groups: [], chips: [] }, actions: 0, blocked: 0, t0: Date.now(), seq: 0, active: null, autoDone: new Set(), autos: [], autoQueue: [], seen: {}, side: null, zooms: c.zooms, tl: [], sweepWhy: 'start', hoverStats: {}, openFp: {}, putBack: [], unrestored: null, lost: null });
+  Object.assign(REC, { on: true, resumed: undefined, held: null, time: { sweep: 0, capture: 0, confirm: 0, product: 0 }, stop: false, paused: false, opts, apps: [], states: {}, sigs: {}, streams: {}, beats: [], path: [], notes: [], drags: [], log: [], sides: { zoom: [], lists: [], hovers: [], clicks: [], drags: [], groups: [], chips: [] }, actions: 0, blocked: 0, t0: Date.now(), seq: 0, active: null, autoDone: new Set(), autos: [], autoQueue: [], seen: {}, side: null, zooms: c.zooms, tl: [], sweepWhy: 'start', hoverStats: {}, openFp: {}, putBack: [], unrestored: null, lost: null, hashes: {}, fresh: {}, lastStep: {} });
   REC.parallel = !!c.parallel;
   REC.quick = null;
   if (c.resume) return recResume(c);
+  if (c.quick && opts.mode === 'checkpoints') { REC.notes.push('checkpoint recording sweeps nothing: capture.quick is left off'); c = { ...c, quick: false }; }
   if (c.quick) { if (recBg()) REC.quick = recQuickNew(); else REC.notes.push('quick record needs the capture browser (demo.json "recorder": "capture"): recorded the usual way'); }
   // Every app's tab, or nothing starts: which aren't open, all at once.
   const missing = [];
@@ -922,6 +1006,7 @@ OPS.recordStart = async c => {
     if (!p) { missing.push(`${a.id} (a tab whose address has ${a.match})`); continue; }
     REC.apps.push({ id: a.id, match: a.match, page: p, state: null, n: 0, typing: null });
     REC.sigs[a.id] = new Map();
+    if (opts.mode === 'checkpoints') { REC.hashes[a.id] = new Map(); recWatchNet(p); }
   }
   if (missing.length || !REC.apps.length) { REC.on = false; return { error: missing.length ? `not open: ${missing.join(', ')}. Open ${missing.length > 1 ? 'them' : 'it'} in the browser the recorder is in, then start again` : 'the demo has no apps to record' }; }
   // A new take starts clean: the page keeps what was clicked since the last one (its queue outlives Stop, and a
@@ -938,6 +1023,7 @@ OPS.recordStart = async c => {
       await recSetBusy(A.page, true);
       try { await recAddState(A, `${A.id}-start`, sig); } finally { await recSetBusy(A.page, false); }
       A.state = `${A.id}-start`;
+      REC.fresh[A.id] = A.state;
       recTl('start.capture', t1, { app: A.id, state: A.state });
     }
   } catch (e) { REC.on = false; await CDPX_release().catch(() => {}); throw e; }
@@ -949,7 +1035,7 @@ OPS.recordStart = async c => {
   if (recAutoOpts()) REC.autoQueue = [...REC.apps.filter(a => a.id !== first.id).map(a => a.id), first.id];
   recCheckpoint();
   REC.loopP = recLoop();
-  return { recording: true, states: Object.keys(REC.states), auto: !!recAutoOpts(), quick: !!REC.quick, go: REC.quick ? `run the demo in ${first.id} at your own pace: each new screen's side states are swept in a background window while you go on` : `${recAutoOpts() ? 'the recorder first captures each start screen\'s side states (status busy); then ' : ''}run the demo in ${first.id}; after each action wait until record status shows busy: false (each new screen's side states are captured then)` };
+  return { recording: true, states: Object.keys(REC.states), auto: !!recAutoOpts(), quick: !!REC.quick, mode: opts.mode || undefined, go: opts.mode === 'checkpoints' ? `run the demo in ${first.id} at your own pace: each screen is saved once it's quiet, and nothing else is swept` : REC.quick ? `run the demo in ${first.id} at your own pace: each new screen's side states are swept in a background window while you go on` : `${recAutoOpts() ? 'the recorder first captures each start screen\'s side states (status busy); then ' : ''}run the demo in ${first.id}; after each action wait until record status shows busy: false (each new screen's side states are captured then)` };
 };
 // Paused (by the presenter, or because the browser's "debugging" bar was closed): nothing they do is recorded. Go on
 // picks up where it stopped once each tab is back on the screen it was on (what they did while paused is dropped);
@@ -1053,7 +1139,7 @@ OPS.recordStop = async () => {
   if (REC.quick) await recQuickFinish();
   recTl('stop', tStop);
   for (const A of REC.apps) { if (A.typing && !A.typing.done) await recTyped(A); await recSetBusy(A.page, false); }
-  const states = Object.fromEntries(Object.entries(REC.states).map(([k, s]) => { const { typedOf, ...rest } = s; return [k, rest]; }));
+  const states = Object.fromEntries(Object.entries(REC.states).map(([k, s]) => { const { typedOf, hash, ...rest } = s; return [k, rest]; }));
   const rec = { kit: 1, recordedAt: new Date(REC.t0).toISOString(), secs: Math.round((Date.now() - REC.t0) / 1000), opts: REC.opts,
     timing: recTiming(), apps: REC.apps.map(a => ({ id: a.id, match: a.match, start: `${a.id}-start`, end: a.state, viewport: a.viewport || undefined })),
     // The window it was recorded in (the first app's): the replica is compared and laid out at this size, not demo.json's default.
