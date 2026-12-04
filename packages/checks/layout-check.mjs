@@ -144,12 +144,18 @@ if (!args.includes('--no-resize')) {
     const id = await now();
     if (!id || !wanted(id)) return;
     row.screens++;
-    const { probs } = await problemsOn(page, id, baseScans[id]);
     const size = row.size || laptop;
-    if (row.from) {
-      const mine = await page.evaluate(boxesOf, S[id].app);
-      probs.push(...reflowProblems(mine, await freshScan(size, id), await freshScan(row.from, id)));
-    }
+    const measure = async () => {
+      const { probs } = await problemsOn(page, id, baseScans[id]);
+      if (row.from) {
+        const mine = await page.evaluate(boxesOf, S[id].app);
+        probs.push(...reflowProblems(mine, await freshScan(size, id), await freshScan(row.from, id)));
+      }
+      return probs;
+    };
+    let probs = await measure();
+    // After a switch, a capture swap (a zoom band) can land after the player goes idle: measure once more before failing.
+    if (probs.length && row.from) { await page.waitForTimeout(1000); await settle(page); probs = await measure(); }
     for (const p of probs) row.problems.push({ state: id, when: why, ...p });
   };
   // A dropdown on the screen, opened, so the switch happens with it open.
