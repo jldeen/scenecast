@@ -1823,9 +1823,16 @@ function applyLayout(app) {
     const want = band ? pick(band.variant) : null;
     // Every pass picks again from the width now (load, step, resize); a capture not loaded yet is swapped in when it
     // is (a step's captures load after its first pass: under load, every other step stayed on the wide layout).
-    const act = bandAction({ want, have: live.__d1band || null, haveGen: live.__d1gen, gen: app.morphGen, ready: !!parsedSync(want || S[app.state].snap) });
+    // A band left on the part by an earlier screen isn't this screen's (its morph put the screen's own capture in).
+    const have = live.__d1gen === app.morphGen ? live.__d1band || null : null;
+    const act = bandAction({ want, have, haveGen: live.__d1gen, gen: app.morphGen, ready: !!parsedSync(want || S[app.state].snap) });
     if (act === 'none' || act === 'keep') continue;
-    if (act === 'wait') { const st = app.state; Promise.all([ensureParsed(want), snapViewport(want)]).then(() => { if (app.state === st) queueLayout(app); }).catch(note); continue; }
+    if (act === 'wait') {
+      // Loading: d1.idle waits for it (app.bandWait), so a check doesn't read the screen before its band is in.
+      const st = app.state, w = app.bandWait || (app.bandWait = new Set());
+      if (!w.has(want)) { w.add(want); Promise.all([ensureParsed(want), snapViewport(want)]).catch(note).finally(() => { w.delete(want); if (app.state === st) queueLayout(app); }); }
+      continue;
+    }
     const src = parsedSync(want || S[app.state].snap);
     const twin = src && partOf(src, r.part);
     if (!twin) continue;
@@ -2534,7 +2541,7 @@ window.d1 = {
   // The capture an app shows now: a zoom capture's band at this width (responsive), else its screen's own.
   shownSnap(id) {
     const app = apps[id || active], doc = app.iframe.contentDocument;
-    for (const r of (layoutOf(app.id) || {}).responsive || []) { const p = doc && partOf(doc, r.part); if (p && p.__d1band) return p.__d1band; }
+    for (const r of (layoutOf(app.id) || {}).responsive || []) { const p = doc && partOf(doc, r.part); if (p && p.__d1band && p.__d1gen === app.morphGen) return p.__d1band; }
     return S[app.state] ? S[app.state].snap : null;
   },
   text(m, id) { const el = findEl(apps[id || active].iframe.contentDocument, m); return el ? textOf(el) : null; },
@@ -2552,7 +2559,7 @@ window.d1 = {
   // Settled: nothing playing and no hover waiting to show or hide.
   // Settled: no move under way, fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
   // a cold start's first visit to a screen of icons, such as Copilot's Plugins, drew them a moment late).
-  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
+  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
   // Which captured hovers apply at a point, and whether their in-place changes fit (for tests/hover-check.mjs).
   hoverAt(x, y, id) {
     const app = apps[id || active];

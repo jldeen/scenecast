@@ -56,3 +56,14 @@ test('bands: a window switched live, then steps: each screen gets the band its w
     assert.equal(part.band, `v175-${s}`);
   }
 });
+
+test("bands: an earlier screen's band left on the part isn't this screen's", () => {
+  // Foundry after ⌥N×36: the part still says v175-03-traces when 10-monitor's morph has put its own capture in.
+  // The pass is given no band for a marker from an older generation (shell.js), so 10's capture is waited for and
+  // swapped in, not taken as on.
+  assert.equal(bandAction({ want: 'v175-10', have: null, haveGen: 12, gen: 13, ready: false }), 'wait');
+  assert.equal(bandAction({ want: 'v175-10', have: null, haveGen: 12, gen: 13, ready: true }), 'morph');
+  // The same band after a step is this screen's capture again, so it's swapped in fresh, not kept.
+  assert.equal(bandAction({ want: 'v175-09', have: 'v175-09', haveGen: 12, gen: 13, ready: true }), 'morph');
+  assert.equal(bandAction({ want: null, have: null, haveGen: 12, gen: 13, ready: true }), 'none');
+});
