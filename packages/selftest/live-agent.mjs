@@ -25,7 +25,8 @@ const AGENT = readFileSync(join(HERE, '..', 'player', 'app', 'live-agent.js'), '
 const APP = `<!doctype html><script src="/agent.js"></script><button id="t" aria-label="Toggle sidebar">▤</button><input id="f">
 <script>let down = false; window.tips = 0; const t = document.getElementById('t');
 t.addEventListener('pointerdown', () => { down = true; }); document.addEventListener('pointerup', () => setTimeout(() => { down = false; }));
-t.addEventListener('focus', () => { if (!down) window.tips++; });</script>`;
+t.addEventListener('focus', () => { if (!down) window.tips++; });
+window.keys = []; t.addEventListener('keydown', e => window.keys.push(e.key));</script>`;
 // The player: the app in a frame on another site, hidden while a step is done there, then shown and given focus.
 const PLAYER = `<!doctype html><iframe id="a" src="http://localhost:${WEB}/app" style="width:400px;height:200px"></iframe>
 <script>const a = document.getElementById('a'); let id = 0; const waits = {};
@@ -54,6 +55,20 @@ try {
     if (!hidden) check('a click on screen focuses its control, as a real click does', await app.evaluate(() => document.activeElement.id) === 't');
     // A field to type in takes focus out of sight too: typing needs it.
     if (hidden) { await page.evaluate(() => window.step({ click: { sel: '#f' } }, true)); check('a click out of sight still focuses a field to type in', await app.evaluate(() => document.activeElement.id) === 'f'); }
+    await page.close();
+  }
+  // After a rewind (fast steps out of sight), a key step that follows a click still reaches the control it clicked.
+  {
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${WEB}/`);
+    await page.waitForFunction(() => window.ready, null, { timeout: 10000 });
+    await page.evaluate(() => window.step({ click: 'Toggle sidebar' }, true));
+    const done = await page.evaluate(() => window.step({ press: 'Enter' }, true));
+    await page.evaluate(() => window.show());
+    await page.waitForTimeout(300);
+    const app = page.frames().find(f => f.url().includes('/app'));
+    const [keys, held] = await app.evaluate(() => [window.keys, document.activeElement.id]);
+    check('after a rewind, a key step after a click reaches the clicked control, and no control holds focus after', done.ok && keys.includes('Enter') && held !== 't', `keys ${JSON.stringify(keys)}, focus on #${held}`);
     await page.close();
   }
 } finally { await browser.close(); srv.close(); rmSync(tmp, { recursive: true, force: true }); }

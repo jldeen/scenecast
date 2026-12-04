@@ -1523,7 +1523,7 @@ function activate(id) {
 function switchApp(d) { activate(order[(order.indexOf(active) + d + order.length) % order.length]); }
 
 async function loadApp(app, stateId) {
-  if (app.live) { app.state = stateId; return liveLoad(app, 0); }
+  if (app.live) { app.state = stateId; app.live.queued = false; return liveLoad(app, 0).then(() => liveDrain(app)); }
   hvClear(app); clkClear(app);
   // A fresh start (⌥0, a beat jump): panes, sections, flags and sizes as captured.
   clkState(app).sticky.clear(); grpState(app).open.clear(); app.flags = {}; app.sizes = {}; app.playing = null;
@@ -1675,21 +1675,32 @@ async function liveLoad(app, n) {
   } catch (e) { note(e); if (f && f !== app.iframe) { liveDrop(f.contentWindow); f.remove(); } if (L.buffer === f) L.buffer = null; } finally { L.busy--; }
   return false;
 }
+// A ⌥N pressed while a rebuild or a step is still running isn't lost: one is kept and played as soon as it lands
+// (several presses count as one, so impatience never skips a beat).
 async function liveNext(app) {
   const L = app.live;
-  if (L.busy || L.stepping || L.index >= L.steps.length) return;
+  if (L.busy || L.stepping) { if (L.index < L.steps.length) L.queued = true; return; }
+  if (L.index >= L.steps.length) return;
   L.stepping = true;
   try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { note(e); } finally { L.stepping = false; }
+  liveDrain(app);
+}
+function liveDrain(app) {
+  const L = app.live;
+  if (L.queued && !L.busy && !L.stepping) { L.queued = false; liveNext(app); }
 }
 async function liveBack(app) {
   const L = app.live;
   if (L.busy) return;
+  // A ⌥N kept from before this ⌥P is dropped: ⌥P is the newer word.
+  L.queued = false;
   // Re-read the steps, so an edit to the steps file shows without reloading the replica.
   const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
   if (info && info[app.id]) L.steps = info[app.id].steps;
   const n = Math.max(0, Math.min(L.index, L.steps.length) - 1), gen = L.gen;
   // Once more if it didn't go through (and nothing newer started); the screen she sees stays meanwhile.
   if (!(await liveLoad(app, n)) && L.gen === gen + 1) await liveLoad(app, n);
+  liveDrain(app);
 }
 
 for (const a of flow.apps) {
@@ -1697,7 +1708,7 @@ for (const a of flow.apps) {
   stage.appendChild(f);
   apps[a.id] = { id: a.id, iframe: f, state: null };
   const li = liveInfo[a.id];
-  if (li) apps[a.id].live = { url: li.url, steps: li.steps || [], index: 0, gen: 0, busy: 0, buffer: null };
+  if (li) apps[a.id].live = { url: li.url, steps: li.steps || [], index: 0, gen: 0, busy: 0, buffer: null, queued: false };
 }
 // Each module's default export gets this API: on('key' | 'activate' | 'jump', fn) (a key hook returns true to take
 // the key), expose(name, value) (on window.d1, for the checks), and the stage, apps and step groups.
@@ -1737,7 +1748,7 @@ window.d1 = {
   get state() { return { active, busy, states: Object.fromEntries(order.map(id => [id, apps[id].state])) }; },
   get filling() { return Object.values(apps).some(a => a.filling); },
   // Live apps: the step each is at, and whether it's loading or stepping (for the checks).
-  get live() { return Object.fromEntries(Object.values(apps).filter(a => a.live).map(a => [a.id, { index: a.live.index, steps: a.live.steps.length, busy: !!(a.live.busy || a.live.stepping) }])); },
+  get live() { return Object.fromEntries(Object.values(apps).filter(a => a.live).map(a => [a.id, { index: a.live.index, steps: a.live.steps.length, busy: !!(a.live.busy || a.live.stepping || a.live.queued) }])); },
   errors,
   jump, activate, next: () => next(apps[active]), fill: () => fill(apps[active]),
   // The whole recording in another theme or on the other platform (null: as captured). Reloads each app where it is.
@@ -1761,7 +1772,7 @@ window.d1 = {
   // Settled: nothing playing and no hover waiting to show or hide.
   // Settled: no move under way, fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
   // a cold start's first visit to a screen of icons, such as Copilot's Plugins, drew them a moment late).
-  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
+  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping || a.live.queued)) || Object.values(apps).some(a => a.filling || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
   // Which captured hovers apply at a point, and whether their in-place changes fit (for tests/hover-check.mjs).
   hoverAt(x, y, id) {
     const app = apps[id || active];
