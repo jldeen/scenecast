@@ -18,6 +18,10 @@
 //                          chart drawn at its container's width): the container's size then, so the replica fits it
 //                          again to the container it has
 // and keeps the set of elements written (window.__sdSeen) for the recorder's page half.
+// opts.renumber (with ids; a saved screen's ids, as ckSeq writes them): the same documents drawn again or in another
+// window carry other ids. Each element written takes the saved screen's id at its place, in the order they're
+// written, so what she does next names the node the saved screen has. Only when the counts agree; { renumbered }.
+// Elements of the document it doesn't write (left out) lose their ids, and get new ones if they're ever written.
 // An element marked data-d1-leaveout (reset.md's Leave out, leave-out-page.js) is left out, with all that's in it.
 async (opts) => {
   opts = opts || {};
@@ -93,7 +97,9 @@ async (opts) => {
   let nodes = 0;
   // Checkpoint ids (opts.ids). The id function is shared with the recorder's page half (recorder-page.js).
   const IDS = !!opts.ids;
-  if (IDS && !window.__sdIdOf) { const ids = new WeakMap(); let n = 0; window.__sdIdOf = el => { let i = ids.get(el); if (!i) { i = ++n; ids.set(el, i); } return i; }; }
+  if (IDS && !window.__sdIdOf) { let ids = new WeakMap(), n = 0; window.__sdIdOf = el => { let i = ids.get(el); if (!i) { i = ++n; ids.set(el, i); } return i; }; window.__sdIdReset = pairs => { ids = new WeakMap(pairs); for (const [, i] of pairs) if (i > n) n = i; }; }
+  const RN = IDS && opts.renumber && window.__sdIdReset ? { els: [], at: new Map() } : null;
+  const stage = el => { let k = RN.at.get(el); if (k === undefined) { k = RN.els.length; RN.els.push(el); RN.at.set(el, k); } return '#' + k; };
   const seen = IDS && !opts.body && !opts.parts ? new WeakSet() : null;
   const POPUP = '[role=menu],[role=listbox],[role=tooltip],[role=dialog],[role=tree],[role=grid][aria-label]';
   const act = IDS && window.__sdLastAct && window.__sdLastAct.isConnected && window.__sdLastAct.ownerDocument === doc ? window.__sdLastAct : null;
@@ -145,7 +151,8 @@ async (opts) => {
   const attrs = (el) => {
     const tag = el.localName;
     let s = '';
-    if (IDS) { s = ' data-sdn="' + window.__sdIdOf(el) + '"'; if (seen) seen.add(el); try { s += anchorOf(el) + fitOf(el); } catch (e) {} }
+    if (RN) { s = ' data-sdn="' + stage(el) + '"'; if (seen) seen.add(el); }
+    else if (IDS) { s = ' data-sdn="' + window.__sdIdOf(el) + '"'; if (seen) seen.add(el); try { s += anchorOf(el) + fitOf(el); } catch (e) {} }
     const isInput = tag === 'input';
     const urlAttrs = URL_ATTRS[tag] || [];
     for (const a of el.attributes) {
@@ -278,12 +285,22 @@ async (opts) => {
   for (const u of fontFiles) tok(u);
   await blobs();
   finish();
+  let renumbered;
+  if (RN) {
+    const want = []; for (let i = 0; i < opts.renumber.length; i += 2) for (let k = 0; k < opts.renumber[i + 1]; k++) want.push(opts.renumber[i] + k);
+    const order = [...out.matchAll(/ data-sdn="#(\d+)"/g)].map(m => +m[1]);
+    renumbered = order.length === want.length;
+    // Every element written takes its saved id, and no other element keeps one: a node the page took out and may put
+    // back (a cached view) gets a new id when it's next written, never one of these.
+    if (renumbered) { window.__sdIdReset(order.map((k, j) => [RN.els[k], want[j]])); let j = 0; out = out.replace(/ data-sdn="#\d+"/g, () => ' data-sdn="' + want[j++] + '"'); }
+  }
   const se = doc.scrollingElement || html;
   return {
     html: out,
     urls,
     inline,
     pending,
+    renumbered,
     meta: {
       url: location.href,
       title: doc.title,

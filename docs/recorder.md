@@ -136,6 +136,32 @@ Record for me (docs/ai.md) runs the demo through the same command loop: `observe
 `press` do the step, so the recorder captures it exactly as it captures a person's clicks. `record status` lists the
 last few steps (`recent`), which the coach follows. The receiver also serves the coach window (`/coach`).
 
+## Checkpoint recording (opt-in)
+
+`"recorder": "checkpoints"` in `demo.json` records in the capture browser and keeps only what she does. In her own
+browser, `"record": { "mode": "checkpoints" }` does the same.
+
+- **Nothing is swept.** No hover, click, zoom or drag sweeps, and no quick record. Each step's screen is saved once the
+  page is quiet for `record.quietMs` (500 ms): no change, no request, nothing busy.
+- **A screen is the same as another only if its pages are.** The serializer's output is compared, with its images
+  and canvases and without its ids; never its words. Going back to a screen she saw makes the same screen again only
+  when it's truly the same.
+- **Each control is the node she hit.** Every element gets an id for the take (`data-sdn`), and a recorded click,
+  key or field names it. The replica plays a click when it hits that node, and matches by words only on a screen
+  that doesn't have it. A page that draws a saved screen again (new nodes, or a reload) takes that screen's ids, so
+  what she does next still names the node the save has.
+- **The screen as she saw it.** A click on something the last save didn't have (late content, a toast) is held a
+  moment: the screen is saved again as it is, then the click goes through. When the step that led there is one she
+  made before, the change is a step of its own: the replica plays it a moment after the screen is reached, as it
+  happened live, and ⌥N plays it at once.
+- **Overlays and fitted geometry.** A menu or list a script placed by its control keeps its offset, side and width
+  at any window size (`data-sd-anchor`). A map's view or a chart drawn for the capture's window is fitted again to
+  the container it has (`data-sd-fit`).
+
+Hovers that show a card only by script aren't recorded yet; CSS hovers work as they do live. Controls she never used
+do nothing in the replica. The build, edits, presenter swap and player are the usual ones. `scenecast fidelity` walks
+a checkpoint replica as she presents it (`walk`, [checklist](engine/checklist.md)).
+
 ## The capture browser (opt-in)
 
 `"recorder": "capture"` in `demo.json` records in **the capture browser** instead of the presenter's own: the

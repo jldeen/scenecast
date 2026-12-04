@@ -1,7 +1,8 @@
 // Checkpoint recording, end to end, on the fixture in the capture browser (demo.json "recorder": "checkpoints"): a
 // "person" runs the demo once in two apps (a prompt sent with Enter that streams in, a menu whose styles exist only
 // while it's open, a pane closed and opened, a page, a search, a row's details, Escape, a second prompt sent with the
-// send arrow, and a control that appears after its screen was saved); the replica is built the usual way and walked
+// send arrow, a control that appears after its screen was saved, and a part of a saved screen drawn again before she
+// clicks in it); the replica is built the usual way and walked
 // as she presents it (checks/walk.mjs: ⌥N alone, real mouse and keys, arrival, stage sizes, offline).
 //   node packages/selftest/checkpoints.mjs [--keep]
 import './reap.mjs';
@@ -74,6 +75,12 @@ try {
   await chat.keyboard.press('Escape'); await settled();
   await chat.click('[aria-label="Close workspace"]'); await settled();
   await chat.click('[aria-label="Show workspace"]'); await settled();
+  // The page draws a part of a saved screen again (new nodes, the same markup) before she clicks in it: the screen
+  // takes its save's ids, and the click names the node the save has.
+  await chat.evaluate(() => { const h = document.querySelector('.ws-head'); h.replaceWith(h.cloneNode(true)); });
+  await sleep(300);
+  await chat.click('[aria-label="Close workspace"]'); await settled();
+  await chat.click('[aria-label="Show workspace"]'); await settled();
   // A control that comes after its screen was saved (late content): the page is saved again as she saw it, first.
   await chat.evaluate(() => { const b = document.createElement('button'); b.id = 'late'; b.textContent = 'Late notice'; b.setAttribute('aria-label', 'Late notice'); b.style.cssText = 'position:fixed;left:400px;bottom:140px;z-index:30'; b.onclick = () => { b.textContent = 'Late notice read'; }; document.body.appendChild(b); });
   await sleep(600);
@@ -99,11 +106,24 @@ try {
   // Each click's node is on the screen it was made on, by its id.
   const snapOf = id => JSON.parse(readFileSync(join(tmp, 'raw', 'snaps', `${rec.states[id].snap}.json`), 'utf8')).docs.find(d => d.key === 'main').html;
   const onIts = [];
-  for (const [id, st] of Object.entries(rec.states)) for (const t of st.on || []) { const m = t.click || t.enter || t.type; if (m && Number.isInteger(m.sdn) && !m.frame && !snapOf(id).includes(` data-sdn="${m.sdn}"`)) onIts.push(`${id}: ${JSON.stringify(m)}`); }
-  check('each transition\'s node is in the screen it starts from', !onIts.length, onIts.join('\n'));
+  // …and is the control its matcher describes there (its aria-label), not another node with that id.
+  const tagOf = (html, n) => (html.match(new RegExp(`<[^>]* data-sdn="${n}"[^>]*>`)) || [''])[0];
+  for (const [id, st] of Object.entries(rec.states)) for (const t of st.on || []) {
+    const m = t.click || t.enter || t.type;
+    if (!m || !Number.isInteger(m.sdn) || m.frame) continue;
+    const tag = tagOf(snapOf(id), m.sdn), labels = [...[...String(m.sel || '').matchAll(/aria-label="([^"]+)"/g)].map(x => x[1]), ...(m.label ? [m.label] : [])];
+    if (!tag || labels.some(l => !tag.includes(`aria-label="${l}"`))) onIts.push(`${id}: ${JSON.stringify(m)} is ${tag.slice(0, 160) || 'not there'}`);
+  }
+  check('each transition\'s node is in the screen it starts from, and is its control', !onIts.length, onIts.join('\n'));
+  const closes = rec.path.filter(p => p.click && /Close workspace/.test(JSON.stringify(p.click)));
+  check('a part drawn again: the screen takes its save\'s ids, and her click names the saved node', closes.length === 2 && closes[0].click.sdn === closes[1].click.sdn, JSON.stringify(closes));
   const late = clicks.find(p => /Late notice/.test(JSON.stringify(p.click)));
   const lateFrom = late && Object.entries(rec.states).find(([, st]) => (st.on || []).some(t => t.click && t.click.sdn === late.click.sdn));
   check('a control that came after its screen was saved: the screen is saved again with it, before the click', !!lateFrom && snapOf(lateFrom[0]).includes('Late notice'), JSON.stringify(late));
+  // Its screen was reached by a step she'd made before (Show workspace, again), so it can't land elsewhere: the screen
+  // changing by itself is a step of its own, to the screen saved again.
+  const lateStep = rec.path.find(p => p.late);
+  check('a screen that changed after a step she\'d made before: the change is a step of its own', !!lateStep && !!lateFrom && lateStep.checkpoint === lateFrom[0], JSON.stringify(lateStep));
   const menuFrom = clicks.find(p => /More options/.test(JSON.stringify(p.click)));
   check('the menu\'s screen has the styles it brings while it\'s open', !!menuFrom && /\.fx-menu\s*\{[^}]*background:\s*rgb\(250,\s*240,\s*255\)/.test(snapOf(menuFrom.checkpoint)), menuFrom && menuFrom.checkpoint);
   check('no two screens of one app are the same capture', new Set(Object.values(rec.states).map(st => `${st.app} ${st.snap}`)).size === Object.keys(rec.states).length);

@@ -375,7 +375,7 @@ function onKey(e, app, doc) {
     if (/^Digit\d$/.test(c)) jump(+c.slice(5));
     else if (c === 'ArrowRight') switchApp(1);
     else if (c === 'ArrowLeft') switchApp(-1);
-    else if (APP_KEYS[c]) activate(APP_KEYS[c]);
+    else if (APP_KEYS[c]) { activate(APP_KEYS[c]); noteSwitch(APP_KEYS[c]); }
     else if (c === 'KeyP') fill(app);
     else if (c === 'KeyN') next(app);
     else handled = false;
@@ -1293,7 +1293,7 @@ async function run(app, t, ctx) {
       if (to) await go(app, to, { scroll: 'target', keep: t.enter });
     } else if (t.flag) { app.flags = app.flags || {}; app.flags[t.flag] = !app.flags[t.flag]; hvClear(app); applyLayout(app); }
     else if (t.scope) await scoped(app, t, ctx);
-    else if (t.to) await go(app, t.to, { scroll: t.scroll || 'target', keep: t.keep });
+    else if (t.to) await go(app, t.to, { scroll: t.scroll || 'target', keep: t.keep, still: t.still });
     if (t.app && gen === my) activate(t.app);
   } catch (e) { note(e); } finally { busy--; }
 }
@@ -1365,7 +1365,7 @@ function morphFrames(liveDoc, targetSnap, scroll, targets, later) {
   }
 }
 
-async function go(app, stateId, { scroll = 'target', keep } = {}) {
+async function go(app, stateId, { scroll = 'target', keep, still } = {}) {
   if (!S[stateId]) throw new Error('no state ' + stateId);
   app.keep = keep || null;
   if (S[stateId].fallback || S[app.state]?.fallback) {
@@ -1383,6 +1383,8 @@ async function go(app, stateId, { scroll = 'target', keep } = {}) {
     return;
   }
   const [target, frames] = await Promise.all([targetDoc(app, stateId), S[stateId].fallback ? new Map() : frameTargets(S[stateId].snap)]);
+  // A move that may be called off while its screen was fetched (a late change: a jump or a switch came first).
+  if (still && !still()) return;
   const doc = app.iframe.contentDocument;
   hvClear(app); clkClear(app);
   const before = scrolled(doc);
@@ -1396,7 +1398,7 @@ async function go(app, stateId, { scroll = 'target', keep } = {}) {
   morphFrames(doc, S[stateId].snap, scroll, frames, later);
   restoreKeep(doc, kept);
   const prev = app.state;
-  app.state = stateId; notePath(app);
+  app.state = stateId; notePath(app); noteLate(app);
   parsedSnaps.set(S[stateId].snap, parsedSnaps.get(S[stateId].snap) || target);
   applyLayout(app);
   for (const fn of later) await fn();
@@ -1520,6 +1522,7 @@ function syncChrome() {
 }
 function activate(id) {
   if (!apps[id]) return;
+  if (id !== active) lateOff();
   if (id !== active) for (const h of hooks.activate) h(id, active);
   active = id;
   for (const a of Object.values(apps)) a.iframe.classList.toggle('on', a.id === id);
@@ -1527,7 +1530,7 @@ function activate(id) {
   autofocus(apps[id]);
   syncChrome();
 }
-function switchApp(d) { activate(order[(order.indexOf(active) + d + order.length) % order.length]); }
+function switchApp(d) { const id = order[(order.indexOf(active) + d + order.length) % order.length]; activate(id); noteSwitch(id); }
 
 async function loadApp(app, stateId) {
   hvClear(app); clkClear(app);
@@ -1591,10 +1594,31 @@ async function fill(app) {
 // ⌥N does the screen's next scripted step (a click, a fill + Enter, or a switch to the next app).
 // The recorded path's step after the screen showing (⌥N on a screen without a `next` of its own); a screen the path visits more than once takes the visit at or after the last path screen shown. On a
 // screen off the path (a tab or nav page she clicked), ⌥N goes back to the path screen she left.
-let pathAt = 0;
+let pathAt = 0, lateTimer = null, lateSeq = 0;
 const pathIndex = (st, from) => { const p = flow.path || [], at = f => p.findIndex((s, k) => k >= f && s.checkpoint === st); const i = at(Math.max(0, from)); return i >= 0 ? i : at(0); };
 // Every screen change: the path position follows the screen shown, by ⌥N, a click or a jump.
-function notePath(app) { const i = pathIndex(app.state, pathAt); if (i >= 0) pathAt = i; }
+// A late change waiting to play is called off by any screen change or switch (lateSeq: a late move checks it's still
+// the one scheduled, so one called off can't come back when the same screen and app do).
+function lateOff() { clearTimeout(lateTimer); lateTimer = null; lateSeq++; }
+function notePath(app) { lateOff(); const i = pathIndex(app.state, pathAt); if (i >= 0) pathAt = i; }
+// A screen that changed by itself while she was on it (content that came late: the recording's `late` step): a moment
+// after a step lands there (or the replica opens on it, or a switch to its app the path makes), it changes the same
+// way. A jump (⌥0, a beat, the checks' go) shows it as it was saved. A jump, another app or another screen before it
+// lands calls it off.
+function noteLate(app) {
+  const p = flow.path || [], s = p[pathAt + 1];
+  if (!s || !s.late || !s.checkpoint || !p[pathAt] || p[pathAt].checkpoint !== app.state) return;
+  const from = app.state, my = gen, tok = ++lateSeq;
+  const still = () => lateSeq === tok && gen === my && app.state === from && active === app.id;
+  const fire = () => { lateTimer = null; if (!still()) return; if (busy) { lateTimer = setTimeout(fire, 100); return; } run(app, { to: s.checkpoint, scroll: 'keep', still }, {}); };
+  lateTimer = setTimeout(fire, s.ms || 800);
+}
+// A switch to the app the path goes to next: the path follows it, and a late change right after it plays.
+function noteSwitch(id) {
+  const p = flow.path || [], s = p[pathAt + 1], app = apps[id];
+  if (!s || !app || s.app !== id || s.checkpoint !== app.state) return;
+  pathAt++; noteLate(app);
+}
 function pathNext(app) {
   const p = flow.path || [], i = pathIndex(app.state, pathAt);
   if (i < 0) { const back = p[pathAt]; return back && back.checkpoint && (S[back.checkpoint] || {}).app === app.id && back.checkpoint !== app.state ? { to: back.checkpoint } : null; }
@@ -1605,6 +1629,10 @@ function pathNext(app) {
   if (s.enter) return { enter: s.enter };
   // Text typed in a field: ⌥N types the screen's scripted text there, as ⌥P does.
   if (s.type) return { type: s.type };
+  // Text she erased: the screen before it was typed.
+  if (s.clear && s.checkpoint) return { to: s.checkpoint };
+  // The screen changing by itself (late content): at once.
+  if (s.late && s.checkpoint) return { to: s.checkpoint };
   if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
   return null;
 }
@@ -1620,8 +1648,9 @@ async function next(app) {
   const n = st.next || pathNext(app);
   if (!n) return;
   const doc = app.iframe.contentDocument;
-  if (n.app) return activate(n.app);
-  if (n.click) { const el = findEl(doc, n.click); if (el) el.click(); return; }
+  if (n.app) { activate(n.app); noteSwitch(n.app); return; }
+  // An <svg> (a map's backdrop) has no click(): the same click as an event.
+  if (n.click) { const el = findEl(doc, n.click); if (el) { if (el.click) el.click(); else el.dispatchEvent(new el.ownerDocument.defaultView.MouseEvent('click', { bubbles: true, cancelable: true, composed: true })); } return; }
   if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.type) { await fill(app); return; }
   if (n.to) { run(app, { to: n.to, scroll: 'keep' }, {}); return; }
@@ -1667,6 +1696,8 @@ const fontsKept = [];
 try { const list = offline ? JSON.parse(offline.text(local('/__replica/fonts'))) : await (await fetch(local('/__replica/fonts'), { cache: 'no-store' })).json(); await Promise.all(list.map(u => { const f = new FontFace('d1-font', `url("${offline ? offline.asset(local(u)) : local(u)}")`, { display: 'block' }); fontsKept.push(f); return f.load().catch(() => {}); })); } catch (e) {}
 document.addEventListener('keydown', e => onKey(e, apps[active], document), true);
 await jump(0);
+// Opened on the start (each app's load moved the path's place to its own screen): a late change there plays.
+pathAt = 0; noteLate(apps[active]);
 
 // For the run-through and determinism checks only; nothing on screen.
 window.d1 = {
@@ -1682,20 +1713,38 @@ window.d1 = {
   doc: id => apps[id || active].iframe.contentDocument,
   text(m, id) { const el = findEl(apps[id || active].iframe.contentDocument, m); return el ? textOf(el) : null; },
   reveal(m, id) { const el = findEl(apps[id || active].iframe.contentDocument, m); if (el) el.scrollIntoView({ block: 'center', inline: 'nearest' }); return !!el; },
-  locate(m, id) {
+  // Where a mouse would click it: its middle. With { visible: true }, the point nearest the middle where it's on top
+  // (a map's backdrop under its bubbles, a control half out of its pane), `covered` when that's nowhere in the window.
+  locate(m, id, opts = {}) {
     const app = apps[id || active]; const el = findEl(app.iframe.contentDocument, m);
     if (!el) return null;
-    let r = el.getBoundingClientRect(); let x = r.x, y = r.y;
-    let w = el.ownerDocument.defaultView;
-    while (w.frameElement) { const fr = w.frameElement.getBoundingClientRect(); x += fr.x; y += fr.y; w = w.parent; }
-    return { x: x + r.width / 2, y: y + r.height / 2, w: r.width, h: r.height };
+    const r = el.getBoundingClientRect(), d = el.ownerDocument, win = d.defaultView;
+    // What's on top there, through shadow roots; it's el's when el is it or holds it (across shadow roots too).
+    const hits = (px, py) => {
+      let t = d.elementFromPoint(px, py);
+      while (t && t.shadowRoot) { const u = t.shadowRoot.elementFromPoint(px, py); if (!u || u === t) break; t = u; }
+      for (let x = t; x; x = x.parentNode || x.host) if (x === el) return true;
+      return false;
+    };
+    const x0 = Math.max(r.left, 0), x1 = Math.min(r.right, win.innerWidth), y0 = Math.max(r.top, 0), y1 = Math.min(r.bottom, win.innerHeight);
+    let px = r.x + r.width / 2, py = r.y + r.height / 2, covered = false;
+    if (opts.visible && !hits(px, py)) {
+      const pts = [];
+      if (x1 > x0 && y1 > y0) for (let i = 1; i < 12; i++) for (let j = 1; j < 12; j++) pts.push([x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * j / 12]);
+      pts.sort((a, b) => Math.hypot(a[0] - px, a[1] - py) - Math.hypot(b[0] - px, b[1] - py));
+      const p = pts.find(q => hits(q[0], q[1]));
+      if (p) [px, py] = p; else covered = true;
+    }
+    let w = win;
+    while (w.frameElement) { const fr = w.frameElement.getBoundingClientRect(); px += fr.x; py += fr.y; w = w.parent; }
+    return { x: px, y: py, w: r.width, h: r.height, covered };
   },
   // Whether the field a matcher finds has the cursor (for the checks).
   focused(m, id) { const el = findEl(apps[id || active].iframe.contentDocument, m); if (!el) return false; const a = el.ownerDocument.activeElement; return !!a && (a === el || el.contains(a)); },
   // Settled: nothing playing and no hover waiting to show or hide.
-  // Settled: no move under way, fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
+  // Settled: no move under way or due (a late change), fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
   // a cold start's first visit to a screen of icons, such as Copilot's Plugins, drew them a moment late).
-  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.filling || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
+  idle: async () => { const t0 = Date.now(); while (busy || lateTimer || fontWaits.size || Object.values(apps).some(a => a.filling || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
   // Which captured hovers apply at a point, and whether their in-place changes fit (for tests/hover-check.mjs).
   hoverAt(x, y, id) {
     const app = apps[id || active];

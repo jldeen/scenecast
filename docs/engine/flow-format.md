@@ -141,6 +141,13 @@ look-alikes (only that one fires), `up` how many ancestors a click may climb to 
 `sel` from data-testid, data-tid, aria-label, role, placeholder or name, plus `text` when that's what tells it
 apart, and `in` only when it needs a landmark. Never a generated class.
 
+A checkpoint recording ([recorder.md](../recorder.md#checkpoint-recording-opt-in)) also writes `sdn`: the id of the
+node it hit, written on that node in the screen's capture as `data-sdn`. The player takes that node and nothing else
+on a screen that has it, and matches by the other fields only on one that doesn't. Its captures carry two more marks
+the player acts on: `data-sd-anchor="<control's sdn> <dx> <dy> <right dx> <control's width> <height>"` on an
+overlay a script placed by its control, and `data-sd-fit="<container width> <height> world|box [levels up]"` on a
+map's world or a chart fitted to its container.
+
 ### Streams
 
 ```js
@@ -157,7 +164,9 @@ that share of the time.
 
 `beats[0]` is where ⌥0 resets to; ⌥1 … ⌥9 are `beats[1…9]`. The compiler makes one at the start and at each app
 switch and streamed answer. The path is what was done, step by step: `{ app }`, `{ click, dx }`, `{ type, text }`,
-`{ clear }`, `{ enter }`, `{ key }`, each with the `checkpoint` state it reached; `checks/path.js` replays it.
+`{ clear }`, `{ enter }`, `{ key }`, each with the `checkpoint` state it reached; `checks/path.js` replays it. A
+checkpoint recording also writes `{ late, ms }`: the screen changed by itself (content that came after it was
+saved). The player plays it `ms` after a step lands on the screen before it (not after a jump), ⌥N at once.
 
 ### Layout rules (`apps[].layout`)
 

@@ -112,16 +112,23 @@ function fitOne(el) {
   // A chart (svg or canvas) drawn at its container's width: narrower when the container is, keeping its proportions.
   const p = el.parentElement;
   if (!p) return;
-  if (el.__sdW === undefined) {
-    el.__sdW = el.localName === 'svg' ? parseFloat(el.getAttribute('width')) : el.getBoundingClientRect().width;
-    el.__sdH = el.localName === 'svg' ? parseFloat(el.getAttribute('height')) : el.getBoundingClientRect().height;
+  const svg = el.localName === 'svg';
+  // Its size and style as captured: a load, or a morph to another screen that reuses the node, writes them again, so
+  // a size or style that isn't what this pass set is the capture's. A canvas is as wide as its container was.
+  const key = (svg ? `${el.getAttribute('width')} ${el.getAttribute('height')}` : `${el.width} ${el.height}`) + ' ' + el.getAttribute('data-sd-fit');
+  if (el.__sdKey !== key || el.getAttribute('style') !== el.__sdSet) {
+    if (el.__sdKey !== key && el.__sdVB && el.getAttribute('viewBox') === el.__sdVB) el.removeAttribute('viewBox');
+    el.__sdKey = key; el.__sdVB = null;
+    el.__sdW = svg ? parseFloat(el.getAttribute('width')) : +cw;
+    el.__sdH = svg ? parseFloat(el.getAttribute('height')) : el.width ? +cw * el.height / el.width : 0;
     el.__sdStyle = { width: el.style.width, height: el.style.height };
   }
   const w = p.clientWidth, W = el.__sdW, H = el.__sdH;
   if (!W || !H) return;
-  if (w >= W - 1) { el.style.width = el.__sdStyle.width; el.style.height = el.__sdStyle.height; return; }
-  if (el.localName === 'svg' && !el.getAttribute('viewBox')) el.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  if (w >= W - 1) { el.style.width = el.__sdStyle.width; el.style.height = el.__sdStyle.height; el.__sdSet = el.getAttribute('style'); return; }
+  if (svg && !el.getAttribute('viewBox')) { el.__sdVB = `0 0 ${W} ${H}`; el.setAttribute('viewBox', el.__sdVB); }
   el.style.width = `${w}px`; el.style.height = `${(w * H / W).toFixed(1)}px`;
+  el.__sdSet = el.getAttribute('style');
 }
 function anchorOne(el, doc) {
   const [trig, dx, dy, rdx, tw, th] = num(el.getAttribute('data-sd-anchor'));

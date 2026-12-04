@@ -19,6 +19,13 @@ node experiments/checkpoints/serve.mjs <replica dir> 47860
 node experiments/checkpoints/walk.mjs --kind b --dir <replica dir> --port 47860 --steps <steps.json> --out <dir>
 ```
 
+The production version is `"recorder": "checkpoints"` ([docs/recorder.md](../../docs/recorder.md#checkpoint-recording-opt-in)). To play a replica recorded here in the production build and player, and walk it with the production gate:
+
+```bash
+node experiments/checkpoints/to-raw.mjs <replica dir> <the demo it was recorded from> <new demo dir>
+scenecast build --demo <new demo dir> && node packages/checks/walk.mjs --demo <new demo dir>
+```
+
 - **Other tools:**
   - `edit.mjs` applies story edits with the build's own rules;
   - `rr-replay.mjs` checks an rrweb recording offline;

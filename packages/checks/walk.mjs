@@ -110,7 +110,8 @@ if (want('next') || want('arrival')) {
     } else at = now;
     seen.push(at);
   }
-  const wantSeq = []; for (const s of steps) if (s.to && !(wantSeq.length && wantSeq[wantSeq.length - 1].state === s.to && wantSeq[wantSeq.length - 1].app === s.app)) wantSeq.push({ app: s.app, state: s.to });
+  // A screen that changes by itself a moment after it's reached (the path's next step is late) isn't one ⌥N stops on.
+  const wantSeq = []; steps.forEach((s, i) => { if (s.to && !(steps[i + 1] && steps[i + 1].step.late) && !(wantSeq.length && wantSeq[wantSeq.length - 1].state === s.to && wantSeq[wantSeq.length - 1].app === s.app)) wantSeq.push({ app: s.app, state: s.to }); });
   const got = []; for (const s of seen) if (!(got.length && got[got.length - 1].state === s.state && got[got.length - 1].app === s.app)) got.push(s);
   let k = 0; while (k < wantSeq.length && got[k] && got[k].app === wantSeq[k].app && got[k].state === wantSeq[k].state) k++;
   parts.next.inOrder = k; parts.next.of = wantSeq.length;
@@ -127,6 +128,14 @@ if (want('mouse')) {
   let ok = 0, tried = 0;
   for (const s of steps.slice(1)) {
     const st = s.step;
+    // The screen changing by itself (late content): it has, by the time the replica is settled.
+    if (st.late) {
+      tried++; await settle(page);
+      const now = await where(page);
+      if (now.app === s.app && now.state === s.to) ok++;
+      else { fail('mouse', `step ${s.i} (late): stayed on ${now.app}:${now.state}, the recording went on to ${s.app}:${s.to}`); await go(page, s.app, s.to); }
+      continue;
+    }
     if (!st.click && !st.type && !st.enter && !st.key && !st.app && !st.clear) continue;
     tried++;
     try {
@@ -136,17 +145,27 @@ if (want('mouse')) {
       }
       const m = st.click || st.type || st.enter || st.clear;
       if (m && (st.click || st.type)) {
-        let r = await page.evaluate(([m, a]) => window.d1.reveal(m, a) && window.d1.locate(m, a), [m, s.app]);
+        let r = await page.evaluate(([m, a]) => window.d1.reveal(m, a) && window.d1.locate(m, a, { visible: true }), [m, s.app]);
         if (!r || !r.w) throw new Error(`no ${JSON.stringify(m).slice(0, 120)} on ${(await where(page)).state}`);
+        if (r.covered) throw new Error(`${JSON.stringify(m).slice(0, 120)} is covered everywhere on ${(await where(page)).state}`);
         await page.mouse.move(r.x, r.y, { steps: 4 }); await sleep(60);
         await page.mouse.click(r.x, r.y);
       }
       if (st.type) { await settle(page); await page.keyboard.type(st.text || '', { delay: 15 }); }
+      // Text she erased: the field's text selected and deleted, as she would.
+      if (st.clear) {
+        const r = await page.evaluate(([m, a]) => window.d1.reveal(m, a) && window.d1.locate(m, a, { visible: true }), [st.clear, s.app]);
+        if (!r || !r.w || r.covered) throw new Error(`no field ${JSON.stringify(st.clear).slice(0, 120)} on ${(await where(page)).state}`);
+        await page.mouse.click(r.x, r.y);
+        await page.keyboard.press((process.platform === 'darwin' ? 'Meta' : 'Control') + '+KeyA'); await page.keyboard.press('Backspace');
+      }
       if (st.enter) await page.keyboard.press('Enter');
       if (st.key) await page.keyboard.press(st.key);
       await settle(page);
       const now = await where(page);
-      if (!s.to || (now.app === s.app && now.state === s.to)) ok++;
+      // Or already the screen it changes to by itself (the path's next step is late), as the recording did.
+      const nx = steps[s.i + 1], movedOn = nx && nx.step.late && now.app === nx.app && now.state === nx.to;
+      if (!s.to || (now.app === s.app && now.state === s.to) || movedOn) ok++;
       else {
         fail('mouse', `step ${s.i} (${Object.keys(st).filter(k => k !== 'checkpoint').join(' ')}): landed on ${now.app}:${now.state}, the recording on ${s.app}:${s.to}`);
         await go(page, s.app, s.to); await page.evaluate(a => window.d1.activate(a), s.app);

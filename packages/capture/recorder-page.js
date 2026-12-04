@@ -15,7 +15,7 @@
   if (window.__rkrec) { Object.assign(window.__rkrec.opts, opts || {}); return 'ok'; }
   const norm = s => (s || '').replace(/\s+/g, ' ').trim();
   const R = { q: [], busy: false, pass: 0, dirty: false, opts: opts || {}, seq: 0, lastMut: Date.now(), mut: 0 };
-  if (!window.__sdIdOf) { const ids = new WeakMap(); let n = 0; window.__sdIdOf = el => { let i = ids.get(el); if (!i) { i = ++n; ids.set(el, i); } return i; }; }
+  if (!window.__sdIdOf) { let ids = new WeakMap(), n = 0; window.__sdIdOf = el => { let i = ids.get(el); if (!i) { i = ++n; ids.set(el, i); } return i; }; window.__sdIdReset = pairs => { ids = new WeakMap(pairs); for (const [, i] of pairs) if (i > n) n = i; }; }
   // The queue survives a same-origin navigation (a click that loads a new page).
   try { const s = sessionStorage.getItem('__rkq'); if (s) R.q = JSON.parse(s) || []; } catch (e) {}
   const save = () => { try { sessionStorage.setItem('__rkq', JSON.stringify(R.q)); } catch (e) {} };

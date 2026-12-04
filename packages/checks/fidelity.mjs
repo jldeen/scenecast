@@ -584,6 +584,16 @@ try {
     }
   } });
 
+  // A checkpoint recording's readiness: walked as she presents it (checks/walk.mjs), in the installed Chrome at her
+  // window size and the stage's. Any other demo: with --only walk.
+  const checkpointTake = (() => { try { return JSON.parse(readFileSync(join(demo.dir, 'recording.json'), 'utf8')).opts.mode === 'checkpoints'; } catch (e) { return false; } })();
+  if (!QUICK && (checkpointTake || only.has('walk'))) tasks.push({ id: 'walk', deps: [], run: async () => {
+    if (!want('walk')) return;
+    const r = await node('checks/walk.mjs', ['--demo', demo.dir, '--url', URL]);
+    let w = null; try { w = JSON.parse(readFileSync(join(demo.out, 'walk', 'walk.json'), 'utf8')); } catch (e) {}
+    const say = w ? Object.entries(w.parts).map(([k, v]) => `${k}: ${v.problems.length ? v.problems.slice(0, 6).join('; ') : 'ok'}`).join('\n') : r.out.split('\n').slice(-8).join('\n');
+    add('walk', 'Walked as she presents it: ⌥N alone, the path by mouse and keys, each arrival, the stage sizes, offline', r.code === 0 ? 'pass' : 'fail', say);
+  } });
   tasks.push({ id: 'keys', deps: [], run: async () => {
     // ---- keys: ⌥0 and ⌥1 … ⌥9 land on their beats; each app's ⌥ key switches to it.
     if (want('keys') && (!QUICK || beatsChanged)) {

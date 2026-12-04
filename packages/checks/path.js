@@ -55,7 +55,7 @@ async function runPath(page, flow, opt = {}) {
 
   await page.waitForFunction(() => window.d1 && window.d1.state.active);
   await page.keyboard.press(mod + 'Digit0'); await idle(); await park();
-  for (const s of flow.path || []) {
+  for (const [i, s] of (flow.path || []).entries()) {
     if (s.app) { const k = keyOf(s.app); if (k) await page.keyboard.press(mod + 'Key' + k.toUpperCase()); else await page.evaluate(id => window.d1.activate(id), s.app); await sleep(200); }
     else if (s.type) {
       await focusField(s.type);
@@ -66,7 +66,9 @@ async function runPath(page, flow, opt = {}) {
     else if (s.enter) { await page.keyboard.press('Enter'); await park(); }
     else if (s.click) { await click(s.click, s.dx); await park(); }
     else if (s.key) { await page.keyboard.press(s.key); }
-    if (s.checkpoint) { await check(s.checkpoint); await hold(800); }
+    // A screen that changes by itself a moment after it's reached (the next step is late) has by the time it's idle.
+    const nx = (flow.path || [])[i + 1];
+    if (s.checkpoint && !(nx && nx.late)) { await check(s.checkpoint); await hold(800); }
   }
   await park(); await idle();
   return { mismatches };
