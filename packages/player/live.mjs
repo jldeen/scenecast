@@ -6,9 +6,14 @@
 // command[0] ending .mjs/.js runs with this node. In every argument {port} is the port and {dir} the demo folder,
 // ~/ is the home folder, and a relative path that exists in the demo folder is made absolute. The backend gets
 // SCENECAST_LIVE_AGENT (the agent's file, for it to load first in its page) and REPLICA_EXIT_WITH_PARENT=1.
+// A live app's data in the demo folder (its recording, its steps) is secret-scanned before its backend starts: a
+// recording of a real app carries what that app sent (tokens in a config frame), and it's added after the build's scan.
+// Any finding and the app isn't started; the log names the file, line and rule, never the value.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, isAbsolute, dirname } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, isAbsolute, dirname, relative, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { at, has } from '@stuntdouble/core/lib/at.mjs';
 import { homedir } from 'node:os';
 import { connect } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +38,32 @@ export function readSteps(cfg, dir) {
   return Array.isArray(v) ? v : v.steps || [];
 }
 
+// The demo folder's files and folders a live app uses: its command's arguments inside the demo folder (a file's whole
+// folder, as a recording sits beside its parts) and its steps file. The app's own frontend (outside it) isn't data.
+export function liveDataPaths(cfg, dir) {
+  const inside = p => { const r = relative(dir, p); return r && !r.startsWith('..') && !isAbsolute(r); };
+  const out = new Set();
+  let argv = [];
+  try { argv = liveCommand(cfg, dir, 'node'); } catch (e) {}
+  for (const a of argv.slice(1)) {
+    if (typeof a !== 'string' || !isAbsolute(a) || !existsSync(a) || !inside(a)) continue;
+    const st = statSync(a); out.add(st.isDirectory() ? a : dirname(a) === dir ? a : dirname(a));
+  }
+  if (cfg.steps) { const f = isAbsolute(cfg.steps) ? cfg.steps : join(dir, cfg.steps); if (existsSync(f) && inside(f)) out.add(f); }
+  return [...out];
+}
+const scanner = has('checks') ? (await import(pathToFileURL(at('checks', 'secrets.mjs')).href)).scan : null;
+export function liveSecrets(cfg, dir, scan = scanner) {
+  if (!scan) return [];
+  const found = [];
+  for (const p of liveDataPaths(cfg, dir)) {
+    const st = statSync(p);
+    for (const f of st.isDirectory() ? scan([p]) : scan([dirname(p)]).filter(x => x.file === relative(dirname(p), p).split(sep).join('/')))
+      found.push({ file: relative(dir, st.isDirectory() ? join(p, f.file) : p).split(sep).join('/'), line: f.line, rule: f.rule });
+  }
+  return found;
+}
+
 const listening = port => new Promise(res => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); res(true); }); s.once('error', () => res(false)); });
 
 export function startLive(demo, log = console) {
@@ -42,6 +73,12 @@ export function startLive(demo, log = console) {
   for (const [id, cfg] of apps) {
     let argv;
     try { argv = liveCommand(cfg, demo.dir); } catch (e) { log.error(`live app ${id}: ${e.message}`); continue; }
+    const leaks = liveSecrets(cfg, demo.dir);
+    if (leaks.length) {
+      log.error(`live app ${id}: not started: the secret scan found ${leaks.length} in its data. Take them out, then start the replica again:\n` + leaks.slice(0, 20).map(f => `  ${f.file}:${f.line} ${f.rule}`).join('\n'));
+      ready.set(id, Promise.resolve(false));
+      continue;
+    }
     const kid = spawn(argv[0], argv.slice(1), { cwd: demo.dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SCENECAST_LIVE_AGENT: AGENT, REPLICA_EXIT_WITH_PARENT: '1' } });
     kid.stdout.on('data', d => process.stdout.write(`[${id}] ${d}`));
     kid.stderr.on('data', d => process.stderr.write(`[${id}] ${d}`));

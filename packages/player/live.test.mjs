@@ -18,3 +18,27 @@ test('a live app command fills in its port, home and the demo folder', () => {
     assert.deepEqual(readSteps({ steps: 'none.json' }, dir), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a live app whose data holds a token isn't started, and the log names where without the value", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { startLive, liveSecrets } = await import('./live.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'sd-live-'));
+  mkdirSync(join(dir, 'rec'));
+  const planted = 'Bearer ' + 'Zq7'.repeat(12);
+  writeFileSync(join(dir, 'rec', 'backend.mjs'), 'process.exit(0)\n');
+  writeFileSync(join(dir, 'rec', 'rec.jsonl'), JSON.stringify({ mcp: { headers: { Authorization: planted } } }) + '\n');
+  writeFileSync(join(dir, 'steps.json'), '[]');
+  const cfg = { command: ['rec/backend.mjs', '{port}', 'rec/rec.jsonl'], port: 47699, steps: 'steps.json' };
+  const found = liveSecrets(cfg, dir);
+  assert.equal(found.length, 1);
+  assert.deepEqual({ file: found[0].file, rule: found[0].rule }, { file: 'rec/rec.jsonl', rule: 'bearer token' });
+  const lines = [];
+  const live = startLive({ dir, cfg: { liveApps: { app: cfg } } }, { error: m => lines.push(m) });
+  assert.match(lines.join('\n'), /not started: the secret scan found 1/);
+  assert.match(lines.join('\n'), /rec\/rec\.jsonl:1 bearer token/);
+  assert.ok(!lines.join('\n').includes('Zq7Zq7'), 'no part of the token in the log');
+  assert.equal((await live.info()).app.ready, false);
+  live.stop();
+});
