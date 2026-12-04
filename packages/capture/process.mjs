@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
+import { withoutIds } from './state-ids.mjs';
 import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles, currentTake } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
 import { compileEdits, applyEdits, applyEditsJson, editWords } from '@stuntdouble/core/lib/edits.mjs';
@@ -937,6 +938,7 @@ if (process.env.SCENECAST_RUST_PUBLISH !== '1') {
 // Nothing secret may be left: no JWTs, no signed-URL parameters with values, no bearer tokens.
 const leaks = [];
 const STATE_IDS = readdirSync(join(DATA, 'snaps')).filter(f => f.endsWith('.html')).map(f => f.replace(/(\.f\d+)?\.html$/, '')).sort((a, b) => b.length - a.length);
+const noStateIds = withoutIds(STATE_IDS);
 const files = [...readdirSync(join(DATA, 'snaps')).map(f => join(DATA, 'snaps', f)), ...readdirSync(join(DATA, 'streams'), { recursive: true }).map(f => join(DATA, 'streams', f)).filter(f => /\.(html|json)$/.test(f))];
 for (const file of files) {
   const f = file.replace(/\\/g, '/').split('/').slice(-2).join('/');
@@ -946,7 +948,7 @@ for (const file of files) {
   if (/<script/i.test(t)) leaks.push(f + ' script');
   // State ids are made from what was clicked and never shown: an edit's old words in one aren't a leftover.
   // Nor is a capture's own address (its meta url: fidelity reopens it in the real product).
-  const shown = STATE_IDS.reduce((s, id) => s.split(id).join(''), /\.json$/.test(f) ? t.replace(/"url": ?"[^"]*"/g, '') : t);
+  const shown = noStateIds(/\.json$/.test(f) ? t.replace(/"url": ?"[^"]*"/g, '') : t);
   for (const e of EDITS) { if (e.dropRow || (e.to && new RegExp(e.re.source).test(e.to))) continue; e.re.lastIndex = 0; if (e.re.test(shown)) leaks.push(f + ' still has: ' + e.what.slice(0, 40)); e.re.lastIndex = 0; }
   if (HOOK) {
     const ctx = f.startsWith('streams/') || /^[^/]+\/\d{3}\.html$/.test(f) ? 'stream:' + f.split('/').slice(-2)[0] : /hovers-/.test(f) ? 'hover:' + f.replace(/.*hovers-|\.json$/g, '') : f.split('/').pop().replace(/(\.f\d+)?\.(html|json)$/, '');
