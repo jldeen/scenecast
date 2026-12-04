@@ -25,7 +25,10 @@ const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
 // same text the snapshots that use it hold.
 // What it made is kept in the raw folder's .scrub-made.json, so the build's leak scans know those values.
 const MADE = { made: new Set() }; let madeSaved = 0;
-const clean = s => { const t = scrubSecrets(String(s), MADE); if (MADE.made.size !== madeSaved) { madeSaved = MADE.made.size; recordMade(RAW, MADE); } return t; };
+// Counted as saved only once written: a write that fails is tried again with the next.
+const clean = s => { const t = scrubSecrets(String(s), MADE); if (MADE.made.size !== madeSaved) { recordMade(RAW, MADE); madeSaved = MADE.made.size; } return t; };
+// A file named by an id is named as the scrubbed files that refer to it name it.
+const fid = id => clean(id);
 const save = (p, v, ...json) => writeFileSync(p, clean(JSON.stringify(v, ...json)));
 // A receiver kept running (the desktop app's) follows demo.json: a raw folder changed there is where captures go.
 let cfgAt = demo ? statSync(join(demo.dir, 'demo.json')).mtimeMs : 0;
@@ -48,11 +51,11 @@ const EXT = { 'text/css': 'css', 'image/png': 'png', 'image/jpeg': 'jpg', 'image
 function storeBlob(buf, type, url) {
   let ext = EXT[(type || '').split(';')[0].trim().toLowerCase()];
   if (!ext) { const m = (url || '').split(/[?#]/)[0].match(/\.(woff2?|ttf|otf|png|jpe?g|gif|svg|webp|ico|css|avif)$/i); ext = m ? m[1].toLowerCase().replace('jpeg', 'jpg') : 'bin'; }
-  // Text is scrubbed, and rewritten only when that changed it: bytes that aren't UTF-8 (a font sent as text/plain, a
-  // Latin-1 stylesheet) stay exactly as they came.
+  // Text is scrubbed, and rewritten only when that changed it, in the encoding it came in.
   if (['css', 'svg', 'json'].includes(ext) || (ext === 'bin' && /^text\//i.test(type || ''))) {
-    const s = buf.toString('utf8');
-    if (Buffer.from(s, 'utf8').equals(buf)) { const c = clean(s); if (c !== s) buf = Buffer.from(c, 'utf8'); }
+    // Read as Latin-1 when it isn't UTF-8: one character a byte, so what isn't changed is written back as it came.
+    const enc = Buffer.from(buf.toString('utf8'), 'utf8').equals(buf) ? 'utf8' : 'latin1';
+    const s = buf.toString(enc), c = clean(s); if (c !== s) buf = Buffer.from(c, enc);
   }
   const sha = createHash('sha256').update(buf).digest('hex').slice(0, 24);
   const file = `${sha}.${ext}`;
@@ -225,18 +228,18 @@ createServer(async (req, res) => {
         return json(res, 200, { ok: true, n: (data.items || []).length });
       }
       case '/snap': {
-        save(join(RAW, 'snaps', data.id + '.json'), data);
+        save(join(RAW, 'snaps', fid(data.id) + '.json'), data);
         const sizes = (data.docs || []).map(d => `${d.key}:${Math.round(d.html.length / 1024)}KB/${d.urls.length}u`);
         log(`snap ${data.id} ${sizes.join(' ')}`);
         return json(res, 200, { ok: true });
       }
       case '/frame': {
-        const dir = join(RAW, 'streams', data.stream); mkdirSync(dir, { recursive: true });
+        const dir = join(RAW, 'streams', fid(data.stream)); mkdirSync(dir, { recursive: true });
         save(join(dir, String(data.n).padStart(4, '0') + '.json'), data);
         return json(res, 200, { ok: true });
       }
       case '/hover': { // one hover from the hover audit, and its picture
-        const dir = join(RAW, 'hovers', data.page); mkdirSync(dir, { recursive: true });
+        const dir = join(RAW, 'hovers', fid(data.page)); mkdirSync(dir, { recursive: true });
         const name = String(data.n).padStart(4, '0');
         if (data.shot) writeFileSync(join(dir, name + '.png'), Buffer.from(data.shot, 'base64'));
         delete data.shot;
@@ -245,7 +248,7 @@ createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
       case '/shot': {
-        writeFileSync(join(RAW, 'shots', data.id + '.png'), Buffer.from(data.b64, 'base64'));
+        writeFileSync(join(RAW, 'shots', fid(data.id) + '.png'), Buffer.from(data.b64, 'base64'));
         log(`shot ${data.id}`);
         return json(res, 200, { ok: true });
       }

@@ -9,6 +9,7 @@
 // over a credential-shaped value only when a scrub recorded making it.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { neutral, isNeutral } from './redact.mjs';
 
 // The last part of a field's name: OPENAI_API_KEY, x-api-key, clientSecret, GITHUB_TOKEN, Authorization.
@@ -20,9 +21,11 @@ const Q = String.raw`(?:\\{0,8}"|&quot;)`;
 const FIELDS = new RegExp(String.raw`(${Q}(${FIELD})${Q}\s{0,8}:\s{0,8}${Q})((?:Bearer|Basic|Token)\s{1,8})?((?:[^"\\\s&]|&(?!quot;)|\\{1,8}/){8,})`, 'gi');
 // A placeholder someone wrote, not a value: ${API_KEY}, {{token}}, <your-key>, %TOKEN%, ********, or an address.
 const PLACEHOLDER = /^(?:\$|\{|<|%|[*xX•]+$|https?:|\/)/;
-// A credential has a digit among its letters, or is long and mixed case; a word ("Password", "same-origin") isn't one.
+// A password or secret is one unless it's a plain word (a label: "Password", "Passwort"). Any other credential has a
+// digit among its letters, or is long and mixed case ("same-origin" isn't one).
 const looksSecret = (v, name) => !PLACEHOLDER.test(v) && v.toLowerCase() !== name.toLowerCase()
-  && ((/[0-9]/.test(v) && /[A-Za-z]/.test(v)) || (v.length >= 20 && /[A-Z]/.test(v) && /[a-z]/.test(v)));
+  && (/(?:password|passwd|secret)$/i.test(name) ? !/^[A-Za-z][a-z]*$/.test(v)
+    : (/[0-9]/.test(v) && /[A-Za-z]/.test(v)) || (v.length >= 20 && /[A-Z]/.test(v) && /[a-z]/.test(v)));
 const SCHEME = [
   /(\bBearer\s+)([A-Za-z0-9._~+/=-]{16,})/gi,
   /(\bBasic\s+)([A-Za-z0-9+/=]{16,})/g,
@@ -48,15 +51,33 @@ const KEY_BLOCK = /(-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)([\s\S]{0,20000}?)(-
 const credential = (head, v) => /^basic/i.test(head) ? /^[\x20-\x7e]+:[\x20-\x7e]*$/.test(Buffer.from(v, 'base64').toString('latin1'))
   : /^bearer/i.test(head) ? /[0-9._~+/=-]/.test(v) : true;
 
+const HEX = '0123456789ABCDEF';
+// The parts of a value made that the build's scans read as the value (stuntdouble-build scrub.rs): unescaped (a JSON
+// string is decoded first), and cut where their rule's characters end (a bearer stops at "=", a credential at "!").
+// Recorded with it, 8 characters or more, so the scans find the value they read in the record exactly.
+function fragments(v) {
+  const out = new Set();
+  for (const s of [v, v.replace(/\\+\//g, '/')]) {
+    out.add(s);
+    out.add((/^[A-Za-z0-9%._~+/=-]*/.exec(s) || [''])[0]);
+    out.add((/^[A-Za-z0-9._~+/-]*/.exec(s) || [''])[0]);
+  }
+  out.delete(v);
+  return [...out].filter(f => f.length >= 8);
+}
+
 export function scrubSecrets(text, stats) {
   if (typeof text !== 'string' || !text) return text;
   const swap = v => {
     if (!v || isNeutral(v)) return v;
-    const n = neutral(v), out = isNeutral(n) ? n : '';
-    if (stats) { stats.count = (stats.count || 0) + 1; (stats.made ||= new Set()).add(out); }
+    // neutral() keeps %HH as it is: the bytes a value encodes that way are swapped first, so none of them is left.
+    const h = createHash('sha256').update('scrub-secrets-pct\0' + v).digest(); let i = 0;
+    const out = neutral(v.replace(/%[0-9A-Fa-f]{2}/g, () => '%' + HEX[h[i % 32] >> 4] + HEX[h[i++ % 32] & 15]));
+    if (stats) { stats.count = (stats.count || 0) + 1; const made = (stats.made ||= new Set()); made.add(out); for (const f of fragments(out)) made.add(f); }
     return out;
   };
-  let t = text.replace(KEY_BLOCK, (m, a, body, z) => a + body.replace(/(\\[nrt])|([A-Za-z0-9+/=]+)/g, (x, esc, run) => esc || swap(run)) + z);
+  // A private key goes whole, its BEGIN and END lines too; markup and escapes in it (runs under 8) stay.
+  let t = text.replace(KEY_BLOCK, (m, a, body, z) => swap(a) + body.replace(/(\\[nrt])|([A-Za-z0-9+/=]{8,})/g, (x, esc, run) => esc || swap(run)) + swap(z));
   for (const re of FORMATS) t = t.replace(re, swap);
   for (const re of SCHEME) t = t.replace(re, (m, head, v) => head + (credential(head, v) ? swap(v) : v));
   t = t.replace(FIELDS, (m, head, name, scheme, v) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v) : v));

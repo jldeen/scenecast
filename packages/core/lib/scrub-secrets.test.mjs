@@ -104,3 +104,31 @@ test('what a scrub made is kept in the tree\'s record, merged and sorted', t => 
   assert.deepEqual(kept, [...a.made, ...b.made].sort());
   assert.ok(!JSON.stringify(kept).includes(P.bearer.slice(0, 10)));
 });
+
+test('a private key goes whole with its BEGIN and END lines; markup around it stays', () => {
+  const pem = '<pre>-----BEGIN ' + 'PRIVATE KEY-----<br>' + P.keyBody + '<br>-----END PRIVATE KEY-----</pre>';
+  const out = scrubSecrets(pem);
+  assert.doesNotMatch(out, /PRIVATE KEY/);
+  assert.ok(!out.includes(P.keyBody.slice(-10)));
+  assert.match(out, /^<pre>-----\S+ \S+ \S+-----<br>\S+<br>-----\S+ \S+ \S+-----<\/pre>$/);
+});
+
+test('no byte of a value written as %HH is left, and no value is emptied', () => {
+  const enc = '%7Bp%40ss%21%7D' + r(10);
+  const out = scrubSecrets('https://jessica:' + enc + '@db.example.com/');
+  const bytes = s => (s.match(/%[0-9A-Fa-f]{2}/g) || []).join('');
+  assert.equal(bytes(out).length, bytes(enc).length);
+  assert.notEqual(bytes(out), bytes(enc));
+  assert.ok(!out.includes(enc) && !out.includes(r(10)));
+  assert.match(out, /^https:\/\/jessica:\S{25}@db\.example\.com\/$/);
+});
+
+test('a password is a credential unless it is a plain word, and the parts the build reads are recorded', () => {
+  assert.notEqual(scrubSecrets('{"password":"hunter-two-again"}'), '{"password":"hunter-two-again"}');
+  assert.equal(scrubSecrets('{"password":"Passwort"}'), '{"password":"Passwort"}');
+  const st = {};
+  const out = scrubSecrets(JSON.stringify({ password: 'Summer' + '2024!Rain', auth: 'Bearer ' + r(26) + '==' }), st);
+  const pw = JSON.parse(out).password;
+  assert.ok(st.made.has(pw) && st.made.has(pw.split('!')[0]));
+  assert.ok([...st.made].some(v => v.endsWith('==')) && [...st.made].some(v => !v.endsWith('=') && v.length >= 26));
+});

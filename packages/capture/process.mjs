@@ -180,6 +180,9 @@ const SCRUBBED = {};
 const scrub = s => scrubSecrets(scrubSignedValues(s), SCRUBBED);
 const scrubSignedValues = s => s.replace(JWT, m => neutralOr(m)).replace(SECRET_PARAMS, (m, k) => k + (m.length > k.length ? neutralValue(m.slice(k.length)) : '')).replace(/(Bearer\s+)([A-Za-z0-9._~+/-]{20,})/g, (m, b, v) => b + neutralOr(v));
 
+// Each string in a value scrubbed (not its JSON text: an escape there isn't the text's).
+const scrubStrings = v => typeof v === 'string' ? scrub(v) : Array.isArray(v) ? v.map(scrubStrings) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrubStrings(x)])) : v;
+
 // flow.edits: sentences removed from the captured text, with any apostrophe form and the space that follows.
 // { replace: [a, b] } without `in` replaces a text the same way, everywhere. Edits limited to some captures (e.in) are
 // further down.
@@ -880,7 +883,7 @@ if (REDACT.list.length) for (const [app, h] of Object.entries(hoverOut)) {
   for (const k of Object.keys(h)) h[k] = walk(h[k], k);
 }
 // A control's recorded words (its text, name, label) get the demo's edits too; ids and file names stay as recorded.
-for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), scrub(JSON.stringify(editWords(h, EDITS))));
+for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(scrubStrings(editWords(h, EDITS))));
 
 // Into data/: only the files that changed are written, and the ones no longer made go.
 const changed = [], files0 = {};

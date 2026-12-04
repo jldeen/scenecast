@@ -69,9 +69,11 @@ impl ScrubCache {
         }
     }
 
-    fn key(&self, source: &str, ext: &str, content: &[u8; 32]) -> String {
+    /// `record`: the tree's record of values its scrubs made (MADE_FILE), which decides what's a credential.
+    fn key(&self, source: &str, ext: &str, content: &[u8; 32], record: &[u8]) -> String {
         let mut h = Sha256::new();
         h.update(self.salt);
+        h.update(sha256(record));
         h.update(source.as_bytes());
         h.update([0]);
         h.update(ext.to_ascii_lowercase().as_bytes());
@@ -340,7 +342,9 @@ fn scan_file(
         };
     }
     if let Some(c) = cache {
-        let key = c.key(source, ext, &hash.sha256);
+        // A finding holds only with the record it was made with: a value recorded later is passed over then.
+        let record = fs::read(root.join(MADE_FILE)).unwrap_or_default();
+        let key = c.key(source, ext, &hash.sha256, &record);
         if let Some(found) = c.known.get(&key).filter(|f| f.is_empty() || !redact) {
             out.findings = found.clone();
             out.hit = true;
@@ -435,6 +439,8 @@ impl Prescan {
         let Some((allowlist, mut cache)) = open() else {
             return PrescanReport::default();
         };
+        // The values a recorder's scrub made here (its .scrub-made.json), as the build loads them.
+        load_made(&self.root);
         let lookup = &cache;
         let root = self.root.clone();
         let results = crate::par::map_on(threads, &new, |(path, _)| {
@@ -744,15 +750,13 @@ pub fn save_made(root: &Path) -> Result<(), ScrubError> {
     fs::write(&path, format!("{text}\n")).map_err(|e| io_error(&path, e))
 }
 
-/// Also the start of one (8 characters or more): a recorder's scrub (scrub-secrets.mjs) records a value whole, and a
-/// rule here can stop short of its end (a bearer's `=` padding, a password's `!`).
+/// Exactly a value recorded: a recorder's scrub (scrub-secrets.mjs) records with a value the parts these rules read
+/// of it (no `=` padding for a bearer, up to a password's `!`).
 fn made(value: &str) -> bool {
     MADE.read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .is_some_and(|s| {
-            s.contains(value) || (value.len() >= 8 && s.iter().any(|m| m.starts_with(value)))
-        })
+        .is_some_and(|s| s.contains(value))
 }
 
 fn scrub_text_with(
@@ -904,13 +908,23 @@ mod tests {
         let field = format!("{{\"password\":\"{}!{}\"}}", "Summer2024", "Rain");
         let made_padded = crate::redact::neutral(&padded["Authorization: Bearer ".len()..]);
         let made_field = crate::redact::neutral("Summer2024!Rain");
-        remember_made("", &made_padded);
-        remember_made("", &made_field);
+        // With the parts the rules here read, as scrub-secrets.mjs records them.
+        for v in [
+            made_padded.as_str(),
+            made_padded.trim_end_matches('='),
+            made_field.as_str(),
+            made_field.split('!').next().unwrap(),
+        ] {
+            remember_made("", v);
+        }
         let recorded =
             format!("Authorization: Bearer {made_padded}\n{{\"password\":\"{made_field}\"}}");
         assert_ne!(recorded, format!("{padded}\n{field}"));
         let (_, found) = scrub_credentials(&recorded);
         assert!(!found.iter().any(|f| f.credential), "{found:?}");
+        // A part of a value made isn't a different value: a real one that only starts the same way still stops it.
+        let (_, found) = scrub_credentials(&format!("{{\"password\":\"{}\"}}", &made_field[..6]));
+        assert!(found.iter().any(|f| f.credential), "{found:?}");
         // One no scrub made stops it, whatever its shape.
         let real = format!(
             "Authorization: Bearer {}.{}",
@@ -918,6 +932,40 @@ mod tests {
         );
         let (_, found) = scrub_text(&real, &[]);
         assert!(found.iter().any(|f| f.credential), "{found:?}");
+    }
+
+    #[test]
+    fn a_finding_cached_before_the_record_lists_its_value_is_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        fs::create_dir_all(raw.join("snaps")).unwrap();
+        let made = crate::redact::neutral(&["4f8a2c9e7b1d", "3a6f5e0c9d2b"].concat());
+        let path = raw.join("snaps/a.json");
+        fs::write(
+            &path,
+            format!(r#"{{"html":"Authorization: Bearer {made}"}}"#),
+        )
+        .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(5))
+            .unwrap();
+        let cache_file = dir.path().join(".out/scrub-cache.txt");
+        let open = || Some((vec![], ScrubCache::at(Some(cache_file.clone()), &[])));
+        assert!(Prescan::new(&raw).look(open, 1).credentials > 0);
+        // The recorder's scrub lists the value it made; the build doesn't reuse the finding made without it.
+        fs::write(
+            raw.join(MADE_FILE),
+            serde_json::to_string(&[&made]).unwrap(),
+        )
+        .unwrap();
+        load_made(&raw);
+        let mut cache = ScrubCache::at(Some(cache_file), &[]);
+        let mut report = ScrubReport::default();
+        scrub_tree_cached(&raw, "raw", &[], false, &mut report, Some(&mut cache)).unwrap();
+        assert!(!report.has_credentials(), "{:?}", report.findings);
     }
 
     #[test]

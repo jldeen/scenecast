@@ -134,5 +134,7 @@ test('credentials a page holds never reach the raw folder or the log, and a scru
   assert.deepEqual(readFileSync(join(raw, 'blobs', index['https://cdn.example.com/i.png'].file)), png);
   // What the scrub made is recorded for the build's leak scans.
   const made = JSON.parse(readFileSync(join(raw, '.scrub-made.json'), 'utf8'));
-  assert.ok(made.length >= 3 && made.every(v => all.includes(v)));
+  const captured = text.filter(f => !f.endsWith('.scrub-made.json')).map(f => readFileSync(f, 'latin1')).join('\n');
+  const shown = /Bearer (\S+?)<\/pre>/.exec(snap.docs[0].html)[1];
+  assert.ok(made.includes(shown) && made.some(v => captured.includes(v) && v !== shown), 'the values in the captures are in the record');
 });
