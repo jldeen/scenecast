@@ -183,6 +183,8 @@ async function walkPath() {
     for (const s of flow.path || []) {
       if (s.app) app = s.app;
       const want = s.checkpoint, wapp = (S[want] || {}).app || app;
+      // A live app's part is its own steps (the clicker steps through them), not the recorded clicks.
+      if (LIVE.has(wapp)) { walk.liveSkipped = (walk.liveSkipped || 0) + 1; continue; }
       // Off track: back on as she would, with the first beat key that puts this app where the step starts from.
       let rejoined = null;
       if (derailed[wapp] && prev[wapp] && beatFor(wapp, prev[wapp]) >= 0) {
@@ -450,7 +452,7 @@ const counts = {
   composer: { tried: composer.tried, passed: composer.passed, skipped: composer.skipped },
 };
 const summary = [
-  PARTS.has('walk') && `walk ${walk.passed}/${walk.walked} steps${walk.skipped ? ` (${walk.skipped} skipped after a miss)` : ''}`,
+  PARTS.has('walk') && `walk ${walk.passed}/${walk.walked} steps${walk.skipped ? ` (${walk.skipped} skipped after a miss)` : ''}${walk.liveSkipped ? ` (${walk.liveSkipped} live-app steps left to the clicker)` : ''}`,
   PARTS.has('clicker') && `⌥N alone ${clicker.reached}/${clicker.of} screens${Object.entries(clicker.live).map(([a, l]) => ` + ${a} live ${l.done}/${l.steps} steps`).join('')}${clicker.stuck ? ` (stuck after ${clicker.stuck.from})` : ''}`,
   PARTS.has('reach') && `${reach.tried} controls on ${reach.states} screens, ${reach.dead} dead${reach.deadListed ? ` (+${reach.deadListed} off the path)` : ''}, ${geometry.checked} popups opened, ${geometry.off} away from their control`,
   PARTS.has('exits') && `${exits.opened} opened screens, ${exits.trapped} traps, ${exits.broken} broken exits`,
