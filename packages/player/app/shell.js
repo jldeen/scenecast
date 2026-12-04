@@ -3,7 +3,7 @@
 // Streamed answers replay the real run's frames, then its final page, at the flow's pace. Everything is local and
 // fixed, so it runs the same way every time. Presenter keys are hidden (see docs/flow-format.md).
 import { morphDocument, morphNode, morphChildren, pathOf, atPath, wasInserted } from './morph.js';
-import { presenterKey, guardDeadKeys } from './presenter-key.js';
+import { presenterKey, guardDeadKeys, isWindows } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow, presenterCookie, swapTargets } from './presenter-swap.js';
@@ -681,6 +681,9 @@ function onKey(e, app, doc) {
     else if (c === 'KeyN') next(app);
     else handled = false;
     if (handled) { e.preventDefault(); e.stopPropagation(); return; }
+    // Any other ⌥ key types nothing on a Mac (⌥B would put ∫ in the field she's in), as in a live app. Not on Windows:
+    // Ctrl+Alt is AltGr there, and types real characters.
+    if (!isWindows()) e.preventDefault();
   }
   // Escape closes what's open (a menu, a flyout, a pane that closes that way), or goes to the screen's esc state.
   if (e.key === 'Escape' && !busy && app) {
