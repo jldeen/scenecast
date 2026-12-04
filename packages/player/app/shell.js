@@ -1774,6 +1774,26 @@ function fitResizeGroups(doc) {
       b.__d1rg = b.style.display; b.style.display = 'none'; b.setAttribute('data-d1-rg', '');
     }
   }
+  // A command row that ends in its overflow (Word's ribbon: the ⋯ More Options, Fluent's OverflowSet): live, the
+  // groups that don't fit go into it. Here the groups just before it are hidden, from the end, until it's back
+  // inside the part that clips the row.
+  for (const more of doc.querySelectorAll('button[aria-label="More Options" i], button[aria-label="More options" i]')) {
+    let item = more, row = more.parentElement;
+    while (row && row.children.length < 3) { item = row; row = row.parentElement; }
+    if (!row) continue;
+    // The part that cuts it off: the nearest one around it that hides overflow and ends before it does.
+    const mr = more.getBoundingClientRect().right;
+    let clip = row.parentElement;
+    while (clip && !(/hidden|clip/.test(W.getComputedStyle(clip).overflowX) && clip.clientWidth > 40 && clip.getBoundingClientRect().right < mr - 1)) clip = clip.parentElement;
+    if (!clip) continue;
+    const edge = () => clip.getBoundingClientRect().right;
+    for (let i = 0; i < 20 && more.getBoundingClientRect().right > edge() + 1; i++) {
+      let prev = item.previousElementSibling;
+      while (prev && (prev.offsetWidth === 0 || prev.hasAttribute('data-d1-rg'))) prev = prev.previousElementSibling;
+      if (!prev) break;
+      prev.__d1rg = prev.style.display; prev.style.display = 'none'; prev.setAttribute('data-d1-rg', '');
+    }
+  }
 }
 function applyLayout(app) {
   if (app.tg && Object.keys(app.tg).length && app.tgGen !== app.morphGen) { tgReapply(app); app.tgGen = app.morphGen; }
