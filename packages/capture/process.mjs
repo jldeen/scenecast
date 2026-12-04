@@ -23,7 +23,7 @@ import { activePacks, packFor, packsForDemo } from '@stuntdouble/apps/index.mjs'
 import { htmlPasses, flowPacks, packPath } from '@stuntdouble/apps/build.mjs';
 import { packRules } from '@stuntdouble/core/lib/text-rules.mjs';
 import { readRedact, redactor, redactElements, neutral, isNeutral } from '@stuntdouble/core/lib/redact.mjs';
-import { scrubSecrets, MADE_FILE } from '@stuntdouble/core/lib/scrub-secrets.mjs';
+import { scrubSecrets, scrubValue, MADE_FILE } from '@stuntdouble/core/lib/scrub-secrets.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -181,7 +181,7 @@ const scrub = s => scrubSecrets(scrubSignedValues(s), SCRUBBED);
 const scrubSignedValues = s => s.replace(JWT, m => neutralOr(m)).replace(SECRET_PARAMS, (m, k) => k + (m.length > k.length ? neutralValue(m.slice(k.length)) : '')).replace(/(Bearer\s+)([A-Za-z0-9._~+/-]{20,})/g, (m, b, v) => b + neutralOr(v));
 
 // Each string in a value scrubbed (not its JSON text: an escape there isn't the text's).
-const scrubStrings = v => typeof v === 'string' ? scrub(v) : Array.isArray(v) ? v.map(scrubStrings) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrubStrings(x)])) : v;
+const scrubStrings = v => scrubValue(v, scrub);
 
 // flow.edits: sentences removed from the captured text, with any apostrophe form and the space that follows.
 // { replace: [a, b] } without `in` replaces a text the same way, everywhere. Edits limited to some captures (e.in) are

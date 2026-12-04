@@ -124,6 +124,13 @@ test('credentials a page holds never reach the raw folder or the log, and a scru
   assert.ok(all.includes('Bearer ') && all.includes('fetch failed'));
   for (const v of [bearer, key, sig, cut]) assert.ok(!all.includes(v.slice(0, 10)) && !all.includes(v.slice(-10)), 'a part of a credential was written: ' + [bearer, key, sig, cut].indexOf(v) + ' ' + text.filter(f => readFileSync(f, 'latin1').includes(v.slice(0, 10)) || readFileSync(f, 'latin1').includes(v.slice(-10))).map(f => f.slice(raw.length)));
   assert.doesNotMatch(all, /redacted/i);
+  // An id that looks like a credential is refused, with nothing written under it or any other name.
+  const odd = 'sk-' + '_'.repeat(32);
+  const before = readdirSync(join(raw, 'snaps')).length;
+  const refused = await fetch(`http://127.0.0.1:${RX}/snap`, { method: 'POST', body: JSON.stringify({ id: odd, docs: [] }) });
+  assert.equal(refused.status, 400);
+  assert.ok(!(await refused.text()).includes(odd));
+  assert.equal(readdirSync(join(raw, 'snaps')).length, before);
   // Her ids and marks are as they came; the address in the snap is the address urls.json keeps; a binary blob is as it came.
   const snap = JSON.parse(readFileSync(join(raw, 'snaps', 's1.json'), 'utf8'));
   assert.ok(snap.docs[0].html.startsWith(marks));

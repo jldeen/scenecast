@@ -35,8 +35,10 @@ const clean = s => {
   }
   return t;
 };
-// A file named by an id is named as the scrubbed files that refer to it name it.
-const fid = id => clean(id);
+// An id names a file and is referred to by the recording: one the scrub would change (it looks like a credential) is
+// refused before anything is written, so a file is never named other than its id. The id isn't echoed.
+const badId = (...ids) => ids.some(id => id !== undefined && scrubSecrets(String(id)) !== String(id));
+const refuse = res => json(res, 400, { error: 'This capture id looks like a credential, so it was not saved. Use another id.' });
 const save = (p, v, ...json) => writeFileSync(p, clean(JSON.stringify(v, ...json)));
 // A receiver kept running (the desktop app's) follows demo.json: a raw folder changed there is where captures go.
 let cfgAt = demo ? statSync(join(demo.dir, 'demo.json')).mtimeMs : 0;
@@ -236,18 +238,21 @@ createServer(async (req, res) => {
         return json(res, 200, { ok: true, n: (data.items || []).length });
       }
       case '/snap': {
-        save(join(RAW, 'snaps', fid(data.id) + '.json'), data);
+        if (badId(data.id)) return refuse(res);
+        save(join(RAW, 'snaps', data.id + '.json'), data);
         const sizes = (data.docs || []).map(d => `${d.key}:${Math.round(d.html.length / 1024)}KB/${d.urls.length}u`);
         log(`snap ${data.id} ${sizes.join(' ')}`);
         return json(res, 200, { ok: true });
       }
       case '/frame': {
-        const dir = join(RAW, 'streams', fid(data.stream)); mkdirSync(dir, { recursive: true });
+        if (badId(data.stream)) return refuse(res);
+        const dir = join(RAW, 'streams', data.stream); mkdirSync(dir, { recursive: true });
         save(join(dir, String(data.n).padStart(4, '0') + '.json'), data);
         return json(res, 200, { ok: true });
       }
       case '/hover': { // one hover from the hover audit, and its picture
-        const dir = join(RAW, 'hovers', fid(data.page)); mkdirSync(dir, { recursive: true });
+        if (badId(data.page)) return refuse(res);
+        const dir = join(RAW, 'hovers', data.page); mkdirSync(dir, { recursive: true });
         const name = String(data.n).padStart(4, '0');
         if (data.shot) writeFileSync(join(dir, name + '.png'), Buffer.from(data.shot, 'base64'));
         delete data.shot;
@@ -256,7 +261,8 @@ createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
       case '/shot': {
-        writeFileSync(join(RAW, 'shots', fid(data.id) + '.png'), Buffer.from(data.b64, 'base64'));
+        if (badId(data.id)) return refuse(res);
+        writeFileSync(join(RAW, 'shots', data.id + '.png'), Buffer.from(data.b64, 'base64'));
         log(`shot ${data.id}`);
         return json(res, 200, { ok: true });
       }

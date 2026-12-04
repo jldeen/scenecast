@@ -341,19 +341,73 @@ fn scan_file(
             Ok(out)
         };
     }
-    if let Some(c) = cache {
-        // A finding holds only with the record it was made with: a value recorded later is passed over then.
-        let record = fs::read(root.join(MADE_FILE)).unwrap_or_default();
-        let key = c.key(source, ext, &hash.sha256, &record);
-        if let Some(found) = c.known.get(&key).filter(|f| f.is_empty() || !redact) {
+    // The tree's record as it is now, for the check and the cache key alike.
+    let record = fs::read(root.join(MADE_FILE)).unwrap_or_default();
+    let keys = cache.map(|c| {
+        (
+            c.key(source, ext, &hash.sha256, &record),
+            c.key(source, ext, &hash.sha256, &[]),
+        )
+    });
+    if let (Some(c), Some((with_record, clean))) = (cache, &keys) {
+        // A finding holds only with the record it was made with; a clean result that needed no recorded value holds
+        // with any record.
+        let found = c
+            .known
+            .get(with_record)
+            .filter(|f| f.is_empty() || !redact)
+            .map(|f| (f, with_record))
+            .or_else(|| {
+                c.known
+                    .get(clean)
+                    .filter(|f| f.is_empty())
+                    .map(|f| (f, clean))
+            });
+        if let Some((found, key)) = found {
             out.findings = found.clone();
             out.hit = true;
             out.keep = true;
-            out.key = Some(key);
+            out.key = Some(key.clone());
             return Ok(out);
         }
-        out.key = Some(key);
     }
+    SCOPE.with(|s| {
+        *s.borrow_mut() = Some(Scope {
+            record: record_of(&record),
+            own: source != "raw",
+            hits: std::cell::Cell::new(0),
+            mine: std::cell::RefCell::new(HashSet::new()),
+        })
+    });
+    let scanned = scan_text(path, text, ext, source, allowlist, redact, &mut hash);
+    let hits = SCOPE.with(|s| s.borrow_mut().take().map_or(0, |s| s.hits.get()));
+    let (findings, keep, changed) = scanned?;
+    if let Some((with_record, clean)) = keys {
+        out.key = Some(if findings.is_empty() && hits == 0 {
+            clean
+        } else {
+            with_record
+        });
+    }
+    out.keep = keep;
+    if changed {
+        out.hash = hash;
+    }
+    out.findings = findings;
+    Ok(out)
+}
+
+/// A file's text scanned (and redacted, for a built file): its findings, whether its cache entry is kept, and whether
+/// it was rewritten.
+fn scan_text(
+    path: &Path,
+    text: &str,
+    ext: &str,
+    source: &str,
+    allowlist: &[String],
+    redact: bool,
+    hash: &mut FileHash,
+) -> Result<(Vec<Finding>, bool, bool), ScrubError> {
     let mut decoded_findings = Vec::new();
     let mut decoded = None;
     if ext.eq_ignore_ascii_case("json")
@@ -375,15 +429,15 @@ fn scan_file(
         });
     }
     // Raw is only reported on, so its findings are kept; a built file only when clean (else it's redacted again).
-    out.keep = findings.is_empty() || !redact;
+    let keep = findings.is_empty() || !redact;
+    let mut changed = false;
     if redact && scrubbed != text {
         fs::write(path, &scrubbed).map_err(|e| io_error(path, e))?;
         hash.len = scrubbed.len() as u64;
         hash.sha256 = sha256(scrubbed.as_bytes());
-        out.hash = hash;
+        changed = true;
     }
-    out.findings = findings;
-    Ok(out)
+    Ok((findings, keep, changed))
 }
 
 /// Captures scanned as they arrive (while recording), so the build after Stop finds them in the cache. Keeps what it
@@ -439,8 +493,6 @@ impl Prescan {
         let Some((allowlist, mut cache)) = open() else {
             return PrescanReport::default();
         };
-        // The values a recorder's scrub made here (its .scrub-made.json), as the build loads them.
-        load_made(&self.root);
         let lookup = &cache;
         let root = self.root.clone();
         let results = crate::par::map_on(threads, &new, |(path, _)| {
@@ -711,6 +763,11 @@ static MADE: std::sync::RwLock<Option<HashSet<String>>> = std::sync::RwLock::new
 /// A neutral value a scrub put in place of a secret (only when it changed it).
 pub fn remember_made(original: &str, made: &str) {
     if !made.is_empty() && made != original {
+        SCOPE.with(|s| {
+            if let Some(s) = s.borrow().as_ref() {
+                s.mine.borrow_mut().insert(made.to_owned());
+            }
+        });
         let mut set = MADE.write().unwrap_or_else(|e| e.into_inner());
         set.get_or_insert_with(HashSet::new).insert(made.to_owned());
     }
@@ -750,13 +807,90 @@ pub fn save_made(root: &Path) -> Result<(), ScrubError> {
     fs::write(&path, format!("{text}\n")).map_err(|e| io_error(&path, e))
 }
 
+/// Clears what this process remembers: a build starts with only its own demo's values (another demo's, from an
+/// earlier build or prescan in the same app, are never trusted here).
+pub fn reset_made() {
+    // Not in unit tests: they share one process and run side by side, and a build test's reset would clear another
+    // test's values mid-check.
+    #[cfg(not(test))]
+    {
+        *MADE.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// The record of the tree a file is being scanned in, read with the file (the same bytes key its cache entry, so a
+/// finding and its key never disagree), and whether this process's own values count too (not for raw captures: only
+/// their own record). `hits` counts the values it let through, so a clean result that needed none is kept whatever
+/// the record becomes.
+struct Scope {
+    record: std::sync::Arc<HashSet<String>>,
+    own: bool,
+    hits: std::cell::Cell<usize>,
+    /// What this scan of the file made itself (its JSON pass, before its text pass).
+    mine: std::cell::RefCell<HashSet<String>>,
+}
+thread_local! {
+    static SCOPE: std::cell::RefCell<Option<Scope>> = const { std::cell::RefCell::new(None) };
+}
+type Records = HashMap<[u8; 32], std::sync::Arc<HashSet<String>>>;
+/// Parsed records, by their bytes' hash (a record is read for every file).
+static RECORDS: std::sync::Mutex<Option<Records>> = std::sync::Mutex::new(None);
+fn record_of(bytes: &[u8]) -> std::sync::Arc<HashSet<String>> {
+    let key = sha256(bytes);
+    let mut all = RECORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(HashMap::new);
+    if all.len() > 64 {
+        all.clear();
+    }
+    all.entry(key)
+        .or_insert_with(|| {
+            std::sync::Arc::new(
+                serde_json::from_slice::<Vec<String>>(bytes)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            )
+        })
+        .clone()
+}
+
 /// Exactly a value recorded: a recorder's scrub (scrub-secrets.mjs) records with a value the parts these rules read
-/// of it (no `=` padding for a bearer, up to a password's `!`).
+/// of it (no `=` padding for a bearer, up to a password's `!`); `full` is the whole value the match is part of.
+fn made_in(value: &str, full: &str) -> bool {
+    SCOPE.with(|s| {
+        let s = s.borrow();
+        let in_record = s.as_ref().is_some_and(|s| {
+            s.record.contains(value)
+                || s.record.contains(full)
+                || s.mine.borrow().contains(value)
+                || s.mine.borrow().contains(full)
+        });
+        let own = s.as_ref().is_none_or(|s| s.own);
+        let hit = in_record
+            || (own
+                && MADE
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|m| m.contains(value) || m.contains(full)));
+        if hit && let Some(s) = s.as_ref() {
+            s.hits.set(s.hits.get() + 1);
+        }
+        hit
+    })
+}
 fn made(value: &str) -> bool {
-    MADE.read()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|s| s.contains(value))
+    made_in(value, value)
+}
+
+/// The whole value a match starts: up to the quote, space or markup that ends it (a password's `!`, a bearer's `=`
+/// padding are in it).
+fn full_value(text: &str, start: usize) -> &str {
+    let rest = &text[start..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || "\"'<>,;)]}&\\".contains(c))
+        .unwrap_or(rest.len());
+    &rest[..end]
 }
 
 fn scrub_text_with(
@@ -805,7 +939,9 @@ fn scrub_text_with(
                     v.to_owned()
                 }
             };
-            if rule.credential && made(&value_of(m.as_str())) {
+            let value = value_of(m.as_str());
+            let full = full_value(&current, m.end() - value.len());
+            if rule.credential && made_in(&value, full) {
                 continue;
             }
             next.push_str(&current[start..m.start()]);
@@ -966,6 +1102,75 @@ mod tests {
         let mut report = ScrubReport::default();
         scrub_tree_cached(&raw, "raw", &[], false, &mut report, Some(&mut cache)).unwrap();
         assert!(!report.has_credentials(), "{:?}", report.findings);
+    }
+
+    fn settled(path: &Path) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(5))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_raw_tree_trusts_only_its_own_record_and_whole_values() {
+        // Demo A's record holds a value; demo B has the same text as a password and no record: B is stopped, even
+        // after A was prescanned in this process.
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let pw = crate::redact::neutral(&["Abc", "!!!!!!", "Rain7"].concat());
+        for t in [&a, &b] {
+            fs::create_dir_all(t.join("snaps")).unwrap();
+            let f = t.join("snaps/s.json");
+            fs::write(&f, format!(r#"{{"password":"{pw}"}}"#)).unwrap();
+            settled(&f);
+        }
+        // Recorded whole, as scrub-secrets.mjs records it (no part under 8 characters).
+        fs::write(a.join(MADE_FILE), serde_json::to_string(&[&pw]).unwrap()).unwrap();
+        let open = || Some((vec![], ScrubCache::at(None, &[])));
+        assert_eq!(
+            Prescan::new(&a).look(open, 1).credentials,
+            0,
+            "A: its own whole value passes"
+        );
+        let mut rb = ScrubReport::default();
+        scrub_tree(&b, "raw", &[], false, &mut rb).unwrap();
+        assert!(rb.has_credentials(), "B doesn't take A's record");
+        // And in A, a different value that only starts the same way is still stopped.
+        fs::write(
+            a.join("snaps/s.json"),
+            format!(r#"{{"password":"{}!!!!!!Zz9"}}"#, &pw[..3]),
+        )
+        .unwrap();
+        let mut ra = ScrubReport::default();
+        scrub_tree(&a, "raw", &[], false, &mut ra).unwrap();
+        assert!(ra.has_credentials());
+    }
+
+    #[test]
+    fn a_clean_capture_stays_cached_when_the_record_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        fs::create_dir_all(raw.join("snaps")).unwrap();
+        let f = raw.join("snaps/a.json");
+        fs::write(&f, r#"{"html":"<p>hello</p>"}"#).unwrap();
+        settled(&f);
+        let cache_file = dir.path().join(".out/scrub-cache.txt");
+        let open = || Some((vec![], ScrubCache::at(Some(cache_file.clone()), &[])));
+        assert_eq!(Prescan::new(&raw).look(open, 1).scanned, 1);
+        // Another capture adds a value to the record; the clean one isn't scanned again at build.
+        fs::write(
+            raw.join(MADE_FILE),
+            serde_json::to_string(&["Qx7Lm2Pw5RAb"]).unwrap(),
+        )
+        .unwrap();
+        let mut cache = ScrubCache::at(Some(cache_file), &[]);
+        let mut report = ScrubReport::default();
+        scrub_tree_cached(&raw, "raw", &[], false, &mut report, Some(&mut cache)).unwrap();
+        // The snap from the cache; only the new record file itself is scanned.
+        assert_eq!((cache.hits, cache.scanned), (1, 1));
+        assert!(!report.has_credentials());
     }
 
     #[test]

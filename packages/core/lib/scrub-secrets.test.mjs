@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { scrubSecrets, recordMade, MADE_FILE } from './scrub-secrets.mjs';
+import { scrubSecrets, scrubValue, recordMade, MADE_FILE } from './scrub-secrets.mjs';
 import { scan } from '@stuntdouble/checks/secrets.mjs';
 
 // Planted secrets, put together here so this file holds none.
@@ -145,4 +145,13 @@ test('a key wrapped in short lines, a punctuation-only URL password and a token 
   const s = scrubSecrets(json);
   assert.ok(!s.includes(P.bearer.slice(0, 10)) && !s.includes(P.github.slice(-10)));
   assert.equal(JSON.parse(s).text.split('\n').length, 3);
+});
+
+test('a hover operation keeps its structure, and a value under a credential-named attribute is scrubbed', () => {
+  const op = { ops: [{ sel: '#a', set: { 'data-secret': P.mcpKey, title: 'Open settings' }, was: { 'data-secret': null } }] };
+  const out = scrubValue(op);
+  assert.ok(!JSON.stringify(out).includes(P.mcpKey.slice(-10)));
+  assert.equal(out.ops[0].set['data-secret'].length, P.mcpKey.length);
+  assert.equal(out.ops[0].set.title, 'Open settings');
+  assert.deepEqual(out.ops[0].was, { 'data-secret': null });
 });

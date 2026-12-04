@@ -91,6 +91,15 @@ export function scrubSecrets(text, stats) {
   return t;
 }
 
+// Each string in a value scrubbed (not its JSON text: an escape there isn't the text's), a string under a key with its
+// key, so a field named like a credential (an attribute data-secret) is seen. `scrub` defaults to scrubSecrets.
+export function scrubValue(v, scrub = scrubSecrets, key) {
+  if (typeof v === 'string') return key === undefined ? scrub(v) : JSON.parse(scrub(JSON.stringify({ [key]: v })))[key];
+  if (Array.isArray(v)) return v.map(x => scrubValue(x, scrub));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrubValue(x, scrub, k)]));
+  return v;
+}
+
 export const MADE_FILE = '.scrub-made.json';
 // Adds what a scrub made (stats.made) to dir's record: a sorted list of neutral values, none of them a secret.
 export function recordMade(dir, stats) {
