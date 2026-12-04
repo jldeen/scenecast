@@ -1780,7 +1780,6 @@ function applyLayout(app) {
   for (const h of hvState(app).on) hvPlace(h);
   for (const r of clkState(app).open) hvPlace(r.place);
   if (!app.state || S[app.state]?.fallback) return;
-  try { for (const d of docsOf(app.iframe.contentDocument)) { pz.resize(app, d); fitWidths(d, app.morphGen); } } catch (e) { note(e); }
   floatCaptured(app);
   const L = layoutOf(app.id) || {};
   const doc = app.iframe.contentDocument;
@@ -1912,6 +1911,8 @@ function applyLayout(app) {
   }
   // Last: what the passes above changed can change a row's height.
   for (const d of docsOf(doc)) restackRows(d);
+  // Maps and widths fitted to the window, after the passes that swap parts in (a band's capture puts its own back).
+  try { for (const d of docsOf(doc)) { pz.resize(app, d); fitWidths(d, app.morphGen); } } catch (e) { note(e); }
   // And move a control (a band's capture swapped in, a pane capped to its row): the popups are placed again against
   // where their controls are now.
   for (const h of hvState(app).on) hvPlace(h);

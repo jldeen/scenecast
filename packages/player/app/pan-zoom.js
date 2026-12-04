@@ -124,9 +124,13 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (a
     const content = { w: el.offsetWidth || (e.size || [])[0], h: el.offsetHeight || (e.size || [])[1] };
     const size = { w: pane.clientWidth, h: pane.clientHeight };
     // The captured view was made for the pane at the captured window's size: here it's fitted to this one.
-    const rec = recorded(app, doc, () => ({ w: pane.clientWidth, h: pane.clientHeight }));
-    const view1 = refit(view, rec, size), fit = fitScale(e, rec, content) * (view1.k / view.k);
-    st = { el, pane, svg, view: view1, initial: { ...view1 }, fit, content, size, refitted: view1 !== view, held: (e.rules || []).map(r => !!(r.hold && doc.querySelector(r.hold))), engaged: false };
+    // (Or the pane size the transform was last made for, here: a screen read again after a morph.)
+    const mine = el.__d1pz && el.__d1pz.tr === (svg ? el.getAttribute('transform') : el.style.transform) ? el.__d1pz.size : null;
+    const rec = mine || recorded(app, doc, () => ({ w: pane.clientWidth, h: pane.clientHeight }));
+    const fit0 = fitScale(e, rec, content), view1 = refit(view, rec, size), fit = fit0 * (view1.k / view.k);
+    st = { el, pane, svg, view: view1, initial: { ...view1 }, fit, content, size, base: { view, size: rec, fit: fit0 }, refitted: view1 !== view, held: (e.rules || []).map(r => !!(r.hold && doc.querySelector(r.hold))), engaged: false };
+    // Already right for this pane: what its transform is for, so a resize can refit it from here.
+    if (!st.refitted) el.__d1pz = { size, tr: svg ? el.getAttribute('transform') : el.style.transform };
     all.st.set(e.i, st);
     return st;
   }
@@ -137,6 +141,8 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (a
     if (st.held.some(Boolean) && rel < (e.release ?? 0)) st.held = st.held.map(() => false);
     if (st.svg) st.el.setAttribute('transform', viewTransform(view, true));
     else st.el.style.transform = viewTransform(view);
+    // The pane size this transform is for, while it's the one on the element (a morph puts the captured one back).
+    st.el.__d1pz = { size: st.size, tr: st.svg ? st.el.getAttribute('transform') : st.el.style.transform };
     if (e.dots) {
       const layer = (v, first) => { const parts = (v || '').split(/,(?![^(]*\))/); parts[0] = first; return parts.join(','); };
       const s = st.pane.style, d = r4(e.dots * view.k);
@@ -209,7 +215,7 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (a
         if (!v) { if (st.refitted) try { apply(doc, e, st); } catch (x) { note(x); } continue; }
         if (v.zoom) st.view = zoomAt(st.view, v.zoom, st.pane.clientWidth / 2, st.pane.clientHeight / 2, { min: 0, max: Infinity });
         st.view = { ...st.view, x: st.view.x + (v.dx || 0), y: st.view.y + (v.dy || 0) };
-        st.initial = { ...st.view };
+        st.initial = { ...st.view }; st.base = { view: { ...st.view }, size: { ...st.size }, fit: st.fit };
         try { apply(doc, e, st); } catch (x) { note(x); }
       }
     },
@@ -217,13 +223,27 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (a
     // at its middle, fitted to the pane's new size.
     resize(app, doc) {
       for (const e of forApp(app, doc)) {
+        // This screen's view; or, when a morph since dropped it, a transform this made (for the pane size it was
+        // made for, kept on the element), read again and refitted.
         const all = app.pz && app.pz.gen === app.morphGen && app.pz.doc === doc ? app.pz : null;
-        const st = all && all.st.get(e.i); if (!st || !st.el.isConnected) continue;
+        let st = all && all.st.get(e.i);
+        const trOf = el => el.namespaceURI === 'http://www.w3.org/2000/svg' ? el.getAttribute('transform') : el.style.transform;
+        // A morph (a band's capture swapped in) put the captured transform back: read it again from the capture.
+        if (st && st.el.isConnected && !st.engaged && (!st.el.__d1pz || st.el.__d1pz.tr !== trOf(st.el))) { all.st.delete(e.i); st = null; }
+        if (!st || !st.el.isConnected) {
+          const pane = doc.querySelector(e.pane), el = pane && (pane.matches(e.sel) ? pane : pane.querySelector(e.sel));
+          if (!el || (el.__d1pz && el.__d1pz.tr !== trOf(el) && !all)) continue;
+          st = stateOf(app, doc, e); if (!st) continue;
+          if (st.refitted) { st.refitted = false; try { apply(doc, e, st); } catch (x) { note(x); } }
+          continue;
+        }
         const size = { w: st.pane.clientWidth, h: st.pane.clientHeight };
         if (Math.abs(size.w - st.size.w) < 1 && Math.abs(size.h - st.size.h) < 1) continue;
-        const s = Math.min(size.w / st.size.w, size.h / st.size.h);
-        st.view = refit(st.view, st.size, size); st.initial = refit(st.initial, st.size, size);
-        st.fit *= s; st.size = size;
+        // From the view the screen came with (so a window made smaller and then larger again comes back whole); a view
+        // she has zoomed or moved is refitted from where it is.
+        if (st.engaged) { const s = Math.min(size.w / st.size.w, size.h / st.size.h); st.view = refit(st.view, st.size, size); st.fit *= s; }
+        else { st.view = refit(st.base.view, st.base.size, size); st.fit = st.base.fit * (st.view.k / st.base.view.k); }
+        st.initial = refit(st.base.view, st.base.size, size); st.size = size;
         try { apply(doc, e, st); } catch (x) { note(x); }
       }
     },

@@ -96,3 +96,25 @@ test('refit: a view made for a wider pane shows the same part of the map in a na
   // The same size: untouched.
   assert.equal(refit(v, from, { ...from }), v);
 });
+
+test('a window switched in place refits the map, also after a morph puts the captured view back', () => {
+  const m = mapPage(), pane = m.doc.querySelector(m.PANE);
+  const flow = { panZoom: [{ app: 'w', pane: m.PANE, sel: m.SEL, rules: [] }] };
+  // Captured in a 1000×500 pane (the recorded window).
+  const pz = createPanZoom({ flow, frameKeyOf: () => null, recorded: () => ({ w: 1000, h: 500 }) });
+  const app = { id: 'w', state: 's1', morphGen: 1 };
+  pz.land(app, m.doc);
+  assert.equal(m.el.style.transform, 'translate(0px, 0px) scale(1)');
+  // Her laptop plugged into a 1080p display at 2x: the pane is 800 wide.
+  pane.clientWidth = 800;
+  pz.resize(app, m.doc);
+  assert.equal(m.el.style.transform, 'translate(0px, 50px) scale(0.8)');
+  // A step's morph swaps the captured screen back in (its transform, a new generation): it lands fitted from the capture.
+  m.el.style.transform = 'translate(0px, 0px) scale(1)'; app.morphGen = 2;
+  pz.land(app, m.doc);
+  assert.equal(m.el.style.transform, 'translate(0px, 50px) scale(0.8)');
+  // And back to the laptop.
+  pane.clientWidth = 1000;
+  pz.resize(app, m.doc);
+  assert.equal(m.el.style.transform, 'translate(0px, 0px) scale(1)');
+});
