@@ -135,3 +135,24 @@ test('a step that lands before the captured window size is known leaves the map 
   pz.resize(app, m.doc);
   assert.equal(m.el.style.transform, 'translate(0px, 50px) scale(0.8)');
 });
+
+test("a screen with its own view, reached before its recorded window is known, lands as a direct open does", () => {
+  const m = mapPage(), pane = m.doc.querySelector(m.PANE);
+  const flow = { panZoom: [{ app: 'w', pane: m.PANE, sel: m.SEL, rules: [], views: { s5: { dy: -40 } } }] };
+  const open = rec => { m.el.style.transform = 'translate(0px, 0px) scale(1)'; delete m.el.__d1pz; return createPanZoom({ flow, frameKeyOf: () => null, recorded: () => rec() }); };
+  pane.clientWidth = 800;
+  // Opened directly: the capture's window known from the start.
+  const direct = open(() => ({ w: 1000, h: 500 }));
+  direct.land({ id: 'w', state: 's5', morphGen: 1 }, m.doc);
+  const want = m.el.style.transform;
+  assert.equal(want, 'translate(0px, 10px) scale(0.8)');
+  // By Alt+N: the window is loading when it lands, known by the layout pass after; landing again changes nothing.
+  let rec = null;
+  const pz = open(() => rec), app = { id: 'w', state: 's5', morphGen: 1 };
+  pz.land(app, m.doc);
+  assert.equal(m.el.style.transform, 'translate(0px, 0px) scale(1)');
+  rec = { w: 1000, h: 500 };
+  pz.resize(app, m.doc);
+  pz.land(app, m.doc);
+  assert.equal(m.el.style.transform, want);
+});

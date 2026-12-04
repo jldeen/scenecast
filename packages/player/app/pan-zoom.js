@@ -206,19 +206,22 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (a
   }
   const emptyAt = (target, e) => !!(e.empty && target && target.closest && target.closest(e.pane) && !target.closest(CONTROL));
 
+  // A screen arriving: with its own view (views) zoomed and moved that way, its rules applied; captured in a window
+  // of another size, fitted to this one. Once per screen.
+  function arrive(app, doc, e, st) {
+    if (st.arrived) return;
+    st.arrived = true;
+    const v = e.views && e.views[app.state];
+    if (!v) { if (st.refitted) try { apply(doc, e, st); } catch (x) { note(x); } return; }
+    if (v.zoom) st.view = zoomAt(st.view, v.zoom, st.pane.clientWidth / 2, st.pane.clientHeight / 2, { min: 0, max: Infinity });
+    st.view = { ...st.view, x: st.view.x + (v.dx || 0), y: st.view.y + (v.dy || 0) };
+    st.initial = { ...st.view }; st.base = { view: { ...st.view }, size: { ...st.size }, fit: st.fit };
+    try { apply(doc, e, st); } catch (x) { note(x); }
+  }
+
   return {
-    // On arrival: a screen with its own view (views) comes zoomed and moved that way, its rules applied; one captured
-    // in a window of another size comes fitted to this one.
     land(app, doc) {
-      for (const e of forApp(app, doc)) {
-        const v = e.views && e.views[app.state];
-        const st = stateOf(app, doc, e); if (!st) continue;
-        if (!v) { if (st.refitted) try { apply(doc, e, st); } catch (x) { note(x); } continue; }
-        if (v.zoom) st.view = zoomAt(st.view, v.zoom, st.pane.clientWidth / 2, st.pane.clientHeight / 2, { min: 0, max: Infinity });
-        st.view = { ...st.view, x: st.view.x + (v.dx || 0), y: st.view.y + (v.dy || 0) };
-        st.initial = { ...st.view }; st.base = { view: { ...st.view }, size: { ...st.size }, fit: st.fit };
-        try { apply(doc, e, st); } catch (x) { note(x); }
-      }
+      for (const e of forApp(app, doc)) { const st = stateOf(app, doc, e); if (st) arrive(app, doc, e, st); }
     },
     // The window changed (a display plugged in, the zoom): each map on the screen keeps its relative zoom and the point
     // at its middle, fitted to the pane's new size.
@@ -234,8 +237,12 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (a
         if (!st || !st.el.isConnected) {
           const pane = doc.querySelector(e.pane), el = pane && (pane.matches(e.sel) ? pane : pane.querySelector(e.sel));
           if (!el || (el.__d1pz && el.__d1pz.tr !== trOf(el) && !all)) continue;
+          // The captured transform (none this made, as when landing came before the window size was known): it
+          // arrives now, with the screen's own view, as on landing.
+          const captured = !(el.__d1pz && el.__d1pz.tr === trOf(el));
           st = stateOf(app, doc, e); if (!st) continue;
-          if (st.refitted) { st.refitted = false; try { apply(doc, e, st); } catch (x) { note(x); } }
+          if (captured) arrive(app, doc, e, st);
+          else if (st.refitted) { st.refitted = false; try { apply(doc, e, st); } catch (x) { note(x); } }
           continue;
         }
         const size = { w: st.pane.clientWidth, h: st.pane.clientHeight };
