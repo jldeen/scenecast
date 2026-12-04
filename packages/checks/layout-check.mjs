@@ -121,6 +121,12 @@ async function shot(page, path) {
   if (path) writeFileSync(path, buf);
   return buf;
 }
+// The mouse parks where nothing is (the window's right edge, half way down): a corner can sit on a real control and
+// show its tooltip, which is the replica working, not a fault.
+const park = async p => { const [w, h] = await p.evaluate(() => [innerWidth, innerHeight]); await p.mouse.move(w - 2, Math.round(h / 2)); };
+// Tooltips or hover cards showing with nothing hovered (a hover kept in a capture, or left from a step).
+const strayTips = (p, app) => p.evaluate(a => { const d = window.d1.doc(a); if (!d) return [];
+  return [...d.querySelectorAll('[role=tooltip]')].filter(e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 2 && r.height > 2 && cs.visibility !== 'hidden' && +cs.opacity > 0.1 && cs.display !== 'none'; }).map(e => (e.textContent || '').trim().slice(0, 50)); }, app).catch(() => []);
 const sigExpr = () => { const s = window.d1.state, a = s.active, l = (window.d1.live || {})[a]; return l ? `${a}#${l.index}` : `${a}:${s.states[a]}`; };
 async function pixelDiff(shotA, shotB) {
   if (!cmpPage) cmpPage = await (await b.newContext()).newPage();
@@ -161,8 +167,9 @@ async function arrivePass(size, row, direct) {
       const shown = now.shown;
       if (k.id in direct && bandOff(shown, direct[k.id])) probs.push({ kind: 'arrival', what: `reached by ⌥N it shows ${shown}; opened directly at this size it shows ${direct[k.id]}` });
       // And it looks the same: the screen she arrived at, against the same screen opened directly, both settled.
-      await page.mouse.move(2, 2); await page.waitForTimeout(1500); await settle(page);
-      await arrive(dpage, k.id); await dpage.mouse.move(2, 2); await dpage.waitForTimeout(1500); await settle(dpage);
+      await park(page); await page.waitForTimeout(1500); await settle(page);
+      for (const t of await strayTips(page, S[k.id].app)) probs.push({ kind: 'popup', what: `a tooltip shows with nothing hovered: "${t}"` });
+      await arrive(dpage, k.id); await park(dpage); await dpage.waitForTimeout(1500); await settle(dpage);
       const diff = await pixelDiff(await shot(page), await shot(dpage));
       if (diff > PIXEL_MAX) {
         const dir = join(OUT, 'arrival', specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
@@ -235,8 +242,9 @@ if (!args.includes('--no-resize')) {
         const want = await (await freshPage(size, id)).evaluate(a => window.d1.shownSnap(a), S[id].app);
         if (bandOff(shown, want)) probs.push({ kind: 'arrival', what: `after the switch it shows ${shown}; opened directly at this size it shows ${want}` });
         // And it looks the same as the screen opened directly at this size, both settled.
-        await page.mouse.move(2, 2); await page.waitForTimeout(1500); await settle(page);
-        const fp = await freshPage(size, id); await fp.mouse.move(2, 2); await fp.waitForTimeout(1500); await settle(fp);
+        await park(page); await page.waitForTimeout(1500); await settle(page);
+        for (const t of await strayTips(page, S[id].app)) probs.push({ kind: 'popup', what: `a tooltip shows with nothing hovered: "${t}"` });
+        const fp = await freshPage(size, id); await park(fp); await fp.waitForTimeout(1500); await settle(fp);
         const diff = await pixelDiff(await shot(page), await shot(fp));
         if (diff > PIXEL_MAX) {
           const dir = join(OUT, 'arrival', 'live-' + specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
