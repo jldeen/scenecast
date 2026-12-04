@@ -3,13 +3,27 @@
 // a switch to its first app. Its app keys are demo.json's, as for any recording.
 //   node packages/capture/join.mjs --out <raw folder> <take raw folder> <take raw folder> […]
 // Each take is a checkpoint recording (record.mode "checkpoints") without side captures (record side: their pages
-// aren't renamed). An app in more than one take is refused, and so is an output folder that is or holds a take.
-// It's made beside the output folder and put in its place once whole. A state, snap or stream id another take has already is renamed
-// t<n>-<id>, everywhere it's named; blobs and urls.json are merged (a file the first take has for an address wins).
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// aren't renamed). An app in more than one take is refused, and so is an output folder that isn't new and empty or
+// that holds a take. It's made beside the output folder and put in its place once whole. A state, snap or stream id
+// an earlier take has already is renamed t<n>-<id> (or t<n>-<id>-2, … when that's taken too), everywhere it's named;
+// blobs and urls.json are merged (a file the first take has for an address wins).
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
-const mapOf = (ids, taken, k) => Object.fromEntries(ids.map(id => [id, taken.has(id) ? `t${k + 1}-${id}` : id]));
+// A take's ids: each one no earlier take has keeps its name; each other one gets a name nothing has (taken holds
+// the earlier takes' ids, and gets this take's).
+const mapOf = (ids, taken, k) => {
+  const m = {};
+  for (const id of ids) if (!taken.has(id)) m[id] = id;
+  for (const id of ids) m[id] === id && taken.add(id);
+  for (const id of ids) {
+    if (m[id] === id) continue;
+    let n = `t${k + 1}-${id}`;
+    for (let i = 2; taken.has(n); i++) n = `t${k + 1}-${id}-${i}`;
+    m[id] = n; taken.add(n);
+  }
+  return m;
+};
 
 // takes: [{ rec, snaps: [snap ids in its snaps/], streams: [stream folders in its streams/] }]. Returns the joined
 // recording, each take's snap and stream renames, and notes.
@@ -27,18 +41,14 @@ export function joinTakes(takes) {
   const maps = [];
   for (const [k, t] of takes.entries()) {
     const r = t.rec;
-    const sm = mapOf(Object.keys(r.states || {}), takenStates, k), snapm = mapOf(t.snaps, takenSnaps, k), strm = mapOf(t.streams, takenStreams, k);
-    for (const v of Object.values(sm)) takenStates.add(v);
-    for (const v of Object.values(snapm)) takenSnaps.add(v);
-    for (const v of Object.values(strm)) takenStreams.add(v);
+    const sm = mapOf(Object.keys(r.states || {}), takenStates, k), snapm = mapOf(t.snaps, takenSnaps, k);
+    // A stream's key in the recording and its folder (its raw) are one name space: one name each, renamed together.
+    const strm = mapOf([...new Set([...t.streams, ...Object.keys(r.streams || {}), ...Object.values(r.streams || {}).map(s => s.raw).filter(Boolean)])], takenStreams, k);
     const st = id => (id in sm ? sm[id] : id), sn = id => (id in snapm ? snapm[id] : id);
-    // A stream's name in the recording is its folder (raw); one not in the folder list keeps a renamed key anyway.
-    const streamKey = {}; for (const key of Object.keys(r.streams || {})) streamKey[key] = takenStreams.has(key) && !(key in strm) ? `t${k + 1}-${key}` : (strm[key] || key);
-    for (const v of Object.values(streamKey)) takenStreams.add(v);
     const tr = t0 => {
       const t1 = { ...t0 };
       for (const f of ['to', 'empty']) if (typeof t1[f] === 'string') t1[f] = st(t1[f]);
-      if (t1.stream) t1.stream = streamKey[t1.stream] || t1.stream;
+      if (t1.stream) t1.stream = strm[t1.stream] || t1.stream;
       if (t1.query) t1.query = Object.fromEntries(Object.entries(t1.query).map(([w, s]) => [w, st(s)]));
       return t1;
     };
@@ -48,7 +58,7 @@ export function joinTakes(takes) {
       if (s.typedOf) s.typedOf = { ...s.typedOf, base: st(s.typedOf.base) };
       out.states[st(id)] = s;
     }
-    for (const [key, s0] of Object.entries(r.streams || {})) out.streams[streamKey[key]] = { ...s0, raw: strm[s0.raw] || s0.raw, to: st(s0.to) };
+    for (const [key, s0] of Object.entries(r.streams || {})) out.streams[strm[key]] = { ...s0, raw: strm[s0.raw] || s0.raw, to: st(s0.to) };
     out.apps.push(...(r.apps || []).map(a => ({ ...a, start: st(a.start), end: st(a.end) })));
     out.path.push(...(r.path || []).map(p => (p.checkpoint ? { ...p, checkpoint: st(p.checkpoint) } : { ...p })));
     out.beats.push(...(r.beats || []).map(b => ({ ...b, label: k ? `${b.label}` : b.label, states: Object.fromEntries(Object.entries(b.states || {}).map(([a, s]) => [a, st(s)])) })));
@@ -80,10 +90,13 @@ const list = (dir, ext) => (existsSync(dir) ? readdirSync(dir).filter(f => !ext 
 const within = (a, b) => { const r = relative(b, a); return r === '' || (!r.startsWith('..') && !r.startsWith(sep) && !/^[A-Za-z]:/.test(r)); };
 export function joinFolders(dirs, finalDir) {
   for (const d of dirs) if (within(d, finalDir) || within(finalDir, d)) throw new Error(`the output folder ${finalDir} is or holds a take (${d}): join into a new folder`);
+  if (existsSync(finalDir) && readdirSync(finalDir).length) throw new Error(`the output folder ${finalDir} isn't empty: join into a new folder`);
   const takes = dirs.map(d => ({ dir: d, rec: JSON.parse(readFileSync(join(d, 'recording.json'), 'utf8')), snaps: list(join(d, 'snaps'), '.json'), streams: list(join(d, 'streams')).filter(f => !/\./.test(f)), hovers: list(join(d, 'hovers')).length > 0 }));
   const { rec, maps, notes } = joinTakes(takes);
-  const outDir = join(dirname(finalDir), `.${basename(finalDir)}.joining`);
-  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(dirname(finalDir), { recursive: true });
+  const outDir = mkdtempSync(join(dirname(finalDir), `.${basename(finalDir)}.joining-`));
+  // Only the folder made here is ever removed (a join that fails part way).
+  try {
   for (const d of ['snaps', 'shots', 'streams', 'blobs']) mkdirSync(join(outDir, d), { recursive: true });
   const urls = {};
   for (const [k, t] of takes.entries()) {
@@ -107,8 +120,10 @@ export function joinFolders(dirs, finalDir) {
   if (existsSync(join(dirs[0], 'viewport.json'))) cpSync(join(dirs[0], 'viewport.json'), join(outDir, 'viewport.json'));
   rec.notes.push(...notes);
   writeFileSync(join(outDir, 'recording.json'), JSON.stringify(rec, null, 1));
-  rmSync(finalDir, { recursive: true, force: true });
+  // The output folder is new or empty (checked above): an empty one is taken out for the rename.
+  if (existsSync(finalDir)) rmdirSync(finalDir);
   renameSync(outDir, finalDir);
+  } catch (e) { rmSync(outDir, { recursive: true, force: true }); throw e; }
   return { states: Object.keys(rec.states).length, steps: rec.path.length, apps: rec.apps.map(a => a.id), notes };
 }
 

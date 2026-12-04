@@ -375,7 +375,7 @@ function onKey(e, app, doc) {
     if (/^Digit\d$/.test(c)) jump(+c.slice(5));
     else if (c === 'ArrowRight') switchApp(1);
     else if (c === 'ArrowLeft') switchApp(-1);
-    else if (APP_KEYS[c]) { activate(APP_KEYS[c]); noteSwitch(APP_KEYS[c]); }
+    else if (APP_KEYS[c]) { nextOff(); activate(APP_KEYS[c]); noteSwitch(APP_KEYS[c]); }
     else if (c === 'KeyP') fill(app);
     else if (c === 'KeyN') next(app);
     else handled = false;
@@ -1530,7 +1530,7 @@ function activate(id) {
   autofocus(apps[id]);
   syncChrome();
 }
-function switchApp(d) { const id = order[(order.indexOf(active) + d + order.length) % order.length]; activate(id); noteSwitch(id); }
+function switchApp(d) { const id = order[(order.indexOf(active) + d + order.length) % order.length]; nextOff(); activate(id); noteSwitch(id); }
 
 async function loadApp(app, stateId) {
   hvClear(app); clkClear(app);
@@ -1552,22 +1552,26 @@ async function jump(n) {
   const b = flow.beats[n];
   if (!b) return;
   const my = ++gen;
-  { const st = b.states[b.active], i = (flow.path || []).findIndex(s => s.checkpoint === st); pathAt = n === 0 || i < 0 ? 0 : i; }
+  // The beat's place on the path: loading the other apps moves it to their screens, so it's set again after.
+  const at = (() => { const st = b.states[b.active], i = (flow.path || []).findIndex(s => s.checkpoint === st); return n === 0 || i < 0 ? 0 : i; })();
+  pathAt = at;
+  nextOff();
   for (const h of hooks.jump) h(n);
   busy++;
   try {
     clearTimeout(hoverTimer);
     await Promise.all(order.map(id => loadApp(apps[id], b.states[id])));
-    if (gen === my) activate(b.active);
+    if (gen === my) { pathAt = at; activate(b.active); if (n === 0) noteLate(apps[b.active]); }
   } catch (e) { note(e); } finally { busy--; }
 }
 
 // ⌥P types the scripted text (fill[].value) into the field she's in, or the screen's first field, at a steady pace.
-async function fill(app) {
+// want: one field and its text (⌥N's typed step) instead of the screen's.
+async function fill(app, want = null) {
   if (busy) return;
   const st = S[app.state] || {};
   const doc = app.iframe.contentDocument;
-  const fills = st.fill || [];
+  const fills = want ? [want] : st.fill || [];
   let f = null, el = null;
   for (const c of fills) { const e = findEl(doc, c); if (e && (e === e.ownerDocument.activeElement || e.contains(e.ownerDocument.activeElement))) { f = c; el = e; break; } }
   if (!f) for (const c of fills) { const e = findEl(doc, c); if (e) { f = c; el = e; break; } }
@@ -1602,9 +1606,9 @@ const pathIndex = (st, from) => { const p = flow.path || [], at = f => p.findInd
 function lateOff() { clearTimeout(lateTimer); lateTimer = null; lateSeq++; }
 function notePath(app) { lateOff(); const i = pathIndex(app.state, pathAt); if (i >= 0) pathAt = i; }
 // A screen that changed by itself while she was on it (content that came late: the recording's `late` step): a moment
-// after a step lands there (or the replica opens on it, or a switch to its app the path makes), it changes the same
-// way. A jump (⌥0, a beat, the checks' go) shows it as it was saved. A jump, another app or another screen before it
-// lands calls it off.
+// after a step lands there (or the replica opens or ⌥0 starts over on it, or a switch to its app the path makes), it
+// changes the same way. A beat's jump (⌥1 … ⌥9, the checks' go) shows it as it was saved. A jump, another app or
+// another screen before it lands calls it off.
 function noteLate(app) {
   const p = flow.path || [], s = p[pathAt + 1];
   if (!s || !s.late || !s.checkpoint || !p[pathAt] || p[pathAt].checkpoint !== app.state) return;
@@ -1627,8 +1631,8 @@ function pathNext(app) {
   if (s.app && s.app !== app.id) return { app: s.app };
   if (s.click) return { click: s.click };
   if (s.enter) return { enter: s.enter };
-  // Text typed in a field: ⌥N types the screen's scripted text there, as ⌥P does.
-  if (s.type) return { type: s.type };
+  // Text typed in a field: ⌥N types it there, as she did (the step's own text: the screen's may be a later visit's).
+  if (s.type) return { type: s.type, text: s.text };
   // Text she erased: the screen before it was typed.
   if (s.clear && s.checkpoint) return { to: s.checkpoint };
   // The screen changing by itself (late content): at once.
@@ -1636,12 +1640,14 @@ function pathNext(app) {
   if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
   return null;
 }
-// ⌥N presses while a step is still under way wait their turn (at most 3), instead of being dropped.
+// ⌥N presses while a step is still under way (or text is still being typed) wait their turn (at most 3), instead of
+// being dropped. A jump or a switch she makes drops them: they were for where she was.
 let nextQueued = 0, nextTimer = null;
+function nextOff() { nextQueued = 0; if (nextTimer) { clearInterval(nextTimer); nextTimer = null; } }
 async function next(app) {
-  if (busy) {
+  if (busy || app.filling) {
     nextQueued = Math.min(3, nextQueued + 1);
-    if (!nextTimer) nextTimer = setInterval(() => { if (busy) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
+    if (!nextTimer) nextTimer = setInterval(() => { if (busy || (apps[active] && apps[active].filling)) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
     return;
   }
   const st = S[app.state] || {};
@@ -1652,7 +1658,7 @@ async function next(app) {
   // An <svg> (a map's backdrop) has no click(): the same click as an event.
   if (n.click) { const el = findEl(doc, n.click); if (el) { if (el.click) el.click(); else el.dispatchEvent(new el.ownerDocument.defaultView.MouseEvent('click', { bubbles: true, cancelable: true, composed: true })); } return; }
   if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
-  if (n.type) { await fill(app); return; }
+  if (n.type) { await fill(app, n.text != null ? { ...n.type, value: n.text } : null); return; }
   if (n.to) { run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
 }
@@ -1696,15 +1702,14 @@ const fontsKept = [];
 try { const list = offline ? JSON.parse(offline.text(local('/__replica/fonts'))) : await (await fetch(local('/__replica/fonts'), { cache: 'no-store' })).json(); await Promise.all(list.map(u => { const f = new FontFace('d1-font', `url("${offline ? offline.asset(local(u)) : local(u)}")`, { display: 'block' }); fontsKept.push(f); return f.load().catch(() => {}); })); } catch (e) {}
 document.addEventListener('keydown', e => onKey(e, apps[active], document), true);
 await jump(0);
-// Opened on the start (each app's load moved the path's place to its own screen): a late change there plays.
-pathAt = 0; noteLate(apps[active]);
 
 // For the run-through and determinism checks only; nothing on screen.
 window.d1 = {
   get state() { return { active, busy, states: Object.fromEntries(order.map(id => [id, apps[id].state])) }; },
   get filling() { return Object.values(apps).some(a => a.filling); },
   errors,
-  jump, activate, next: () => next(apps[active]), fill: () => fill(apps[active]),
+  // A switch the checks make (an app without a key) is the path's, as ⌥ and its key is.
+  jump, activate: id => { activate(id); noteSwitch(id); }, next: () => next(apps[active]), fill: () => fill(apps[active]),
   // The whole recording in another theme or on the other platform (null: as captured). Reloads each app where it is.
   variant: async v => { variant = v || null; busy++; try { for (const id of order) await loadApp(apps[id], apps[id].state); activate(active); } finally { busy--; } },
   go: async (id, st) => { const my = ++gen; busy++; try { await loadApp(apps[id], st); if (gen === my) activate(id); } finally { busy--; } },

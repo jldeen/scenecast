@@ -6,12 +6,20 @@
 //   node experiments/checkpoints/to-raw.mjs <experiment replica dir> <track demo dir> <out demo dir> [--port 47870] [--replica-port 47871]
 import { openCaptureBrowser } from '@stuntdouble/capture/browser.mjs';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { serve } from './serve.mjs';
 
 const [expArg, trackArg, outArg] = process.argv.slice(2);
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
 const EXP = resolve(expArg), TRACK = resolve(trackArg), OUT = resolve(outArg), PORT = +arg('port', 47870);
+// OUT is emptied first: never a folder that is, holds or sits in an input, and never one with files this tool didn't
+// write (its demo.json says it did: a ck- demo whose raw folder is its own).
+{
+  const within = (a, b) => { const r = relative(b, a); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
+  for (const d of [EXP, TRACK]) if (within(OUT, d) || within(d, OUT)) { console.error(`${OUT} is, holds or is in ${d}: another folder`); process.exit(1); }
+  const mine = () => { try { const d = JSON.parse(readFileSync(join(OUT, 'demo.json'), 'utf8')); return /^ck-/.test(d.name || '') && d.raw === join(OUT, 'raw'); } catch (e) { return false; } };
+  if (existsSync(OUT) && readdirSync(OUT).length && !mine()) { console.error(`${OUT} has files this tool didn't write: an empty or new folder`); process.exit(1); }
+}
 const flow = JSON.parse(readFileSync(join(EXP, 'flow.json'), 'utf8'));
 const track = JSON.parse(readFileSync(join(TRACK, 'demo.json'), 'utf8'));
 const appCfg = track.apps.find(a => a.id === flow.app);

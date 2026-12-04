@@ -326,10 +326,10 @@ function recStepBeat(A, label) {
 // the screen changing by itself is a step of its own (late), which the replica plays a moment after it arrives.
 async function recRefresh(A) {
   const cur = REC.states[A.state];
-  if (!cur || cur.typedOf) return;
+  if (!cur) return;
   const fresh = (REC.fresh || {})[A.id] === A.state;
   const id = fresh ? A.state : recUniq(`${A.state}-now`);
-  const keep = { on: cur.on, esc: cur.esc, fill: cur.fill, focus: cur.focus };
+  const keep = { on: cur.on, esc: cur.esc, fill: cur.fill, focus: cur.focus, typedOf: cur.typedOf };
   await recSetBusy(A.page, true);
   try {
     const r = await recAddState(A, id, null, h => h === cur.hash ? A.state : fresh ? null : (REC.hashes[A.id] || new Map()).get(h));
@@ -340,6 +340,8 @@ async function recRefresh(A) {
       return rlogr(`${id}: saved again, as it was when she clicked`);
     }
     const to = r.same || id, step = (REC.lastStep || {})[A.id];
+    // A typed screen saved again is still the typed one: its text, and erasing it goes back to the screen before.
+    if (cur.typedOf && !r.same) Object.assign(REC.states[to], { typedOf: cur.typedOf, fill: cur.fill, on: cur.on.filter(t => t.empty) });
     const i = REC.path.map(s => s.checkpoint).lastIndexOf(A.state);
     if (!step || i < 0 || REC.path[i] !== step.path || (!step.t && !step.esc)) {
       const ms = Math.max(300, Math.min(1500, step ? Date.now() - step.at : 800));
@@ -368,6 +370,9 @@ function recBeat(label) {
 function recSwitch(A) {
   if (REC.active === A.id) return;
   REC.active = A.id;
+  // The screen she comes back to is the path's again: a change to it from here on is a step of its own, never a save
+  // in place (that would change it where she saw it before too).
+  if (REC.fresh) REC.fresh[A.id] = null;
   REC.path.push({ app: A.id, checkpoint: A.state });
   recBeat(`${A.id}: ${A.state}`);
 }
@@ -428,7 +433,7 @@ async function recCapture(A, ev, trigger) {
       const O = recOwn();
       if (O) O.after();
       await fetchResources(p, [{ urls: r.urls, frame: p.mainFrame() }]);
-      await post('/frame', { stream: name, n: frames.length, t, html: r.html, urls: r.urls, inline: r.inline, meta: r.meta, ...(CK ? { delta: true } : {}) });
+      await post('/frame', { stream: name, n: frames.length, t, html: r.html, urls: r.urls, inline: r.inline, meta: r.meta });
       frames.push(t);
     } catch (e) { rlogr('frame: ' + String(e.message || e).slice(0, 120)); }
   };

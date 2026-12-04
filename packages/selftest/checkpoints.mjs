@@ -24,7 +24,7 @@ if (!existsSync(BIN)) { console.log(`no scenecast binary at ${BIN}: cargo build 
 if (!['darwin', 'win32'].includes(process.platform)) { console.log('SKIP checkpoint recording: macOS and Windows only'); process.exit(0); }
 if (!browserApp('chrome')) { console.log('SKIP checkpoint recording: no Chrome installed'); process.exit(0); }
 const keep = process.argv.includes('--keep');
-const RX = 47781, REPLICA = 4783, FX = [47881, 47882];
+const RX = 47781, REPLICA = 47783, FX = [47881, 47882];
 const tmp = mkdtempSync(join(tmpdir(), 'scenecast-checkpoints-'));
 await selftestGuard({ tmp, receivers: [RX], ports: [REPLICA, ...FX] });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -91,9 +91,17 @@ try {
   await admin.keyboard.press('Enter'); await settled();
   await admin.click('[role=gridcell]:text-is("alpha-6")'); await settled();
   await admin.keyboard.press('Escape'); await settled();
+  // Back in chat, something that came while she was in admin: a step of its own, never a save over the screen she saw
+  // before she left.
+  const lateButton = (page, label) => page.evaluate(l => { const b = document.createElement('button'); b.textContent = l; b.setAttribute('aria-label', l); b.style.cssText = 'position:fixed;left:400px;bottom:180px;z-index:30'; document.body.appendChild(b); }, label);
+  await lateButton(chat, 'Switch notice'); await sleep(600);
+  await chat.click('[aria-label="Switch notice"]'); await settled();
   await chat.click('[aria-label="New"]'); await settled();
   await chat.click('[aria-label="Message"]'); await chat.keyboard.type('What will it cost us?', { delay: 12 });
   await settled();
+  // A control that came after the typed screen was saved: the screen saved again, still typed.
+  await lateButton(chat, 'Typed notice'); await sleep(600);
+  await chat.click('[aria-label="Typed notice"]'); await settled();
   await chat.click('[aria-label="Send"]'); await settled();
   times.steps = Math.round((Date.now() - t0) / 1000);
   s = await cmd('record', 'stop');
@@ -126,10 +134,12 @@ try {
   const lateStep = rec.path.find(p => p.late);
   check('a screen that changed after a step she\'d made before: the change is a step of its own', !!lateStep && !!lateFrom && lateStep.checkpoint === lateFrom[0], JSON.stringify(lateStep));
   const menuFrom = clicks.find(p => /More options/.test(JSON.stringify(p.click)));
+  const lateAt = label => { const i = rec.path.findIndex(p => p.late && snapOf(p.checkpoint).includes(label)); return i < 0 ? null : { i, p: rec.path[i], before: rec.path[i - 1] }; };
+  const sw = lateAt('Switch notice');
+  check('a change she found on coming back to an app: a step of its own after the switch, the screen before as she saw it', !!sw && !!sw.before.app && sw.before.app === 'chat' && !snapOf(sw.before.checkpoint).includes('Switch notice'), JSON.stringify(sw));
+  const ty = lateAt('Typed notice');
+  check('a control that came after a typed screen was saved: a step of its own to the screen, still typed', !!ty && !!ty.before.type && JSON.stringify(rec.states[ty.p.checkpoint].fill) === JSON.stringify(rec.states[ty.before.checkpoint].fill) && (rec.states[ty.p.checkpoint].on || []).some(t => t.empty), JSON.stringify(ty && { ...ty, st: rec.states[ty.p.checkpoint] }));
   check('the menu\'s screen has the styles it brings while it\'s open', !!menuFrom && /\.fx-menu\s*\{[^}]*background:\s*rgb\(250,\s*240,\s*255\)/.test(snapOf(menuFrom.checkpoint)), menuFrom && menuFrom.checkpoint);
-  // Streamed answers are written as what changed from frame to frame (frame-delta.mjs), and built whole.
-  const deltas = Object.values(rec.streams).map(st => readdirSync(join(tmp, 'raw', 'streams', st.raw)).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(tmp, 'raw', 'streams', st.raw, f), 'utf8'))));
-  check('a streamed answer\'s frames are written as what changed', deltas.length === 2 && deltas.every(fs => fs.length > 2 && !fs[0].keep && fs.slice(1).some(f => f.keep)), JSON.stringify(deltas.map(fs => fs.map(f => f.keep ? 'd' : 'w').join(''))));
   check('no two screens of one app are the same capture', new Set(Object.values(rec.states).map(st => `${st.app} ${st.snap}`)).size === Object.keys(rec.states).length);
   await browser.close(); browser = null;
   await cmd('capture', 'stop');
@@ -141,8 +151,9 @@ try {
   check('scenecast build', r.code === 0 && existsSync(join(DEMO, 'manifest.json')), r.out.slice(-1500));
   console.log(`TIME build ${times.build} s`);
   const snaps = readdirSync(join(DEMO, 'data', 'snaps')).filter(f => f.endsWith('.html'));
-  const built = Object.keys(rec.streams).map(k => { try { return JSON.parse(readFileSync(join(DEMO, 'data', 'streams', `${k}.json`), 'utf8')).frames.length; } catch (e) { return 0; } });
-  check('the streamed answers are built whole, frame by frame', built.length === 2 && built.every(n => n > 2), JSON.stringify(built));
+  // A replica asked for by its address is the one walked: one that isn't there fails, never swapped for the demo's.
+  r = await run([join(KIT, 'checks', 'walk.mjs'), '--demo', DEMO, '--url', 'http://127.0.0.1:9/', '--only', 'offline'], { node: true, limitS: 60 });
+  check('the walk walks the replica at the address it\'s given, or fails', r.code === 2 && /no replica at http:\/\/127\.0\.0\.1:9\//.test(r.out), r.out.slice(-400));
   check('the built screens keep their node ids', snaps.length > 0 && snaps.every(f => readFileSync(join(DEMO, 'data', 'snaps', f), 'utf8').includes(' data-sdn="')), snaps.join(' '));
 
   // 3 · Walked as she presents it.

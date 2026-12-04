@@ -43,3 +43,4 @@ if (has('ai') && has('script')) {
 } else console.log('\n== capture run, ai modes: SKIP (@scenecast/ai isn\'t installed)');
 step('quick record', process.execPath, ['packages/selftest/quick-record.mjs']);
 step('checkpoint recording', process.execPath, ['packages/selftest/checkpoints.mjs']);
+step('player path', process.execPath, ['packages/selftest/player-path.mjs']);

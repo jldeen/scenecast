@@ -13,9 +13,9 @@ import { openCaptureBrowser, profileDir, resolveTenant, tenantVerdict } from '@s
 import { bundle } from './bundle.mjs';
 import { scrubTree } from './scrub.mjs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
@@ -27,6 +27,15 @@ const log = m => console.log(`${((Date.now() - T0) / 1000).toFixed(1).padStart(6
 
 const demoDir = resolve(arg('demo'));
 const OUT = resolve(arg('out'));
+// OUT and OUT.private are emptied first: never a folder that is, holds or sits in the demo, and never one with files
+// this tool didn't write (its checkpoints, cp/, beside its flow.json say it did; a built demo has a flow.json too).
+{
+  const within = (a, b) => { const r = relative(b, a); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
+  for (const o of [OUT, OUT + '.private']) {
+    if (within(o, demoDir) || within(demoDir, o)) { console.error(`${o} is, holds or is in the demo ${demoDir}: another folder`); process.exit(1); }
+    if (existsSync(o) && readdirSync(o).length && !(existsSync(join(OUT, 'flow.json')) && existsSync(join(OUT, 'cp')))) { console.error(`${o} has files this tool didn't write: an empty or new folder`); process.exit(1); }
+  }
+}
 const cfg = JSON.parse(readFileSync(join(demoDir, 'demo.json'), 'utf8'));
 const app = arg('app') ? cfg.apps.find(a => a.id === arg('app')) : cfg.apps[0];
 const steps = arg('steps') ? JSON.parse(readFileSync(resolve(arg('steps')), 'utf8')).filter(s => !s.app || s.app === app.id) : null;
@@ -157,7 +166,7 @@ await page.exposeBinding('__sdEmit', async (src, m) => {
     timeline.push({ at: Date.now() - T0, what: 'pre', id, ms: m.ms });
   } else if (m.kind === 'ckpt' && m.reason === 'pre') {
     const k = `${m.epoch}:${m.seq}`, id = preWaiting.get(k);
-    const info = await B.checkpoint(id, [{ key: 'main', ...m }]);
+    const info = await B.checkpoint(id, [{ ...m, key: 'main' }]);
     addState(id, info, m, 'pre');
     preWaiting.delete(k);
   } else if (m.kind === 'ev') {
@@ -269,7 +278,7 @@ async function checkpoint(why, wasBusy = null) {
   const frames = await frameDocs(keys);
   const serMs = Date.now() - t0;
   const t1 = Date.now();
-  const info = await B.checkpoint(id, [{ key: 'main', ...main }, ...frames]);
+  const info = await B.checkpoint(id, [{ ...main, key: 'main' }, ...frames]);
   const writeMs = Date.now() - t1;
   addState(id, info, main, why);
   const st = states[id];
@@ -412,11 +421,11 @@ const stats = {
   peak, perf, ...(rrPath ? { rrweb: rr } : {}),
 };
 writeFileSync(join(PRIV, 'missing.json'), JSON.stringify(B.stats.missing, null, 1));
-// Before anything is served: the build's credential rule over every file, then its leak check.
-const sc = scrubTree(OUT);
-stats.scrub = { files: sc.files, changed: sc.changed, leaks: sc.leaks };
 if (loopError) stats.error = loopError;
+// Before anything is served: the build's credential rule over every file (these stats too: they hold the page's
+// labels), then its leak check.
 writeFileSync(join(OUT, 'record-stats.json'), JSON.stringify({ stats, timeline, checkpoints: ckTimes, settle: settleLog }, null, 1));
+const sc = scrubTree(OUT);
 log(`credentials: ${sc.changed} of ${sc.files} files had tokens made neutral; ${sc.leaks.length ? 'LEFT: ' + sc.leaks.join(', ') : 'none left'}`);
 log(`done: ${stats.states} states, ${stats.edges} edges (${stats.unresolved} unresolved), ${stats.checkpoints} checkpoints + ${stats.preCheckpoints} pre; stop took ${stats.stopSecs} s`);
 log(`bundle: ${B.stats.cssFiles} css files ${(B.stats.cssFileBytes / 1e6).toFixed(2)} MB (of ${(B.stats.cssBlockBytes / 1e6).toFixed(1)} MB written per page), ${B.stats.assetFiles} assets ${(B.stats.assetBytes / 1e6).toFixed(1)} MB, html ${(B.stats.htmlBytes / 1e6).toFixed(1)} MB; ${B.stats.fromBrowser} from the browser, ${B.stats.fetched} fetched, ${stats.bundle.missing} missing`);

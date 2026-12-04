@@ -42,14 +42,15 @@ rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true 
 // The replica server: started here if it isn't running (as fidelity does), never on the demo's own port.
 let URL = arg(args, '--url', null), server = null;
 const up = async u => { try { return (await fetch(new globalThis.URL('__replica/status', u))).ok; } catch (e) { return false; } };
-if (!URL || !(await up(URL))) {
+// One asked for (--url: a static export has no status page) is walked as it is, never swapped for the demo's.
+if (!URL) {
   const port = await new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
   URL = `http://127.0.0.1:${port}/`;
   server = spawn(process.execPath, [__at('player/serve.mjs'), '--demo', demo.dir, '--port', String(port)], { stdio: 'ignore', env: { ...process.env, REPLICA_NO_OPEN: '1', REPLICA_EXIT_WITH_PARENT: '1' } });
   for (let i = 0; i < 150 && !(await up(URL)); i++) await sleep(100);
   if (!(await up(URL))) { console.log(`FAIL walk: the replica server didn't start (${URL})`); process.exit(2); }
 }
-const flow = await bundleFlow(URL);
+const flow = await bundleFlow(URL).catch(e => { console.log(`FAIL walk: no replica at ${URL} (${e.message.split('\n')[0].slice(0, 120)})`); process.exit(2); });
 const S = flow.states;
 const keyOf = Object.fromEntries((flow.apps || []).filter(a => a.key).map(a => [a.id, a.key.toUpperCase()]));
 

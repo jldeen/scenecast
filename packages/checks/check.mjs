@@ -83,7 +83,8 @@ const streamed = Object.values(flow.streams || {}).map(s => s.to);
 const report = {
   demo: demo.name, url: URL, zoom: Math.round(ZOOM * 100), speed: SPEED, secs: Math.round((Date.now() - T0) / 1000),
   runs: runs.map(r => ({ run: r.run, secs: Math.round(r.ms / 1000), screens: Object.keys(r.shots).length, errors: r.errors, noise: r.noise, mismatches: r.mismatches })),
-  steps: (flow.path || []).filter(s => s.checkpoint).length,
+  // The screens the run-through checks: not one that changes by itself a moment later (path.js skips it).
+  steps: (flow.path || []).filter((s, i, p) => s.checkpoint && !(p[i + 1] && p[i + 1].late)).length,
   identical: RUNS > 1 ? differ.length === 0 : null, differ, pixelNoise: pixel,
   sameDom: RUNS > 1 ? names.filter(nm => runs.every(r => r.shots[nm] && r.shots[nm].dom === runs[0].shots[nm].dom)).length + '/' + names.length : null,
   streamTimes: Object.fromEntries(names.filter(n => streamed.includes(n.split('@')[0])).map(n => [n, runs.map(r => r.timings[n])])),
