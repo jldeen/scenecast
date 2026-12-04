@@ -32,6 +32,7 @@ const PLAYER = `<!doctype html><iframe id="a" src="http://localhost:${WEB}/app" 
 <script>const a = document.getElementById('a'); let id = 0; const waits = {};
 addEventListener('message', e => { const m = e.data || {}; if (m.d1live === 'ready') window.ready = true; if (m.d1live === 'done' && waits[m.id]) waits[m.id](m); });
 window.step = (step, hidden) => { a.style.visibility = hidden ? 'hidden' : 'visible'; return new Promise(r => { waits[++id] = r; a.contentWindow.postMessage({ d1live: 'step', id, step, fast: hidden }, '*'); }); };
+window.stop = () => a.contentWindow.postMessage({ d1live: 'stop' }, '*');
 window.show = () => { a.style.visibility = 'visible'; a.contentWindow.focus(); };</script>`;
 const srv = createServer((q, r) => {
   const body = q.url === '/agent.js' ? AGENT : q.url === '/app' ? APP : PLAYER;
@@ -69,6 +70,20 @@ try {
     const app = page.frames().find(f => f.url().includes('/app'));
     const [keys, held] = await app.evaluate(() => [window.keys, document.activeElement.id]);
     check('after a rewind, a key step after a click reaches the clicked control, and no control holds focus after', done.ok && keys.includes('Enter') && held !== 't', `keys ${JSON.stringify(keys)}, focus on #${held}`);
+    await page.close();
+  }
+  // ⌥P during a long step: the player calls it off, and the typing stops at once (not after the whole text).
+  {
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${WEB}/`);
+    await page.waitForFunction(() => window.ready, null, { timeout: 10000 });
+    const t0 = Date.now();
+    const done = page.evaluate(() => window.step({ type: 'x'.repeat(200), ms: 40, into: { sel: '#f' } }, false));
+    await page.waitForTimeout(400); await page.evaluate(() => window.stop());
+    const r = await done, ms = Date.now() - t0;
+    const app = page.frames().find(f => f.url().includes('/app'));
+    const typed = await app.evaluate(() => document.getElementById('f').value.length);
+    check('a step called off stops at once', !r.ok && ms < 1500 && typed < 100, `ok ${r.ok}, ${ms} ms, ${typed} typed`);
     await page.close();
   }
 } finally { await browser.close(); srv.close(); rmSync(tmp, { recursive: true, force: true }); }
