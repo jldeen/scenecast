@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Replica</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; script-src 'self'; frame-src 'self'; connect-src 'self'">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; color-scheme: light; }
+iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+iframe.back { visibility: hidden; z-index: 0; }
+iframe.front { z-index: 1; }
+</style>
+</head>
+<body>
+<iframe id="f0" class="front" title="replica"></iframe>
+<iframe id="f1" class="back" title="replica (next)"></iframe>
+<script src="player.js"></script>
+</body>
+</html>
