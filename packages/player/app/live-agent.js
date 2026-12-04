@@ -74,6 +74,12 @@
     t.dispatchEvent(new PointerEvent('pointerout', p)); t.dispatchEvent(new MouseEvent('mouseout', o));
     for (let e = t; e && e !== document.body; e = e.parentElement) { e.dispatchEvent(new PointerEvent('pointerleave', { ...p, bubbles: false })); e.dispatchEvent(new MouseEvent('mouseleave', { ...o, bubbles: false })); }
   }
+  // A field to type in (focused, it keeps the caret and what's typed).
+  const typeable = el => !!el && (el.isContentEditable || el.localName === 'textarea' || el.localName === 'select' || (el.localName === 'input' && !/^(button|submit|reset|checkbox|radio|range|color|file|image)$/.test(el.type)));
+  // After steps done out of sight (⌥P builds the screen in a hidden frame), no control keeps the focus a click gave
+  // it: shown and given focus later, the frame would hand that control a focus with no pointer down, and the app
+  // would take it for the keyboard (its tooltip opens, its hover look stays). ⌥N arrival has none either.
+  function rest() { const a = document.activeElement; if (a && a !== document.body && !typeable(a)) a.blur(); }
   function editable() {
     const a = document.activeElement;
     if (a && (a.isContentEditable || a.localName === 'textarea' || (a.localName === 'input' && /^(text|search|email|url|)$/.test(a.type)))) return a;
@@ -155,7 +161,7 @@
       return;
     }
     const m = e.data;
-    if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) await quiet(); }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
+    if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
   // ⌥ keys belong to the player (⌥N, ⌥P, ⌥C, ⌥0…): Ctrl+Alt counts too, as on Windows.
   addEventListener('keydown', e => {
