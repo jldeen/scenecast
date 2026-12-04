@@ -2479,6 +2479,7 @@ async function liveLoad(app, n) {
     L.buffer = null;
     old.remove();
     L.index = done;
+    L.stale = false;
     if (active === app.id) { try { f.contentWindow.focus(); } catch (e) {} }
     return true;
   } catch (e) { note(e); if (f && f !== app.iframe) { liveDrop(f.contentWindow); f.remove(); } if (L.buffer === f) L.buffer = null; } finally { L.busy--; }
@@ -2490,6 +2491,17 @@ async function liveNext(app) {
   const L = app.live;
   if (L.busy || L.stepping) { if (L.index < L.steps.length) L.queued = true; return; }
   if (L.index >= L.steps.length) return;
+  // The screen holds part of a step ⌥P called off (its rebuild didn't go through): the step's screen is built
+  // instead of playing the step on top of what's there.
+  if (L.stale) {
+    L.busy++;
+    try {
+      const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+      if (info && info[app.id]) L.steps = info[app.id].steps;
+      await liveLoad(app, Math.min(L.index + 1, L.steps.length));
+    } finally { L.busy--; }
+    liveDrain(app); return;
+  }
   L.stepping = true;
   try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { if (!e.cancelled) note(e); } finally { L.stepping = false; }
   liveDrain(app);
@@ -2515,7 +2527,9 @@ async function liveBack(app) {
     if (info && info[app.id]) L.steps = info[app.id].steps;
     const n = Math.max(0, Math.min(L.index, L.steps.length) - (cancelled ? 0 : 1)), gen = L.gen;
     // Once more if it didn't go through (and nothing newer started); the screen she sees stays meanwhile.
-    if (!(await liveLoad(app, n)) && L.gen === gen + 1) await liveLoad(app, n);
+    let ok = await liveLoad(app, n);
+    if (!ok && L.gen === gen + 1) ok = await liveLoad(app, n);
+    if (!ok && cancelled && L.gen <= gen + 2) L.stale = true;
   } finally { L.busy--; }
   liveDrain(app);
 }
@@ -2573,7 +2587,7 @@ window.d1 = {
   get state() { return { active, busy, states: Object.fromEntries(order.map(id => [id, apps[id].state])) }; },
   get filling() { return Object.values(apps).some(a => a.filling); },
   // Live apps: the step each is at, and whether it's loading or stepping (for the checks).
-  get live() { return Object.fromEntries(Object.values(apps).filter(a => a.live).map(a => [a.id, { index: a.live.index, steps: a.live.steps.length, busy: !!(a.live.busy || a.live.stepping || a.live.queued) }])); },
+  get live() { return Object.fromEntries(Object.values(apps).filter(a => a.live).map(a => [a.id, { index: a.live.index, steps: a.live.steps.length, busy: !!(a.live.busy || a.live.stepping || a.live.queued), stale: !!a.live.stale }])); },
   errors,
   jump, activate, next: () => next(apps[active]), fill: () => fill(apps[active]),
   // The whole recording in another theme or on the other platform (null: as captured). Reloads each app where it is.

@@ -171,7 +171,13 @@
       return;
     }
     const m = e.data;
-    if (m.d1live === 'stop') { stops++; return; }
+    if (m.d1live === 'stop') {
+      stops++;
+      // A step in a canvas frame stops there too, and its wait here fails now.
+      for (const f of document.querySelectorAll('iframe')) if (f.contentWindow && readyKids.has(f.contentWindow)) f.contentWindow.postMessage({ d1live: 'stop' }, '*');
+      for (const [id, w] of [...kidWaits]) { kidWaits.delete(id); w.rej(new Error('stopped')); }
+      return;
+    }
     if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
   // ⌥ keys belong to the player (⌥N, ⌥P, ⌥C, ⌥0…): Ctrl+Alt counts too, as on Windows.
