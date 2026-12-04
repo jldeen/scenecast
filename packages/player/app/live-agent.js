@@ -79,7 +79,10 @@
   // After steps done out of sight (⌥P builds the screen in a hidden frame), no control keeps the focus a click gave
   // it: shown and given focus later, the frame would hand that control a focus with no pointer down, and the app
   // would take it for the keyboard (its tooltip opens, its hover look stays). ⌥N arrival has none either.
-  function rest() { const a = document.activeElement; if (a && a !== document.body && !typeable(a)) a.blur(); }
+  // The control it was released from is kept: a key step that follows gets it back first (M37), as a real click would
+  // have left it focused.
+  let rested = null;
+  function rest() { const a = document.activeElement; if (a && a !== document.body && !typeable(a)) { rested = a; a.blur(); } }
   function editable() {
     const a = document.activeElement;
     if (a && (a.isContentEditable || a.localName === 'textarea' || (a.localName === 'input' && /^(text|search|email|url|)$/.test(a.type)))) return a;
@@ -104,6 +107,8 @@
     }
   }
   function press(key) {
+    if (rested && (!document.activeElement || document.activeElement === document.body) && rested.isConnected && visible(rested)) rested.focus({ preventScroll: true });
+    rested = null;
     const t = document.activeElement || document.body;
     const code = key.length === 1 ? 'Key' + key.toUpperCase() : key;
     const o = { key, code, bubbles: true, cancelable: true, composed: true };
@@ -135,7 +140,7 @@
       return;
     }
     if (s.wait !== undefined) return sleep(fast ? 0 : s.wait);
-    if (s.click !== undefined) return click(await waitFor(s.click, timeout));
+    if (s.click !== undefined) { rested = null; return click(await waitFor(s.click, timeout)); }
     if (s.type !== undefined) return type(s.type, fast ? 0 : (s.ms ?? 28), s.into);
     if (s.press !== undefined) return press(s.press);
     throw new Error('unknown step ' + JSON.stringify(s));
