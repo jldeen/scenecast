@@ -113,7 +113,10 @@ const park = page => page.mouse.move(VP.width - 6, Math.round(VP.height * 0.6));
 const settle = async page => { await sleep(SPEED > 1 ? 30 : 200); await idle(page); };
 // The errors the replica and the page reported since `from` (counts from errorsAt).
 const errorsAt = page => page.evaluate(() => window.d1.errors.length).then(n => ({ d1: n, noise: page.noise.length }));
-const errorsSince = async (page, from) => [...(await page.evaluate(n => window.d1.errors.slice(n).map(String), from.d1)), ...page.noise.slice(from.noise)].map(e => String(e).slice(0, 200));
+// A live app's own notices it logs on every start (demo.json liveApps.<id>.knownErrors: substrings, each a harmless
+// message of the real app's) aren't the replica's errors; anything else from it still fails.
+const KNOWN = Object.values(demo.cfg.liveApps || {}).flatMap(c => c.knownErrors || []);
+const errorsSince = async (page, from) => [...(await page.evaluate(n => window.d1.errors.slice(n).map(String), from.d1)), ...page.noise.slice(from.noise)].filter(e => !KNOWN.some(k => String(e).includes(k))).map(e => String(e).slice(0, 200));
 // What the page says, to tell what a click did (walk-lib classify): states, the app's open recorded clicks, flags,
 // step groups, the player's count of clicks it had nothing for (if it keeps one), and the page's markup in short.
 const snap = (page, app) => page.evaluate(app => {
