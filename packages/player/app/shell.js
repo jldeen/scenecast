@@ -132,6 +132,8 @@ function prepare(doc, app) {
   doc.addEventListener('dragstart', e => e.preventDefault(), true);
   W.addEventListener('resize', () => queueLayout(app));
   doc.addEventListener('scroll', () => queueLayout(app), true);
+  // A part that slides (a nav collapsing as the window narrows) moves the controls popups sit against.
+  doc.addEventListener('transitionend', () => queueLayout(app), true);
   try { new W.ResizeObserver(() => queueLayout(app)).observe(doc.documentElement); } catch (e) {}
   for (const name of (app.customElements || [])) { try { if (!W.customElements.get(name)) W.customElements.define(name, class extends W.HTMLElement {}); } catch (e) {} }
   post(doc, 'target', []);
@@ -337,6 +339,9 @@ function trailLand(app, stateId, how) {
   learnToggles(app).catch(note);
   syncSend(app);
   try { pz.land(app, app.iframe.contentDocument); } catch (e) { note(e); }
+  // Laid out again once the screen has landed: a morph moves controls (a band's capture, a scrolled pane) after the
+  // popups open in it were first placed.
+  queueLayout(app);
 }
 // ---- toggles made from a recorded pair (flow.apps[].toggles, compile/controls.mjs togglePairs) ----------------
 // Toggle sidebar recorded on one screen collapses it on any other with the same control: the attributes the
@@ -1703,6 +1708,8 @@ function floatCaptured(app) {
   }
   for (const p of pops) {
     if (p.__d1f.snap !== snap || !p.__d1f.q || !p.__d1f.t || !p.__d1f.t.isConnected) continue;
+    // The window the screen was captured in, once it's known (read after the screen's first placement).
+    if (snapVps.get(snap)) p.__d1f.q.vp = snapVps.get(snap);
     // Its control out of view in a shorter window (below the fold of a dialog's pane): brought into view once, as
     // opening it does in the app, so the popup has its control to sit against.
     if (!p.__d1f.shown) { p.__d1f.shown = true; if (!inView(p.__d1f.t)) revealY(p.__d1f.t); }
@@ -1884,6 +1891,11 @@ function applyLayout(app) {
   }
   // Last: what the passes above changed can change a row's height.
   for (const d of docsOf(doc)) restackRows(d);
+  // And move a control (a band's capture swapped in, a pane capped to its row): the popups are placed again against
+  // where their controls are now.
+  for (const h of hvState(app).on) hvPlace(h);
+  for (const r of clkState(app).open) hvPlace(r.place);
+  floatCaptured(app);
 }
 const layoutQueued = new Set();
 function queueLayout(app) {
@@ -2492,7 +2504,8 @@ function popBox(el, q, node) {
   // Capped to fit the window (hvPlace): as tall as the cap, on the side with more room.
   let P0 = fp.rect;
   // Sized to its control (Fluent's matchTargetSize): as wide as the control is here.
-  if (pos.style.getPropertyValue('--fui-match-target-size')) P0 = { ...P0, w: t.width };
+  // Its options wrap in that width or don't, as they do live: it's as tall as it is here.
+  if (pos.style.getPropertyValue('--fui-match-target-size')) P0 = { ...P0, w: t.width, h };
   if (pos.__d1cap && pos.__d1cap < P0.h) P0 = { ...P0, h: pos.__d1cap, ...(sideOf(fp.placement, fp.rect, T0)[0] === 'top' ? { y: P0.y + P0.h - pos.__d1cap } : {}) };
   const r = v => Math.round(v * 10) / 10;
   // Moved with its control, on the side and at the edge (or middle) the real page aligned it to: hovered on another
