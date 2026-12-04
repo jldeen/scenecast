@@ -175,7 +175,7 @@ async function arrivePass(size, row, direct) {
       await arrive(dpage, k.id); await park(dpage); await dpage.waitForTimeout(1500); await settle(dpage);
       const diff = await pixelDiff(await shot(page), await shot(dpage));
       if (diff > PIXEL_MAX) {
-        const dir = join(OUT, 'arrival', specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
+        const dir = join(OUT, 'arrival', specOf(size).replace(/[^\w.@-]+/g, '_')); mkdirSync(dir, { recursive: true });
         await shot(page, join(dir, `${fileId(k.id)}-arrived.png`)); await shot(dpage, join(dir, `${fileId(k.id)}-direct.png`));
         probs.push({ kind: 'arrival', what: `reached by ⌥N it looks ${Math.round(diff * 100)}% different from opening it directly (arrival/${specOf(size)}/${k.id}-*.png)` });
       }
@@ -190,7 +190,7 @@ async function shotsAt(page, size) {
     if (!S[sh.state]) continue;
     await arrive(page, sh.state);
     const n = await page.evaluate(([a, sel]) => window.d1.doc(a).querySelectorAll(sel).length, [S[sh.state].app, sh.sel]);
-    const dir = join(OUT, 'shots', specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
+    const dir = join(OUT, 'shots', specOf(size).replace(/[^\w.@-]+/g, '_')); mkdirSync(dir, { recursive: true });
     for (let i = 0; i < n; i++) {
       await page.evaluate(([a, sel, i]) => window.d1.doc(a).querySelectorAll(sel)[i].scrollIntoView({ block: 'center' }), [S[sh.state].app, sh.sel, i]);
       await settle(page);
@@ -250,7 +250,7 @@ if (!args.includes('--no-resize')) {
         const fp = await freshPage(size, id); await park(fp); await fp.waitForTimeout(1500); await settle(fp);
         const diff = await pixelDiff(await shot(page), await shot(fp));
         if (diff > PIXEL_MAX) {
-          const dir = join(OUT, 'arrival', 'live-' + specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
+          const dir = join(OUT, 'arrival', 'live-' + specOf(size).replace(/[^\w.@-]+/g, '_')); mkdirSync(dir, { recursive: true });
           await shot(page, join(dir, `${fileId(id)}-arrived.png`)); await shot(fp, join(dir, `${fileId(id)}-direct.png`));
           probs.push({ kind: 'arrival', what: `after the switch it looks ${Math.round(diff * 100)}% different from opening it directly (arrival/live-${specOf(size)}/${id}-*.png)` });
         }

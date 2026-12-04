@@ -32,6 +32,7 @@
 // is real input. d1 is otherwise only read.
 // --states limits reach and exits to those screens; --all takes every screen. Writes <out>/report.json and report.md
 // (out: .out/walk, or $REPLICA_OUT/walk). Exits 1 on any failure.
+import { liveSet } from './live-set.mjs';
 import { chromium } from 'playwright-core';
 import { fileURLToPath } from 'node:url';
 import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
@@ -44,11 +45,11 @@ import { CONTROL_SEL, scanControls, scanOpen, scanPopups, popupOff, pickControls
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 // --sizes, --zooms, --matrix: the walk once per window size (matrix.mjs); --size: this run's.
 await perSizeMain(fileURLToPath(import.meta.url), args, demo, 'walk');
 const URL0 = arg(args, '--url', demo.url);
+// A live app runs its real frontend; its recorded screens aren't shown, so they aren't walked here (live-set.mjs).
+const LIVE = await liveSet(URL0);
 const SPEED = +arg(args, '--speed', 10);
 const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
 const CAP = args.includes('--no-cap') ? 0 : +arg(args, '--cap', 30);

@@ -52,6 +52,11 @@ fn live_data(root: &Path) -> Vec<String> {
     let dir = root.to_string_lossy();
     let mut out = Vec::new();
     for app in apps.values() {
+        // As launch fills them in (player/live.mjs liveCommand): the port and the demo folder.
+        let port = app
+            .get("port")
+            .map(|p| p.to_string().trim_matches('"').to_owned())
+            .unwrap_or_default();
         let command = app.get("command").and_then(Value::as_array);
         let args = command.into_iter().flatten().map(|a| (a, true));
         for (a, folder) in args.chain(app.get("steps").map(|s| (s, false))) {
@@ -64,7 +69,7 @@ fn live_data(root: &Path) -> Vec<String> {
                 },
                 None => a,
             };
-            let p = root.join(a.replace("{dir}", &dir));
+            let p = root.join(a.replace("{dir}", &dir).replace("{port}", &port));
             let Ok(rel) = p.strip_prefix(root) else {
                 continue;
             };
@@ -422,12 +427,13 @@ mod tests {
             .unwrap();
         let cfg_file = d.dir.join("demo.json");
         let mut cfg: Value = serde_json::from_str(&fs::read_to_string(&cfg_file).unwrap()).unwrap();
-        cfg["liveApps"] = json!({ "copilot": { "command": ["replay/replay.mjs", "{port}", "--rec={dir}/rec/rec.jsonl"], "port": 4999, "steps": "copilot-steps.json" } });
+        cfg["liveApps"] = json!({ "copilot": { "command": ["replay/replay.mjs", "{port}", "--rec={dir}/rec/rec.jsonl", "takes/session-{port}.jsonl"], "port": 4999, "steps": "copilot-steps.json" } });
         fs::write(&cfg_file, cfg.to_string()).unwrap();
         for (f, text) in [
             ("replay/replay.mjs", "x"),
             ("rec/rec.jsonl", "private session"),
             ("copilot-steps.json", "[]"),
+            ("takes/session-4999.jsonl", "private session"),
             ("data/snaps/a.html", "<p>a</p>"),
         ] {
             fs::create_dir_all(d.dir.join(f).parent().unwrap()).unwrap();
@@ -447,10 +453,11 @@ mod tests {
         assert!(
             !names.iter().any(|n| n.starts_with("demo/replay/")
                 || n.starts_with("demo/rec/")
+                || n.starts_with("demo/takes/")
                 || n.ends_with("copilot-steps.json")),
             "{names:?}"
         );
-        assert_eq!(left, ["replay", "rec", "copilot-steps.json"]);
+        assert_eq!(left, ["replay", "rec", "takes", "copilot-steps.json"]);
     }
 
     #[test]

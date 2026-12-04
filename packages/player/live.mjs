@@ -78,7 +78,7 @@ const listening = port => new Promise(res => { const s = connect(port, '127.0.0.
 export function startLive(demo, log = console) {
   const apps = Object.entries(demo.cfg.liveApps || {});
   const kids = [];
-  const ready = new Map();
+  const ready = new Map(), down = new Set();
   for (const [id, cfg] of apps) {
     let argv;
     try { argv = liveCommand(cfg, demo.dir); } catch (e) { log.error(`live app ${id}: ${e.message}`); continue; }
@@ -88,13 +88,19 @@ export function startLive(demo, log = console) {
       ready.set(id, Promise.resolve(false));
       continue;
     }
-    const kid = spawn(argv[0], argv.slice(1), { cwd: demo.dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SCENECAST_LIVE_AGENT: AGENT, REPLICA_EXIT_WITH_PARENT: '1' } });
-    kid.stdout.on('data', d => process.stdout.write(`[${id}] ${d}`));
-    kid.stderr.on('data', d => process.stderr.write(`[${id}] ${d}`));
-    kid.on('error', e => log.error(`live app ${id}: its backend didn't start (${e.message})`));
-    kid.on('exit', code => { if (!stopping) log.error(`live app ${id}: its backend stopped (${code})`); });
-    kids.push(kid);
-    ready.set(id, (async () => { for (let i = 0; i < 200; i++) { if (await listening(cfg.port)) return true; await new Promise(r => setTimeout(r, 50)); } return false; })());
+    // Ready only when the backend it started answers: a port something else already holds isn't this app's, so the
+    // backend isn't started, and one that stops isn't ready any more (its captures play).
+    ready.set(id, (async () => {
+      if (await listening(cfg.port)) { log.error(`live app ${id}: not started: something else is using its port ${cfg.port}`); return false; }
+      const kid = spawn(argv[0], argv.slice(1), { cwd: demo.dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SCENECAST_LIVE_AGENT: AGENT, REPLICA_EXIT_WITH_PARENT: '1' } });
+      kid.stdout.on('data', d => process.stdout.write(`[${id}] ${d}`));
+      kid.stderr.on('data', d => process.stderr.write(`[${id}] ${d}`));
+      kid.on('error', e => { down.add(id); log.error(`live app ${id}: its backend didn't start (${e.message})`); });
+      kid.on('exit', code => { down.add(id); if (!stopping) log.error(`live app ${id}: its backend stopped (${code})`); });
+      kids.push(kid);
+      for (let i = 0; i < 200 && !down.has(id); i++) { if (await listening(cfg.port)) return true; await new Promise(r => setTimeout(r, 50)); }
+      return false;
+    })());
   }
   let stopping = false;
   const stop = () => { stopping = true; for (const k of kids) { try { k.kill(); } catch (e) {} } };
@@ -108,7 +114,7 @@ export function startLive(demo, log = console) {
     async info() {
       const out = {};
       for (const [id, cfg] of apps) {
-        const r = await ready.get(id);
+        const r = !!(await ready.get(id)) && !down.has(id);
         out[id] = { url: liveUrl(cfg), ready: r, steps: r && !liveSecrets({ steps: cfg.steps }, demo.dir).length ? readSteps(cfg, demo.dir) : [] };
       }
       return out;

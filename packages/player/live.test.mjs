@@ -56,3 +56,22 @@ test("the steps file is checked alone, not its whole folder, so the shell's ⌥P
   for (let i = 0; i < 3; i++) assert.deepEqual(liveSecrets({ steps: 'steps.json' }, dir), []);
   assert.ok(Date.now() - t0 < 300, `three checks took ${Date.now() - t0} ms`);
 });
+
+test("a live app whose port something else holds isn't started or trusted", async () => {
+  const { mkdtempSync, writeFileSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createServer } = await import('node:http');
+  const { startLive } = await import('./live.mjs');
+  const other = createServer((q, r) => r.end('not the app'));
+  await new Promise(res => other.listen(0, '127.0.0.1', res));
+  const port = other.address().port, dir = mkdtempSync(join(tmpdir(), 'sd-live-port-'));
+  writeFileSync(join(dir, 'backend.mjs'), `require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'ran'))}, '1')`.replace('require', 'process.getBuiltinModule'));
+  const lines = [];
+  const live = startLive({ dir, cfg: { liveApps: { app: { command: ['backend.mjs', '{port}'], port } } } }, { error: m => lines.push(m) });
+  try {
+    assert.equal((await live.info()).app.ready, false);
+    assert.match(lines.join('\n'), /something else is using its port/);
+    assert.ok(!existsSync(join(dir, 'ran')), 'the backend never ran');
+  } finally { live.stop(); other.close(); }
+});

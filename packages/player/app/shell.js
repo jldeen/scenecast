@@ -2488,6 +2488,7 @@ async function liveLoad(app, n) {
     f.classList.toggle('on', active === app.id);
     f.classList.remove('d1-buffer');
     L.buffer = null;
+    liveDrop(old.contentWindow, true);
     old.remove();
     L.index = done;
     L.stale = false;
@@ -2532,11 +2533,13 @@ async function liveBack(app) {
     // A step still running is called off at once (typing, a wait), not waited for: ⌥P goes back to the screen before it.
     const cancelled = L.stepping;
     if (cancelled) { try { app.iframe.contentWindow.postMessage({ d1live: 'stop' }, '*'); } catch (e) {} liveDrop(app.iframe.contentWindow, true); }
+    const gen = L.gen;
     while (L.stepping) await sleep(10);
     // Re-read the steps, so an edit to the steps file shows without reloading the replica.
     const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+    if (L.gen !== gen) return;
     if (info && info[app.id]) L.steps = info[app.id].steps;
-    const n = Math.max(0, Math.min(L.index, L.steps.length) - (cancelled ? 0 : 1)), gen = L.gen;
+    const n = Math.max(0, Math.min(L.index, L.steps.length) - (cancelled ? 0 : 1));
     // Once more if it didn't go through (and nothing newer started); the screen she sees stays meanwhile.
     let ok = await liveLoad(app, n);
     if (!ok && L.gen === gen + 1) ok = await liveLoad(app, n);
