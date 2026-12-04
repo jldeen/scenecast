@@ -1949,6 +1949,7 @@ Object.assign(REGIONS, {
       : 'Send it to the other presenter. They open index.html in Edge or Chrome: no install, nothing online.';
     return `<div class="notice ${r.checked === 'skipped' ? 'warn' : 'ok'}" data-test="export-done" data-path="${esc(o.path)}" data-kind="${esc(o.kind)}" data-checked="${esc(r.checked)}"><div class="grow"><strong>${what}</strong> (${mb} MB). ${esc(checked)}
       <p class="small" style="margin-top:4px">${how}</p>
+      ${o.leftOut?.length ? `<p class="small" style="margin-top:4px" data-test="export-left-out">Left out: the live app's recording and what plays it (${o.leftOut.map(esc).join(', ')}). It holds a real session. Their copy shows the captured screens instead.</p>` : ''}
       <div class="row" style="margin-top:10px"><button class="btn small" data-reveal="${esc(o.path)}">Show in ${folderWord()}</button><button class="btn small subtle" data-copy="${esc(o.path)}">Copy where it is</button></div></div></div>`;
   },
 });

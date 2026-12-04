@@ -26,6 +26,9 @@ pub struct ExportOutcome {
     pub kind: ExportKind,
     pub files: usize,
     pub bytes: u64,
+    /// A Scenecast file's paths left out as a live app's data (its recording and backend).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// Where exports go unless the presenter picks somewhere: `Exports` in the library.
@@ -78,6 +81,7 @@ pub fn export(dir: &Path, dest: &Path, kind: ExportKind) -> Result<ExportOutcome
                 kind,
                 files,
                 bytes,
+                left_out: Vec::new(),
             })
         }
         ExportKind::Share => {
@@ -91,12 +95,13 @@ pub fn export(dir: &Path, dest: &Path, kind: ExportKind) -> Result<ExportOutcome
                 env!("CARGO_PKG_VERSION"),
                 crate::keys::this_os()
             );
-            let (files, bytes) = crate::share::write(dir, &file, &made_by)?;
+            let (files, bytes, left_out) = crate::share::write(dir, &file, &made_by)?;
             Ok(ExportOutcome {
                 path: file,
                 kind,
                 files,
                 bytes,
+                left_out,
             })
         }
         ExportKind::Zip => {
@@ -113,6 +118,7 @@ pub fn export(dir: &Path, dest: &Path, kind: ExportKind) -> Result<ExportOutcome
                 path: zip_path,
                 kind,
                 files,
+                left_out: Vec::new(),
             })
         }
     }

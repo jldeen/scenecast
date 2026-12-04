@@ -38,7 +38,67 @@ fn shared(rel: &str) -> bool {
         || rel.ends_with(".DS_Store"))
 }
 
+/// What a demo's live apps (demo.json `liveApps`) use in its folder: each command argument that names a file or folder
+/// in it (a file's whole folder, as a recording sits beside its parts) and its steps file. That's a recording of a real
+/// app and its backend, never for another presenter: the copy they get plays the app's captures.
+fn live_data(root: &Path) -> Vec<String> {
+    let cfg: Value = fs::read_to_string(root.join("demo.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let Some(apps) = cfg.get("liveApps").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let dir = root.to_string_lossy();
+    let mut out = Vec::new();
+    for app in apps.values() {
+        let command = app.get("command").and_then(Value::as_array);
+        let args = command.into_iter().flatten().map(|a| (a, true));
+        for (a, folder) in args.chain(app.get("steps").map(|s| (s, false))) {
+            let Some(a) = a.as_str() else { continue };
+            // --name=value: the value.
+            let a = match a.strip_prefix('-') {
+                Some(_) => match a.split_once('=') {
+                    Some((_, v)) => v,
+                    None => continue,
+                },
+                None => a,
+            };
+            let p = root.join(a.replace("{dir}", &dir));
+            let Ok(rel) = p.strip_prefix(root) else {
+                continue;
+            };
+            if rel.as_os_str().is_empty()
+                || rel
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                || !p.exists()
+            {
+                continue;
+            }
+            let rel = match rel.parent() {
+                Some(up) if folder && p.is_file() && !up.as_os_str().is_empty() => up,
+                _ => rel,
+            };
+            let rel = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            if !out.contains(&rel) {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
 fn files(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let live = live_data(root);
+    let is_live = |rel: &str| {
+        live.iter()
+            .any(|l| rel == l || rel.starts_with(&format!("{l}/")))
+    };
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -52,6 +112,9 @@ fn files(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("/");
+            if is_live(&rel) {
+                continue;
+            }
             if entry.file_type()?.is_dir() {
                 if shared(&rel)
                     || KEPT_FROM_OUT
@@ -81,8 +144,13 @@ fn files(root: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
     Ok(out)
 }
 
-/// Writes `<file>` (a new `.scenecast`): `scenecast.json` and the demo under `demo/`. Returns the files and bytes.
-pub fn write(dir: &Path, file: &Path, made_by: &str) -> Result<(usize, u64), AppError> {
+/// Writes `<file>` (a new `.scenecast`): `scenecast.json` and the demo under `demo/`. Returns the files, the bytes and
+/// what was left out as a live app's data (its paths in the demo folder).
+pub fn write(
+    dir: &Path,
+    file: &Path,
+    made_by: &str,
+) -> Result<(usize, u64, Vec<String>), AppError> {
     let demo = crate::library::load(dir)?;
     let list = files(dir)?;
     // Nothing the presenter redacted may travel in it, in any form: every file is searched before a byte is written.
@@ -139,7 +207,7 @@ pub fn write(dir: &Path, file: &Path, made_by: &str) -> Result<(usize, u64), App
     }
     zip.finish()?;
     fs::rename(&part, file)?;
-    Ok((list.len(), fs::metadata(file)?.len()))
+    Ok((list.len(), fs::metadata(file)?.len(), live_data(dir)))
 }
 
 /// Opens a `.scenecast` into the library under its own name (a second copy gets "-2"), its own port and recording
@@ -285,7 +353,7 @@ mod tests {
         fs::create_dir_all(d.dir.join("presenter")).unwrap();
         fs::write(d.dir.join("presenter/notes.json"), "{}").unwrap();
         let file = tmp.path().join("supplier-delay.scenecast");
-        let (n, bytes) = write(&d.dir, &file, "Scenecast 0.5.0 on macos").unwrap();
+        let (n, bytes, _) = write(&d.dir, &file, "Scenecast 0.5.0 on macos").unwrap();
         assert!(n >= 3 && bytes > 0);
         // Written under another name, then renamed: nothing half-written left beside it.
         assert!(!tmp.path().join("supplier-delay.scenecast.part").exists());
@@ -336,6 +404,53 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".import")
         }));
+    }
+
+    #[test]
+    fn a_shared_demo_leaves_out_its_live_apps_recording_and_backend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = Library::new(tmp.path().join("lib"));
+        let d = lib
+            .create(&NewDemo {
+                title: "Live".into(),
+                apps: vec![NewApp {
+                    id: "copilot".into(),
+                    url: "https://copilot.example.com/".into(),
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let cfg_file = d.dir.join("demo.json");
+        let mut cfg: Value = serde_json::from_str(&fs::read_to_string(&cfg_file).unwrap()).unwrap();
+        cfg["liveApps"] = json!({ "copilot": { "command": ["replay/replay.mjs", "{port}", "--rec={dir}/rec/rec.jsonl"], "port": 4999, "steps": "copilot-steps.json" } });
+        fs::write(&cfg_file, cfg.to_string()).unwrap();
+        for (f, text) in [
+            ("replay/replay.mjs", "x"),
+            ("rec/rec.jsonl", "private session"),
+            ("copilot-steps.json", "[]"),
+            ("data/snaps/a.html", "<p>a</p>"),
+        ] {
+            fs::create_dir_all(d.dir.join(f).parent().unwrap()).unwrap();
+            fs::write(d.dir.join(f), text).unwrap();
+        }
+        let file = tmp.path().join("live.scenecast");
+        let (_, _, left) = write(&d.dir, &file, "test").unwrap();
+        let names: Vec<String> = zip::ZipArchive::new(fs::File::open(&file).unwrap())
+            .unwrap()
+            .file_names()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            names.contains(&"demo/data/snaps/a.html".to_owned()),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.starts_with("demo/replay/")
+                || n.starts_with("demo/rec/")
+                || n.ends_with("copilot-steps.json")),
+            "{names:?}"
+        );
+        assert_eq!(left, ["replay", "rec", "copilot-steps.json"]);
     }
 
     #[test]
