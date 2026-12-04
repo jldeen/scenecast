@@ -12,9 +12,12 @@ import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
+import { partOf, safeZone, carriedParts } from './hover-parts.mjs';
+import { stripHoverLeftovers } from './leftovers.mjs';
+import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles, currentTake, felaNames, isolateFela, isolateFelaValue, isolateFelaCss } from './compose.mjs';
 import { withoutIds } from './state-ids.mjs';
-import { compose as composeJs, cssFor as cssForJs, elementEnd, isolateClasses as isolateClassesJs, ancestorsAt, around, unscrollCells, commonStyles, currentTake } from './compose.mjs';
 import { loadDemo, arg, KIT_VERSION } from '@stuntdouble/core/lib/demo.mjs';
+import { barsOf, withBars } from './bars.mjs';
 import { compileEdits, applyEdits, applyEditsJson, editWords } from '@stuntdouble/core/lib/edits.mjs';
 import { buildInputs, buildKey } from '@stuntdouble/core/lib/buildkey.mjs';
 import { assetSubstitute, fontFaceCss, mergeRows, refResolver } from '@stuntdouble/checks/fixer/patches.mjs';
@@ -265,7 +268,12 @@ for (const f of readdirSync(snapsDir)) {
   SCHEME = BUILD_SCHEME || (byKey.main && byKey.main.meta.colorScheme) || null;
   for (const d of s.docs) {
     const name = d.key === 'main' ? `${id}.html` : `${id}.${d.key}.html`;
-    writeFileSync(join(OUT, 'snaps', name), rewriteDoc(d, id, byKey));
+    // Each frame's scrollbars as its picture showed them (bars.mjs).
+    // What the pointer left in the capture (a tooltip, a hovered menu row) is taken out: leftovers.mjs.
+    // (A capture chip cards take their card from keeps its tooltip.)
+    const left = stripHoverLeftovers(rewriteDoc(d, id, byKey), { keepTooltips: (flow.chipCards || []).some(c => c.fallback && c.fallback.snap === id) });
+    if (left.tooltips || left.highlighted) report.leftovers = (report.leftovers || []).concat(`${name}: ${[left.tooltips && `${left.tooltips} tooltip(s)`, left.highlighted && 'a hovered row'].filter(Boolean).join(', ')}`);
+    writeFileSync(join(OUT, 'snaps', name), withBars(left.html, barsOf(d.meta), d.meta.theme));
   }
   const main = byKey.main;
   writeFileSync(join(OUT, 'snaps', `${id}.json`), JSON.stringify({ id, title: REDACT.plain(applyEdits(main.meta.title || '', EDITS)), url: REDACT.plain(applyEdits(scrub(main.meta.url).split('?')[0], EDITS)), viewport: main.meta.viewport, colorScheme: main.meta.colorScheme, theme: main.meta.theme, customElements: [...new Set(s.docs.flatMap(d => d.meta.customElements || []))], frames: s.docs.filter(d => d.key !== 'main').map(d => ({ key: d.key, parent: d.parent, origin: (d.frameUrl || '').split('/').slice(0, 3).join('/') })) }, null, 1));
@@ -405,7 +413,12 @@ for (const app of flow.apps) for (const r of ((app.layout || {}).responsive || [
   for (const v of variants) {
     const states = appStates.filter(([i]) => servedBy.get(v).has(i)).map(([, st]) => st.snap);
     const vf = join(OUT, 'snaps', v + '.html');
-    const vhtml = isolateClasses(readFileSync(vf, 'utf8'));
+    let vhtml = isolateClasses(readFileSync(vf, 'utf8'));
+    // Its Fela classes too (compose.mjs, isolateFela), each variant with its own prefix: the zoom captures are loads
+    // of their own, so at 110% Teams' `.dt` (the screen's card list) was `height: 3.2rem` and every Adaptive Card
+    // was cut to its title.
+    const fela = felaNames(vhtml);
+    if (fela.fela.size) { const fp = `d1v${variants.indexOf(v)}f-`; vhtml = isolateFela(isolateFelaCss(vhtml, fela, fp), fela, fp); }
     writeFileSync(vf, vhtml);
     // The part: the element r.part.css names (a start-tag pattern), then r.part.up ancestors up.
     const at = vhtml.search(new RegExp(r.part.css));
@@ -496,6 +509,9 @@ const filterInteractionOps = (ops, hover) => process.env.SCENECAST_RUST_ASSETS =
   : ops.filter(o => !(o.kind === 'remove' && o.restTag !== '#text' && !o.restText)
     && !(o.kind === 'attr' && Object.keys(o.set).every(k => k === 'style') && styleBookkeeping(o))
     && !(o.kind === 'attr' && (hover ? /^(g|svg|path|circle|rect|ellipse|line|polygon|polyline|stop|lineargradient|radialgradient)$/i : /^(g|svg|path|circle|rect)$/i).test(o.tag || '') && Object.keys(o.set).every(k => k === 'style')));
+// A part of the page the pointer is in that only changed an attribute (Base UI marks the app's root inert while a
+// card is open) is the page, not a popup.
+const holdsTrigger = q => q.kind === 'attr' && q.rect && q.triggerRect && q.rect.x <= q.triggerRect.x && q.rect.y <= q.triggerRect.y && q.rect.x + q.rect.w >= q.triggerRect.x + q.triggerRect.w && q.rect.y + q.rect.h >= q.triggerRect.y + q.triggerRect.h;
 // What every screen of an app has (in a frame, or the page): the target for its hovers' and clicks' CSS, which the
 // replica puts into each of its screens, so a rule one screen has and another lacks is still added.
 const appCss = new Map();
@@ -530,7 +546,10 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
     const d = snap.docs.find(x => (x.frameUrl || '').split('?')[0] === fu) || snap.docs.find(x => x.key === 'main');
     srcHtml = isolateHover(rewriteDoc(d, 'hov-' + hp.page, {}), prefix);
   }
-  const fixPart = (h, rec) => isolateHover(edit(rewritePart(h, rec), 'hover:' + hp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[hp.app], rec.frameUrl).replace(/\sdata-d1-hpart="\d+"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, ''), prefix);
+  // The hover audit's own Fela classes and rules (compose.mjs, isolateFela).
+  const fela = felaNames(srcHtml);
+  srcHtml = isolateFelaCss(srcHtml, fela, prefix);
+  const fixPart = (h, rec) => isolateFela(isolateHover(edit(rewritePart(h, rec), 'hover:' + hp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[hp.app], rec.frameUrl).replace(/\sdata-d1-hpart="\d+"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, ''), prefix), fela, prefix);
   const seen = new Map(); const appSeen = appSeenOf[hp.app]; const used = []; let n = 0;
   // Old audits (Teams) didn't time the tooltip itself: use the page's usual tooltip delay (the median time of
   // hovers that showed only a tooltip).
@@ -538,7 +557,10 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
   const tipOnly = recs.filter(r => r.res.portals && !(r.res.ops || []).some(o => o.kind === 'attr')).map(r => r.farMs != null ? r.farMs : r.firstMs).sort((a, b) => a - b);
   const tipMs = tipOnly.length ? tipOnly[Math.floor(tipOnly.length / 2)] : 300;
   // An anchor is kept if it picks out its element: it has text, or a data-testid/data-tid only one element has.
-  const clean = a => { const { count, ...rest } = a || {}; if (count === 1 && /\[data-(testid|tid)=/.test(rest.sel || '')) { delete rest.text; delete rest.textStarts; } return rest; };
+  // (count is of the whole matcher, text included: the test id alone has to be the page's only one, or every row
+  // carrying it, Copilot's tool-call-list-item, would take this row's hover.)
+  const idOnce = sel => { const m = /\[data-(testid|tid)="([^"]*)"\]/.exec(sel || ''); return !!m && srcHtml.split(`data-${m[1]}="${m[2]}"`).length === 2; };
+  const clean = a => { const { count, ...rest } = a || {}; if (count === 1 && idOnce(rest.sel)) { delete rest.text; delete rest.textStarts; } return rest; };
   const usable = a => a && (a.count === 1 || a.text || a.textStarts);
   // The same hover seen on two pages of an app (the sidebar on Home and on a task) is kept once: ids, React ids and
   // the per-page class prefix don't count.
@@ -555,16 +577,21 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
   };
   for (const rec of recs) {
     const r = rec.res;
+    const carried = carriedParts(rec, (r.portals || []).filter(q => q.pos && q.text.length <= 400 && !holdsTrigger(q) && !safeZone(partOf(rec, q.part))));
+    if (r.ops) r.ops = r.ops.filter(o => !(o.kind === 'add' && carried.drop(o.part)));
     // What changes in place belongs to the element that holds the changes (a row, a header); a tooltip or card
     // belongs to the element it's attached to. They are two hovers, each with its own delay.
     // An empty placeholder the previous hover left behind (Fluent's hidden tooltip <span>) going away is not part of
     // this hover: the replica never had it.
     // Likewise an empty hidden placeholder this hover leaves somewhere (Fluent puts one next to each tooltip).
-    if (r.ops) r.ops = r.ops.filter(o => !(o.kind === 'add' && /^<([a-z]+)[^>]*\shidden=""[^>]*><\/\1>$/.test((rec.parts[o.part] || '').replace(/\sdata-d1-hpart="\d+"/g, ''))));
+    if (r.ops) r.ops = r.ops.filter(o => !(o.kind === 'add' && /^<([a-z]+)[^>]*\shidden=""[^>]*><\/\1>$/.test((partOf(rec, o.part) || '').replace(/\sdata-d1-hpart="\d+"/g, ''))));
     // Script bookkeeping in inline styles (CSS anchor names, custom properties, a style emptied on the item hovered
     // before) changes nothing on screen by itself and would replay on fixed items in a list.
     // Style ticks on SVG parts are an animation running on the page, not the hover.
     if (r.ops) r.ops = filterInteractionOps(r.ops, true);
+    // A list item given a new key is the list drawn again (Copilot grouping its tool calls while the audit waited),
+    // not a hover: replayed, it reshapes the row under the pointer, which leaves and comes back, again and again.
+    if (r.ops && r.ops.some(o => o.kind === 'attr' && Object.keys(o.set).some(k => /^data-[\w-]*key$/.test(k) && o.set[k] !== null && o.was && o.was[k] != null))) { report.dropped = (report.dropped || 0) + 1; r.ops = []; }
     // An anchor with no name of its own (a plain div around a rail button) is found by its size, next to a target
     // that has a name.
     const bySize = r.ops && r.ops.length && !usable(r.anchor) && usable(r.target) && r.anchor && r.anchor.sel;
@@ -580,18 +607,21 @@ const appSeenOf = Object.fromEntries(flow.apps.map(a => [a.id, new Map()]));
       if (!scope.length && !r.ops.some(o => !(o.path || []).length) && new Set(r.ops.map(o => o.path[0])).size > 1 && r.anchorRect.w * r.anchorRect.h > 0.05 * vp[0] * vp[1]) { report.dropped = (report.dropped || 0) + 1; r.ops = []; }
       const ops = r.ops.map(o => {
         const op = { ...o, path: (o.path || []).slice(scope.length) };
-        if (o.kind === 'add') { op.html = fixPart(rec.parts[o.part], rec); used.push(op.html); delete op.part; }
-        if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: fixClassValue(o.set.class, prefix) }; op.was = { ...o.was, class: fixClassValue(o.was.class, prefix) }; used.push(`<i class="${op.set.class}">`); }
+        if (o.kind === 'add') { op.html = fixPart(partOf(rec, o.part), rec); used.push(op.html); delete op.part; }
+        if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: isolateFelaValue(fixClassValue(o.set.class, prefix), fela, prefix) }; op.was = { ...o.was, class: isolateFelaValue(fixClassValue(o.was.class, prefix), fela, prefix) }; used.push(`<i class="${op.set.class}">`); }
         return op;
       });
-      if (ops.length) add({ id: `${hp.page}-${rec.n}`, page: hp.page, frame: hp.frame || null, delay: ms(rec.firstMs), anchor: clean(r.anchor), anchorRect: r.anchorRect, scope, ops, bySize: bySize ? { w: r.anchorRect.w, h: r.anchorRect.h, target: clean(r.target) } : undefined }, rec);
+      // The control the pointer was on, when it's one (a menu item opening its submenu changes the whole menu): the
+      // player shows this hover only with the pointer on it, not on the menu's other items.
+      const onCtl = r.target && !bySize && /^(button|a)\b|\[role="(menuitem|menuitemradio|menuitemcheckbox|option|tab|treeitem|button|link)"\]/.test(r.target.sel || '') && JSON.stringify(r.target) !== JSON.stringify(r.anchor);
+      if (ops.length) add({ id: `${hp.page}-${rec.n}`, page: hp.page, frame: hp.frame || null, delay: ms(rec.firstMs), anchor: clean(r.anchor), anchorRect: r.anchorRect, scope, ops, bySize: bySize ? { w: r.anchorRect.w, h: r.anchorRect.h, target: clean(r.target) } : undefined, target: onCtl ? clean(r.target) : undefined }, rec);
     }
     for (const [i, q] of (r.portals || []).entries()) {
       const trig = q.trigger;
-      const html = fixPart(rec.parts[q.part], rec);
-      const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix));
+      const html = fixPart(partOf(rec, q.part), rec);
+      const shells = q.shells.map(t => isolateFela(isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix), fela, prefix));
       // Not a popup: a part of the page that changed far from the pointer (a whole section), with no position.
-      if (!q.pos || q.text.length > 400) { report.dropped = (report.dropped || 0) + 1; continue; }
+      if (!q.pos || q.text.length > 400 || holdsTrigger(q) || safeZone(partOf(rec, q.part)) || carried.drop(q.part)) { report.dropped = (report.dropped || 0) + 1; continue; }
       // An icon with no text of its own, one of several alike, whose popup the element around it already has
       // (a chip's icon inside the chip's button): the element around it carries it.
       if (!usable(trig) && recs.some(o => o !== rec && (o.res.portals || []).some(x => x.text === q.text && usable(x.trigger)))) { report.dropped = (report.dropped || 0) + 1; continue; }
@@ -655,7 +685,22 @@ report.clicks = {};
   const prefix = `d1c${k}-`;
   const recs = takeFiles(dir).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))).filter(r => r.kind === 'click');
   const out = hoverOut[cp.app]; out.clicks = out.clicks || []; out.css = out.css || {};
-  const fixPart = (h, rec) => isolateHover(edit(rewritePart(h, rec), 'click:' + cp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[cp.app], rec.frameUrl).replace(/\sdata-d1-(hpart|ctl)="[^"]*"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, '').replace(/\sfocusgroup="[^"]*"/g, ''), prefix);
+  // CSS: from the page at the end of the click audit (its lazy styles have loaded by then), the hover audit's copy,
+  // the snapshots cp.css names, and the stylesheets the clicks brought in.
+  const fu = (recs[0] || {}).frameUrl;
+  const sources = [];
+  for (const id of ['hov-click-' + cp.page, 'hov-' + cp.page, ...(cp.css || [])]) {
+    const snapFile = join(RAW, 'snaps', id + '.json');
+    if (!existsSync(snapFile)) continue;
+    const snap = JSON.parse(readFileSync(snapFile, 'utf8'));
+    const d = (cp.frame && (snap.docs.find(x => fu && (x.frameUrl || '').split('?')[0] === fu) || snap.docs.find(x => x.key === cp.frame))) || snap.docs.find(x => x.key === 'main') || snap.docs[0];
+    sources.push({ id, html: isolateHover(rewriteDoc(d, id, {}), prefix) });
+  }
+  // The click audit's own Fela classes and rules (compose.mjs, isolateFela): its page, not the hover audit's.
+  const audit = sources.find(x => x.id === 'hov-click-' + cp.page);
+  const fela = audit ? felaNames(audit.html) : felaNames('');
+  if (audit) audit.html = isolateFelaCss(audit.html, fela, prefix);
+  const fixPart = (h, rec) => isolateFela(isolateHover(edit(rewritePart(h, rec), 'click:' + cp.app, undefined, (rec.frameUrl && packOfUrl(rec.frameUrl)) || APP_PACK[cp.app], rec.frameUrl).replace(/\sdata-d1-(hpart|ctl)="[^"]*"/g, '').replace(/\sdata-d1-scroll="[^"]*"/g, '').replace(/\sfocusgroup="[^"]*"/g, ''), prefix), fela, prefix);
   const used = []; let n = 0; let lazy = '';
   // One click per control: a re-recording's floor (an older take's names, "Worked for 30s") and a fresh pick can find
   // the same control, and the replica only ever opens the first click for it.
@@ -666,6 +711,10 @@ report.clicks = {};
     if (!r || (cp.drop || []).includes(name)) continue;
     const same = JSON.stringify((({ count, ...x }) => x)(rec.ctl.spec || {}));
     if (seen.has(same)) { report.clicks[cp.page + ':' + name] = 'skipped: same control as another click'; continue; }
+    // A control a few pixels square (Teams' hidden "More message options" button, there for the keyboard) isn't
+    // one a presenter clicks, and its click changes nothing on screen.
+    const cr = rec.ctl.rect;
+    if (cr && (cr.w <= 4 || cr.h <= 4) && !(r.portals || []).length) { report.clicks[cp.page + ':' + name] = 'skipped: too small to click'; continue; }
     // Stylesheets that came with the click (styles a menu loads when it first opens): their rules are CSS sources.
     if (rec.css && rec.css.parts) lazy += rec.css.parts.map(h => isolateHover(scrub(h.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.css.urls[+n2], rec.css.inline))).replace(/\sdata-d1-hcss="[^"]*"/g, ''), prefix)).join('\n');
     // How it closes: as the flow says; a menu or popup closes like one (Escape, a click elsewhere); else as audited.
@@ -676,13 +725,13 @@ report.clicks = {};
     let ops = filterInteractionOps(r.ops || [], false);
     ops = ops.map(o => {
       const op = { ...o };
-      if (o.kind === 'add') { op.html = fixPart(rec.parts[o.part], rec); used.push(op.html); delete op.part; }
-      if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: fixClassValue(o.set.class, prefix) }; op.was = { ...o.was, class: fixClassValue(o.was.class, prefix) }; used.push(`<i class="${op.set.class}">`); }
+      if (o.kind === 'add') { op.html = fixPart(partOf(rec, o.part), rec); used.push(op.html); delete op.part; }
+      if (o.kind === 'attr' && o.set.class !== undefined) { op.set = { ...o.set, class: isolateFelaValue(fixClassValue(o.set.class, prefix), fela, prefix) }; op.was = { ...o.was, class: isolateFelaValue(fixClassValue(o.was.class, prefix), fela, prefix) }; used.push(`<i class="${op.set.class}">`); }
       return op;
     }).filter(o => !(o.kind === 'add' && /^<([a-z]+)[^>]*\shidden=""[^>]*><\/\1>$/.test(o.html)));
     const portals = (r.portals || []).map(q => {
-      const html = fixPart(rec.parts[q.part], rec);
-      const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix).replace(/\sdata-d1-[a-z]+="[^"]*"/g, ''));
+      const html = fixPart(partOf(rec, q.part), rec);
+      const shells = q.shells.map(t => isolateHover(scrub(t.replace(/d1res:\/\/(\d+)/g, (m, n2) => local(rec.urls[+n2], rec.inline))), prefix).replace(/\sdata-d1-[a-z]+="[^"]*"/g, '')).map(t => isolateFela(t, fela, prefix));
       used.push(html, ...shells);
       return { html, shells, trigger: null, triggerRect: rec.ctl.rect, pos: q.pos, rect: q.rect, text: q.text, modal: q.modal, vp: rec.viewport };
     });
@@ -708,17 +757,7 @@ report.clicks = {};
       out.clicks.push(copy); n++;
     }
   }
-  // CSS: from the page at the end of the click audit (its lazy styles have loaded by then), the hover audit's copy,
-  // the snapshots cp.css names, and the stylesheets the clicks brought in.
-  const fu = (recs[0] || {}).frameUrl;
-  let srcHtml = '';
-  for (const id of ['hov-click-' + cp.page, 'hov-' + cp.page, ...(cp.css || [])]) {
-    const snapFile = join(RAW, 'snaps', id + '.json');
-    if (!existsSync(snapFile)) continue;
-    const snap = JSON.parse(readFileSync(snapFile, 'utf8'));
-    const d = (cp.frame && (snap.docs.find(x => fu && (x.frameUrl || '').split('?')[0] === fu) || snap.docs.find(x => x.key === cp.frame))) || snap.docs.find(x => x.key === 'main') || snap.docs[0];
-    srcHtml += isolateHover(rewriteDoc(d, id, {}), prefix);
-  }
+  let srcHtml = sources.map(x => x.html).join('');
   srcHtml += lazy;
   const baseFile = join(OUT, 'snaps', cp.base + (cp.frame ? '.' + cp.frame : '') + '.html');
   if (srcHtml && used.length) out.css['click-' + cp.page] = cssFor(used.join('\n'), srcHtml, appStyles(cp.app, cp.frame));

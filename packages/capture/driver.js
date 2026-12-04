@@ -176,7 +176,7 @@ async function frameKeys(p) {
 // Nov 2026, on real Chrome: the checks found a scrollbar, a caret and a hovered row in the pictures, not the pages.
 const CLEAN_CSS = '*{caret-color:transparent!important}';
 // Scrollbars the replica doesn't draw: overlay ones (they show only while scrolling), and on a Mac every one, as the
-// replica's macOS look has none (player/app/variants.js); with a mouse connected macOS shows classic bars (Nov 23,
+// replica hides them too (capture/bars.mjs, from meta.shotBars); with a mouse connected macOS shows classic bars (Nov 23,
 // Jessica's Mac: a scrollbar in the admin capture). Windows' are drawn by the replica, so they stay in the picture.
 const CLEAN_BARS = '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}';
 // The page's scrollbars hidden by the browser itself (Emulation.setScrollbarsHidden), not only by CSS: Chrome on a Mac
@@ -192,6 +192,7 @@ async function hideBars(p, hidden) {
 async function cleanFor(p, id = '') {
   const done = [];
   let bars = false;
+  const hidden = new Set();
   // The page's scroll containers and the room their scrollbars take (offsetWidth - clientWidth), for the log: a clean
   // picture that still shows a scrollbar then says which container had one, and whether hiding it worked.
   const room = [];
@@ -206,6 +207,7 @@ async function cleanFor(p, id = '') {
       return { bars: overlay, before, after: list() };
     }, [CLEAN_CSS, CLEAN_BARS], 3000, { noContext: 'skip' }).catch(() => false);
     if (ok) { done.push(f); if (ok.before && ok.before.length) room.push(`${f === p.mainFrame() ? 'main' : 'frame'} ${ok.before.join(' ')} -> ${ok.after.join(' ')}`); }
+    if (ok && ok.bars) hidden.add(f);
     if (ok && ok.bars && f === p.mainFrame()) bars = true;
   }
   if (bars) await hideBars(p, true);
@@ -235,22 +237,78 @@ async function cleanFor(p, id = '') {
   const seen = await look();
   let blurred = await unfocus();
   if (blurred) { await poll(100); if ((await look()) !== seen) { await refocus(); await poll(150); blurred = false; } }
-  return async () => { if (bars) await hideBars(p, false); if (blurred) await refocus(); if (parked) await p.mouse.move(was.x, was.y).catch(() => {}); for (const f of done) await frameEval(p, f, () => { for (const s of document.querySelectorAll('style[data-sc-clean]')) s.remove(); }, undefined, 3000, { noContext: 'skip' }).catch(() => {}); };
+  // The frames whose scrollbars the picture hid: the replica hides them too (meta.shotBars, capture/bars.mjs).
+  return Object.assign(async () => { if (bars) await hideBars(p, false); if (blurred) await refocus(); if (parked) await p.mouse.move(was.x, was.y).catch(() => {}); for (const f of done) await frameEval(p, f, () => { for (const s of document.querySelectorAll('style[data-sc-clean]')) s.remove(); }, undefined, 3000, { noContext: 'skip' }).catch(() => {}); }, { hidden });
 }
+// A checkpoint's identity (opts.ids): its documents as written, without the recording's own ids and marks, which
+// differ between captures of the same screen, with the files its d1res:// tokens stand for (an image swapped for
+// another writes the same markup) and its canvases' pixels. Two FNV-1a hashes and the length. An address's signature
+// and expiry parameters are left out (they change for the same file), and so is a blob: address's id (it's new in
+// each window; its bytes count).
+const CK_SIGNED = /^(sig|signature|se|st|sp|sv|sr|spr|skoid|sktid|skt|ske|sks|skv|token|expires|policy|key-pair-id|x-amz-.+|x-goog-.+|_)$/i;
+const ckUrl = u => {
+  if (/^blob:/.test(u)) return 'blob:';
+  try { const x = new URL(u); for (const k of [...x.searchParams.keys()]) if (CK_SIGNED.test(k)) x.searchParams.delete(k); return x.href; } catch (e) { return String(u); }
+};
+const ckHash = docs => {
+  let a = 2166136261, b = 0x811c9dc5 ^ 0x5bd1e995, n = 0;
+  for (const d of docs) {
+    const urls = (d.urls || []).map(ckUrl).join('\u0003');
+    const t = d.key + '\u0001' + d.html.replace(/ data-sd(?:n|-anchor|-fit)="[^"]*"/g, '') + '\u0002' + urls + '\u0002' + Object.values(d.inline || {}).join('\u0003');
+    n += t.length;
+    for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 16777619) ^ (b >>> 13); }
+  }
+  return (a >>> 0).toString(16) + (b >>> 0).toString(16) + ':' + n;
+};
+// Its ids, in the order they're written, per document: runs of consecutive ids, [first, count, first, count, …].
+const ckSeq = docs => Object.fromEntries(docs.map(d => {
+  const r = [];
+  for (const m of d.html.matchAll(/ data-sdn="(\d+)"/g)) { const i = +m[1], k = r.length; if (k && r[k - 2] + r[k - 1] === i) r[k - 1]++; else r.push(i, 1); }
+  return [d.key, r];
+}));
 async function snap(p, id, opts = {}) {
   const t0 = Date.now();
+  // opts.ids (checkpoint recording): the shot is sent only once the screen is known to be a new one (opts.known).
+  let shot = null, hidden = null;
   if (opts.shot !== false) {
     const undo = opts.clean ? await cleanFor(p, id) : null;
-    try { const b = await p.screenshot({ timeout: 60000 }); await post('/shot', { id, b64: b.toString('base64') }); } finally { if (undo) await undo(); }
+    if (undo) hidden = undo.hidden;
+    try { shot = await p.screenshot({ timeout: 60000 }); if (!opts.ids) await post('/shot', { id, b64: shot.toString('base64') }); } finally { if (undo) await undo(); }
   }
   const keys = await frameKeys(p);
   await exposeShadow(p).catch(e => rlog(`snap ${id}: closed shadow roots: ${e.message}`));
-  const docs = [];
-  for (const [f, key] of [[p.mainFrame(), 'main'], ...keys]) {
-    try {
-      const r = await frameEval(p, f, SERX({}), undefined, f === p.mainFrame() ? 120000 : 20000, { noContext: 'blank' });
-      docs.push({ key, parent: f === p.mainFrame() ? null : (keys.get(f.parentFrame()) || 'main'), frameUrl: f.url(), frame: f, ...r });
-    } catch (e) { await rlog(`snap ${id}: frame ${key} failed: ${e.message}`); }
+  const serAll = async () => {
+    const docs = [];
+    for (const [f, key] of [[p.mainFrame(), 'main'], ...keys]) {
+      try {
+        const r = await frameEval(p, f, SERX(opts.ids ? { ids: true } : {}), undefined, f === p.mainFrame() ? 120000 : 20000, { noContext: 'blank' });
+        if (hidden && r.meta) r.meta.shotBars = hidden.has(f) ? 'hidden' : 'shown';
+        docs.push({ key, parent: f === p.mainFrame() ? null : (keys.get(f.parentFrame()) || 'main'), frameUrl: f.url(), frame: f, ...r });
+      } catch (e) { await rlog(`snap ${id}: frame ${key} failed: ${e.message}`); }
+    }
+    return docs;
+  };
+  let docs = await serAll();
+  let hash = null, seq = null;
+  if (opts.ids) {
+    hash = ckHash(docs); seq = ckSeq(docs);
+    // The same screen as one already saved (or the one it started from): nothing is sent, and it's named.
+    let same = opts.known ? opts.known(hash) : null;
+    const old = same && opts.seqOf ? opts.seqOf(same) : null;
+    // With other ids than its save (the page drew it again, or it's another window): the page takes the save's ids.
+    // A page that changed meanwhile, or that won't take them, is a new screen, written as it is now.
+    if (old && JSON.stringify(old) !== JSON.stringify(seq)) {
+      const again = [];
+      for (const d of docs) {
+        const r = old[d.key] ? await frameEval(p, d.frame, SERX({ ids: true, renumber: old[d.key] }), undefined, 120000, { noContext: 'blank' }).catch(() => null) : null;
+        again.push(r && r.renumbered ? { ...d, ...r } : null);
+      }
+      if (again.every(Boolean) && ckHash(again) === hash) seq = old;
+      else { rlog(`snap ${id}: as ${same}, with other ids, and it wouldn't take its ids: a new screen`); same = null; docs = await serAll(); hash = ckHash(docs); seq = ckSeq(docs); }
+    }
+    // opts.probe: only whether it's a screen already saved (its ids taken if it is); nothing is sent.
+    if (same || opts.probe) return { id, same, hash, seq, ms: Date.now() - t0 };
+    if (shot) await post('/shot', { id, b64: shot.toString('base64') });
   }
   const stats = await fetchResources(p, docs);
   const out = docs.map(d => { const { frame, ...rest } = d; return rest; });
@@ -260,7 +318,7 @@ async function snap(p, id, opts = {}) {
   let sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 });
   for (let i = 1; sent.error && i <= 2; i++) { await rlog(`snap ${id}: not saved (${String(sent.error).slice(0, 120)}); again`); await poll(1000 * i); sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 }); }
   if (sent.error) throw new Error(`snap ${id} wasn't saved: ${String(sent.error).slice(0, 200)}`);
-  return { id, docs: out.map(d => `${d.key} ${Math.round(d.html.length / 1024)}KB ${d.urls.length} urls`), stats: { ...stats, failed: stats.failed.slice(0, 20) }, ms: Date.now() - t0 };
+  return { id, hash, seq, docs: out.map(d => `${d.key} ${Math.round(d.html.length / 1024)}KB ${d.urls.length} urls`), stats: { ...stats, failed: stats.failed.slice(0, 20) }, ms: Date.now() - t0 };
 }
 
 // Streaming frames: <body> only (CSS comes from the final snapshot), every everyMs until it's done or maxS.

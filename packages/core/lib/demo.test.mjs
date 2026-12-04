@@ -38,3 +38,18 @@ test('a demo recorded in the capture browser takes its profile\'s own settings w
     assert.equal(make({ capture: { profile: 'demo-tenant' } }).tenant, undefined);
   } finally { delete process.env.STUNTDOUBLE_CAPTURE_HOME; }
 });
+
+test('"recorder": "checkpoints" records in the capture browser, what she does and nothing else', () => {
+  const home = mkdtempSync(join(tmpdir(), 'profiles-')), dir = mkdtempSync(join(tmpdir(), 'demo-'));
+  writeFileSync(join(home, 'demo-tenant.json'), JSON.stringify({ tenant: 'example.com' }));
+  writeFileSync(join(dir, 'demo.json'), JSON.stringify({ name: 'd', apps: [], recorder: 'checkpoints', capture: { profile: 'demo-tenant' }, record: { quietMs: 700 } }));
+  process.env.STUNTDOUBLE_CAPTURE_HOME = home;
+  try {
+    const c = loadDemo(dir).cfg;
+    assert.equal(c.recorder, 'capture');
+    assert.equal(c.record.mode, 'checkpoints');
+    assert.equal(c.record.quietMs, 700);
+    assert.equal(c.capture.tenant, 'example.com');
+    assert.equal(recordOpts(c).mode, 'checkpoints');
+  } finally { delete process.env.STUNTDOUBLE_CAPTURE_HOME; }
+});

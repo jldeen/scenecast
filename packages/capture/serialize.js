@@ -7,6 +7,21 @@
 // Every resource URL becomes a "d1res://N" token; urls[N] is its absolute URL, so the capture driver can fetch it
 // and the processor can point it at a local asset. Child frames marked data-d1-frame="K" become "d1frame://K".
 // opts: { body: true } serializes only <body> (streaming frames); { css: false } leaves <style> bodies empty.
+// { ids: true } (checkpoint recording, record.mode "checkpoints") also writes, for the replica to act on what was
+// captured rather than guess it:
+//   data-sdn="N"           each element's id for this recording, the same for the same live node in every capture of
+//                          this document (window.__sdIdOf): a recorded click names the node it hit, not a selector
+//   data-sd-anchor="…"     an overlay a script placed (a menu, a list, a tooltip) right by the control last used
+//                          (window.__sdLastAct): that control's id and the overlay's offsets from it, so the replica
+//                          keeps it on its control at any window size
+//   data-sd-fit="…"        geometry a script fitted to its container for this window (a pan-and-zoom map's view, a
+//                          chart drawn at its container's width): the container's size then, so the replica fits it
+//                          again to the container it has
+// and keeps the set of elements written (window.__sdSeen) for the recorder's page half.
+// opts.renumber (with ids; a saved screen's ids, as ckSeq writes them): the same documents drawn again or in another
+// window carry other ids. Each element written takes the saved screen's id at its place, in the order they're
+// written, so what she does next names the node the saved screen has. Only when the counts agree; { renumbered }.
+// Elements of the document it doesn't write (left out) lose their ids, and get new ones if they're ever written.
 // An element marked data-d1-leaveout (reset.md's Leave out, leave-out-page.js) is left out, with all that's in it.
 async (opts) => {
   opts = opts || {};
@@ -80,6 +95,50 @@ async (opts) => {
   const custom = new Set();
   const pending = [];
   let nodes = 0;
+  // Checkpoint ids (opts.ids). The id function is shared with the recorder's page half (recorder-page.js).
+  const IDS = !!opts.ids;
+  if (IDS && !window.__sdIdOf) { let ids = new WeakMap(), n = 0; window.__sdIdOf = el => { let i = ids.get(el); if (!i) { i = ++n; ids.set(el, i); } return i; }; window.__sdIdReset = pairs => { ids = new WeakMap(pairs); for (const [, i] of pairs) if (i > n) n = i; }; }
+  const RN = IDS && opts.renumber && window.__sdIdReset ? { els: [], at: new Map() } : null;
+  const stage = el => { let k = RN.at.get(el); if (k === undefined) { k = RN.els.length; RN.els.push(el); RN.at.set(el, k); } return '#' + k; };
+  const seen = IDS && !opts.body && !opts.parts ? new WeakSet() : null;
+  const POPUP = '[role=menu],[role=listbox],[role=tooltip],[role=dialog],[role=tree],[role=grid][aria-label]';
+  const act = IDS && window.__sdLastAct && window.__sdLastAct.isConnected && window.__sdLastAct.ownerDocument === doc ? window.__sdLastAct : null;
+  const actRect = act ? act.getBoundingClientRect() : null;
+  const px = v => { const m = /^(-?[\d.]+)px$/.exec(v || ''); return m ? +m[1] : null; };
+  // An overlay a script placed by the control last used: positioned, a popup (or holding one), beside it, not over it.
+  const anchorOf = el => {
+    if (!act || el === act || el.contains(act) || act.contains(el)) return '';
+    const st = el.style;
+    if (!(st.top || st.left || st.right || st.bottom || st.transform || st.inset || st.translate)) return '';
+    const pos = getComputedStyle(el).position;
+    if (pos !== 'fixed' && pos !== 'absolute') return '';
+    if (!(el.matches(POPUP) || el.querySelector(POPUP))) return '';
+    const r = el.getBoundingClientRect(), t = actRect;
+    if (r.width < 8 || r.height < 8) return '';
+    if (r.left < t.right && r.right > t.left && r.top < t.bottom && r.bottom > t.top) return '';
+    if (Math.max(r.top - t.bottom, t.top - r.bottom, r.left - t.right, t.left - r.right) > 32) return '';
+    const n = x => Math.round(x * 10) / 10;
+    return ' data-sd-anchor="' + [window.__sdIdOf(act), n(r.left - t.left), n(r.top - t.top), n(r.right - t.right), n(t.width), n(t.height)].join(' ') + '"';
+  };
+  // Geometry a script fitted to its container: a "world" (inline px width and height, moved and scaled by an inline
+  // transform) inside a pane that clips it, or a chart drawn at its container's width (an <svg> or <canvas> as wide).
+  const fitOf = el => {
+    const tag = el.localName;
+    if (tag === 'svg' || tag === 'canvas') {
+      const w = tag === 'svg' ? px(el.getAttribute('width') + 'px') : el.width / (devicePixelRatio || 1);
+      const p = el.parentElement;
+      if (!w || w < 120 || !p || el.closest('button,a')) return '';
+      const cw = p.clientWidth;
+      return Math.abs(cw - el.getBoundingClientRect().width) <= 2 ? ' data-sd-fit="' + cw + ' ' + p.clientHeight + ' box"' : '';
+    }
+    const st = el.style;
+    if (!/scale|matrix/.test(st.transform || '') || px(st.width) === null || px(st.height) === null) return '';
+    for (let a = el.parentElement, up = 1; a && up <= 3; a = a.parentElement, up++) {
+      const o = getComputedStyle(a);
+      if (/hidden|clip|auto|scroll/.test(o.overflowX + o.overflowY)) return a.clientWidth > 40 && a.clientHeight > 40 ? ' data-sd-fit="' + a.clientWidth + ' ' + a.clientHeight + ' world ' + up + '"' : '';
+    }
+    return '';
+  };
 
   const adopted = root => {
     let s = '';
@@ -92,6 +151,8 @@ async (opts) => {
   const attrs = (el) => {
     const tag = el.localName;
     let s = '';
+    if (RN) { s = ' data-sdn="' + stage(el) + '"'; if (seen) seen.add(el); }
+    else if (IDS) { s = ' data-sdn="' + window.__sdIdOf(el) + '"'; if (seen) seen.add(el); try { s += anchorOf(el) + fitOf(el); } catch (e) {} }
     const isInput = tag === 'input';
     const urlAttrs = URL_ATTRS[tag] || [];
     for (const a of el.attributes) {
@@ -121,7 +182,9 @@ async (opts) => {
     if (isInput) {
       const t = (el.type || '').toLowerCase();
       if (t === 'checkbox' || t === 'radio') { if (el.checked) s += ' checked=""'; if (el.indeterminate) s += ' data-d1-indeterminate=""'; }
-      else if (t !== 'password' && t !== 'file' && el.value) s += ' value="' + escAttr(el.value) + '"';
+      // A hidden input shows nothing; its value is the page's form state (SharePoint's Word host keeps an access token
+      // and download codes there), never kept.
+      else if (t !== 'password' && t !== 'file' && t !== 'hidden' && el.value) s += ' value="' + escAttr(el.value) + '"';
     }
     if (tag === 'option' && el.selected) s += ' selected=""';
     if (el.scrollTop || el.scrollLeft) s += ' data-d1-scroll="' + Math.round(el.scrollTop) + ',' + Math.round(el.scrollLeft) + '"';
@@ -198,6 +261,7 @@ async (opts) => {
   };
 
   const html = doc.documentElement;
+  const finish = () => { if (seen) window.__sdSeen = seen; };
   // { parts: selector }: only those elements (the hover audit's new or changed parts), with their resources.
   if (opts.parts) {
     const parts = [...doc.querySelectorAll(opts.parts)].map(e => ser(e, !!(e.parentElement && e.parentElement.closest('svg')) && e.localName !== 'foreignObject'));
@@ -222,12 +286,23 @@ async (opts) => {
   const fontFiles = opts.body ? [] : [...new Set(performance.getEntriesByType('resource').map(e => e.name).filter(u => /\.(woff2?|ttf|otf)([?#]|$)/i.test(u)))];
   for (const u of fontFiles) tok(u);
   await blobs();
+  finish();
+  let renumbered;
+  if (RN) {
+    const want = []; for (let i = 0; i < opts.renumber.length; i += 2) for (let k = 0; k < opts.renumber[i + 1]; k++) want.push(opts.renumber[i] + k);
+    const order = [...out.matchAll(/ data-sdn="#(\d+)"/g)].map(m => +m[1]);
+    renumbered = order.length === want.length;
+    // Every element written takes its saved id, and no other element keeps one: a node the page took out and may put
+    // back (a cached view) gets a new id when it's next written, never one of these.
+    if (renumbered) { window.__sdIdReset(order.map((k, j) => [RN.els[k], want[j]])); let j = 0; out = out.replace(/ data-sdn="#\d+"/g, () => ' data-sdn="' + want[j++] + '"'); }
+  }
   const se = doc.scrollingElement || html;
   return {
     html: out,
     urls,
     inline,
     pending,
+    renumbered,
     meta: {
       url: location.href,
       title: doc.title,
@@ -244,6 +319,9 @@ async (opts) => {
       // The same faces with their parts apart (a family can end in a number, and a weight can be a range).
       fontFaces: [...document.fonts].filter(f => f.status === 'loaded').map(f => ({ family: f.family, weight: f.weight, style: f.style })),
       fontFiles,
+      // The room a scrollbar takes on this page: 0 for overlay ones (drawn over the page, gone at rest), 15 or so for
+      // classic ones (a mouse on a Mac, Windows), or the page's own width. The replica keeps it (capture/bars.mjs).
+      scrollbar: opts.body ? undefined : (() => { const d = doc.createElement('div'); d.style.cssText = 'position:absolute;top:-999px;width:100px;height:100px;overflow:scroll'; (doc.body || html).appendChild(d); const w = d.offsetWidth - d.clientWidth; d.remove(); return w; })(),
       at: new Date().toISOString(),
     },
   };

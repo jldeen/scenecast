@@ -26,6 +26,7 @@ const VP = demo.cfg.viewport;
 const flow = await bundleFlow(URL0);
 const runPath = new Function(readFileSync(join(here, 'path.js'), 'utf8') + '\nreturn runPath;')();
 const FINGERPRINT = readFileSync(join(here, 'fingerprint.js'), 'utf8').replace(/^\/\/.*\n/gm, '');
+const MARKER = /\[(?:REDACTED|redacted|Redacted)\]|<redacted>|█{3,}/;
 const browser = await chromium.launch({ channel: process.env.REPLICA_CHROME_CHANNEL || 'chrome', headless: true });
 async function oneRun(n) {
   const dir = join(OUT, `run${n}`); rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true });
@@ -37,10 +38,10 @@ async function oneRun(n) {
   // the replica's doing.
   page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) noise.push(m.type() + ': ' + m.text().slice(0, 200)); });
   page.on('pageerror', e => noise.push('pageerror: ' + e.message.slice(0, 200)));
-  page.on('requestfailed', r => noise.push('failed: ' + r.url().slice(0, 120)));
+  page.on('requestfailed', r => noise.push('failed: ' + r.url().slice(0, 120) + (r.failure() ? ` (${r.failure().errorText})` : '')));
   page.on('response', r => { if (r.status() >= 400) noise.push(r.status() + ' ' + r.url().slice(0, 120)); });
-  page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) noise.push('offsite request: ' + r.url().slice(0, 120)); });
-  const shots = {}; const timings = {};
+  page.on('request', r => { if (!/^(http:\/\/(127\.0\.0\.1|localhost)[:/]|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) noise.push('offsite request: ' + r.url().slice(0, 120)); });
+  const shots = {}; const timings = {}; const visible = [];
   let k = 0; const t0 = Date.now(); let last = t0;
   await page.goto(URL);
   let res = { mismatches: [] };
@@ -54,12 +55,21 @@ async function oneRun(n) {
         writeFileSync(join(dir, file), png);
         shots[name] = { file, dom, sha: createHash('sha256').update(png).digest('hex').slice(0, 16) };
         timings[name] = Date.now() - last; last = Date.now();
+        // Nothing on screen may read as redacted, and no frame may be one Chrome refused or failed to load.
+        for (const f of page.frames()) {
+          if (f.url().startsWith('chrome-error:')) { visible.push(`${name}: a frame didn't load`); continue; }
+          const t = await f.evaluate(() => document.body ? document.body.innerText : '').catch(() => '');
+          const m = t.match(MARKER);
+          if (m) visible.push(`${name}: shows "${m[0]}"`);
+        }
       },
     });
   } catch (e) { res.mismatches.push('path stopped: ' + String(e.message || e).slice(0, 300)); }
   const errors = await page.evaluate(() => window.d1 ? window.d1.errors : ['no replica on the page']).catch(e => [String(e)]);
+  // What the run itself said; closing the page cancels loads still on their way, and that's the check, not the replica.
+  const said = [...new Set(noise)];
   await ctx.close();
-  return { run: n, ms: Date.now() - t0, shots, timings, errors, noise: [...new Set(noise)], mismatches: res.mismatches };
+  return { run: n, ms: Date.now() - t0, shots, timings, errors, noise: said, mismatches: [...res.mismatches, ...new Set(visible)] };
 }
 const T0 = Date.now();
 const runs = await Promise.all(Array.from({ length: RUNS }, (_, i) => oneRun(i + 1)));
@@ -83,7 +93,8 @@ const streamed = Object.values(flow.streams || {}).map(s => s.to);
 const report = {
   demo: demo.name, url: URL, zoom: Math.round(ZOOM * 100), speed: SPEED, secs: Math.round((Date.now() - T0) / 1000),
   runs: runs.map(r => ({ run: r.run, secs: Math.round(r.ms / 1000), screens: Object.keys(r.shots).length, errors: r.errors, noise: r.noise, mismatches: r.mismatches })),
-  steps: (flow.path || []).filter(s => s.checkpoint).length,
+  // The screens the run-through checks: not one that changes by itself a moment later (path.js skips it).
+  steps: (flow.path || []).filter((s, i, p) => s.checkpoint && !(p[i + 1] && p[i + 1].late)).length,
   identical: RUNS > 1 ? differ.length === 0 : null, differ, pixelNoise: pixel,
   sameDom: RUNS > 1 ? names.filter(nm => runs.every(r => r.shots[nm] && r.shots[nm].dom === runs[0].shots[nm].dom)).length + '/' + names.length : null,
   streamTimes: Object.fromEntries(names.filter(n => streamed.includes(n.split('@')[0])).map(n => [n, runs.map(r => r.timings[n])])),

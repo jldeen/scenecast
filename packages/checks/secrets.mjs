@@ -40,7 +40,8 @@ export function scan(dirs) {
           const value = m[0].replace(/^[?&;][^=]*=|^Bearer\s+/i, '');
           if (isNeutral(value)) continue;
           const line = text.slice(0, m.index).split('\n').length;
-          findings.push({ file: rel, line, rule: name, preview: m[0].slice(0, 12) + '…' });
+          // What it was, never the value: a token's first characters are part of the token.
+          findings.push({ file: rel, line, rule: name, preview: (/^(Bearer\s+|[?&;][^=]*=|[a-z][a-z0-9+.-]*:\/\/)/i.exec(m[0]) || [''])[0] + '…' });
           if (findings.filter(x => x.file === rel).length > 20) break;
         }
       }

@@ -32,6 +32,7 @@ step('real tabs', process.execPath, ['packages/selftest/real-tabs.mjs']);
 step('redirected tab', process.execPath, ['packages/selftest/redirect-tab.mjs']);
 step('combobox', process.execPath, ['packages/selftest/combobox.mjs']);
 step('pause and go on', process.execPath, ['packages/selftest/pause-go-on.mjs']);
+step('player jump', process.execPath, ['packages/selftest/player-jump.mjs']);
 step('selftest', process.execPath, ['packages/selftest/selftest.mjs']);
 step('fidelity loop', process.execPath, ['packages/selftest/fidelity-loop.mjs']);
 step('real Chrome checker', process.execPath, ['packages/selftest/real-chrome-checker.mjs']);
@@ -42,3 +43,5 @@ if (has('ai') && has('script')) {
   step('ai modes', process.execPath, ['packages/selftest/ai-modes.mjs']);
 } else console.log('\n== capture run, ai modes: SKIP (@scenecast/ai isn\'t installed)');
 step('quick record', process.execPath, ['packages/selftest/quick-record.mjs']);
+step('checkpoint recording', process.execPath, ['packages/selftest/checkpoints.mjs']);
+step('player path', process.execPath, ['packages/selftest/player-path.mjs']);

@@ -1097,7 +1097,7 @@ async fn capture_profiles(state: State<'_, Shared>, id: String) -> Res<Value> {
     blocking(move || {
         let dir = state.library.dir(&id)?;
         let cfg: Value = serde_json::from_slice(&std::fs::read(dir.join("demo.json"))?)?;
-        let on = cfg["recorder"].as_str() == Some("capture");
+        let on = matches!(cfg["recorder"].as_str(), Some("capture" | "checkpoints"));
         Ok(serde_json::json!({
             "profiles": scenecast_app::record::capture_profiles(),
             "separate": on,

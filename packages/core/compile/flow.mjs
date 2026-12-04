@@ -15,6 +15,7 @@ import { writeRecordingNotes } from '../lib/notes.mjs';
 import { readEditorOverrides, applyEditorOverrides, readFocusJson } from '../lib/overrides.mjs';
 import { compileWording } from '../lib/edits.mjs';
 import { flowPacks } from '@stuntdouble/apps/build.mjs';
+import { controlsStep, controlsDefault } from './controls.mjs';
 
 export async function compileFlow(demo, { fromRaw = false } = {}) {
   // A demo without a recording (a flow written by hand) is its own flow.json.
@@ -156,6 +157,8 @@ export async function finishFlow(demo, flow, rec) {
   applyFixesToFlow(flow, readFixes(demo.dir));
   // Beat labels in plain words ("3 Copilot: Library"), before the hand edits so those can rename them.
   plainLabels(flow);
+  // Shared controls (compile/controls.mjs) are on unless the demo says otherwise; the hand edits see it.
+  controlsDefault(flow, cfg);
   // Hand edits last.
   const over = join(demo.dir, 'flow.overrides.mjs');
   if (existsSync(over)) {
@@ -170,6 +173,10 @@ export async function finishFlow(demo, flow, rec) {
   // The editor's changes (flow.editor.json: wording and date edits, beat starts), after the hand edits, so what was
   // set in the replica wins.
   applyEditorOverrides(flow, readEditorOverrides(demo.dir));
+  // Controls that work wherever they are (compile/controls.mjs): Enter ↔ Send and Escape ↔ Close on each screen, and
+  // each recorded click and typing on every other screen of the app that shows the same control. After every edit,
+  // so the hand-made transitions are shared too and a screen's own always wins.
+  controlsStep(flow, cfg, { capture: snap => captureHtml(demo, snap) });
   // Focus points (⌥F, engine/app/focus.js): the demo's focus.mjs, whose default export is the points (or a function
   // of the flow that returns them) and whose `options` export can set { zoom, pen, color }, and focus.json (written
   // by scenecast script and the editor's dots), merged in beat order. The kit's focus module loads when there are any.
@@ -198,6 +205,17 @@ export async function finishFlow(demo, flow, rec) {
   return { flow, problems };
 }
 
+// A screen's captured page, as built (data/snaps) or as recorded (raw/snaps), for the controls step to look in.
+function captureHtml(demo, snap) {
+  try {
+    const built = join(demo.dir, 'data', 'snaps', snap + '.html');
+    if (existsSync(built)) return readFileSync(built, 'utf8');
+    const raw = join(demo.raw, 'snaps', snap + '.json');
+    if (existsSync(raw)) { const r = JSON.parse(readFileSync(raw, 'utf8')); return (r.docs || []).map(d => d.html || '').join('\n'); }
+  } catch (e) {}
+  return null;
+}
+
 // Every click, hover, type, enter or clear target's words (text, textStarts, name, label, and the attribute values in
 // its selector: button[aria-label="Old"]) in the path and in each state's transitions, through the edits that apply
 // to its screen. A path step's checkpoint is where it lands: its target is on the screen of the checkpoint before it.
@@ -206,14 +224,24 @@ export function targetsAfterEdits(flow) {
   const apply = (t, snap, esc = s => s) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, () => esc(e.to)); } return t; };
   // In a selector's quoted value, only the new words are escaped: its existing escapes stay as recorded.
   const inSel = (sel, snap) => sel.replace(/(=\s*)(["'])((?:\\.|(?!\2)[^\\])*)\2/g, (m, eq, q, v) => eq + q + apply(v, snap, s => s.replace(/\\/g, '\\\\').replace(new RegExp(q, 'g'), '\\' + q)) + q);
+  // A matcher object can be held in more than one place (a shared control, a pair): its words change once, on its
+  // own screen (the first place it's met), so a replacement holding the old words isn't applied twice.
+  const seen = new WeakSet();
   const fix = (step, snap) => {
     for (const k of ['click', 'hover', 'type', 'dblclick', 'enter', 'clear']) {
-      const c = step && step[k]; if (!c || typeof c !== 'object') continue;
+      const c = step && step[k]; if (!c || typeof c !== 'object' || seen.has(c)) continue;
+      seen.add(c);
       for (const f of ['text', 'textStarts', 'name', 'label']) if (typeof c[f] === 'string') c[f] = apply(c[f], snap);
       if (typeof c.sel === 'string') c.sel = inSel(c.sel, snap);
     }
   };
   for (const s of Object.values(flow.states || {})) for (const on of s.on || []) fix(on, s.snap);
+  // Shared controls (compile/controls.mjs) carry the words of the screen they were recorded on.
+  for (const a of flow.apps || []) for (const t of a.shared || []) {
+    const from = flow.states && flow.states[t.from] && flow.states[t.from].snap;
+    fix(t, from);
+    for (const m of t.alt || []) fix({ [Object.keys(t).find(k => ['click', 'hover', 'type', 'dblclick', 'enter', 'clear'].includes(k))]: m }, from);
+  }
   let snap = null;
   for (const step of flow.path || []) { fix(step, snap); if (step.checkpoint && flow.states && flow.states[step.checkpoint]) snap = flow.states[step.checkpoint].snap; }
 }
@@ -248,6 +276,7 @@ export function validate(flow) {
     for (const f of s.fill || []) if (f.value === undefined) out.push(`${id}: a fill with no value`);
   }
   for (const a of flow.apps || []) for (const t of a.on || []) { has(t.to, a.id); for (const w of t.when || []) has(w, a.id + '.when'); }
+  for (const a of flow.apps || []) for (const t of a.shared || []) { has(t.to, a.id + '.shared'); if (t.stream && !(flow.streams || {})[t.stream]) out.push(`${a.id}.shared: no stream ${t.stream}`); for (const w of t.when || []) has(w, a.id + '.shared.when'); }
   for (const g of [].concat(flow.groups || [])) { if (!apps.has(g.app)) out.push(`groups: no app ${g.app}`); if (!g.template || !g.template.closed || !g.template.open || !g.template.label) out.push(`groups (${g.app}): no template { closed, open, label }`); for (const s of g.streams || []) if (!(flow.streams || {})[s]) out.push(`groups (${g.app}): no stream ${s}`); }
   for (const [n, s] of Object.entries(flow.streams || {})) has(s.to, 'stream ' + n);
   (flow.beats || []).forEach((b, i) => { if (!apps.has(b.active)) out.push(`beat ${i}: no app ${b.active}`); for (const [a, st] of Object.entries(b.states || {})) { if (!apps.has(a)) out.push(`beat ${i}: no app ${a}`); has(st, `beat ${i}`); } });

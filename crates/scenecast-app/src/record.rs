@@ -237,7 +237,8 @@ pub fn capture_profiles() -> Vec<String> {
 }
 
 /// Where Copilot records: in a separate browser with that profile (`demo.json` `recorder: "capture"`), or with
-/// `None` in the presenter's own browser.
+/// `None` in the presenter's own browser. A checkpoint recording (`recorder: "checkpoints"`) stays one either way: in
+/// her browser it's `record.mode: "checkpoints"`.
 pub fn set_separate(dir: &Path, profile: Option<&str>) -> Result<(), AppError> {
     let file = dir.join("demo.json");
     let mut cfg: Value = serde_json::from_slice(&std::fs::read(&file)?)?;
@@ -253,7 +254,19 @@ pub fn set_separate(dir: &Path, profile: Option<&str>) -> Result<(), AppError> {
             {
                 return Err(AppError::Invalid(format!("`{p}`: a profile's name")));
             }
-            o.insert("recorder".into(), Value::from("capture"));
+            let checkpoints = o.get("recorder").and_then(Value::as_str) == Some("checkpoints")
+                || o.get("record")
+                    .and_then(|r| r.get("mode"))
+                    .and_then(Value::as_str)
+                    == Some("checkpoints");
+            o.insert(
+                "recorder".into(),
+                Value::from(if checkpoints {
+                    "checkpoints"
+                } else {
+                    "capture"
+                }),
+            );
             let c = o
                 .entry("capture")
                 .or_insert_with(|| Value::Object(Default::default()));
@@ -266,11 +279,22 @@ pub fn set_separate(dir: &Path, profile: Option<&str>) -> Result<(), AppError> {
                 c["guard"] = Value::from("hold");
             }
         }
-        None => {
-            if o.get("recorder").and_then(Value::as_str) == Some("capture") {
+        None => match o.get("recorder").and_then(Value::as_str) {
+            Some("capture") => {
                 o.remove("recorder");
             }
-        }
+            Some("checkpoints") => {
+                o.remove("recorder");
+                let r = o
+                    .entry("record")
+                    .or_insert_with(|| Value::Object(Default::default()));
+                if !r.is_object() {
+                    *r = Value::Object(Default::default());
+                }
+                r["mode"] = Value::from("checkpoints");
+            }
+            _ => {}
+        },
     }
     std::fs::write(&file, serde_json::to_string_pretty(&cfg)? + "\n")?;
     Ok(())
@@ -706,6 +730,21 @@ mod tests {
         assert_eq!(read()["capture"]["tenant"], "example.com");
         set_quick(tmp.path(), false).unwrap();
         assert_eq!(read()["capture"]["quick"], false);
+    }
+
+    #[test]
+    fn a_checkpoint_recording_stays_one_in_either_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("demo.json");
+        std::fs::write(&file, r#"{"title":"T","recorder":"checkpoints"}"#).unwrap();
+        let read = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        set_separate(tmp.path(), Some("demo-tenant")).unwrap();
+        assert_eq!(read()["recorder"], "checkpoints");
+        set_separate(tmp.path(), None).unwrap();
+        assert!(read().get("recorder").is_none());
+        assert_eq!(read()["record"]["mode"], "checkpoints");
+        set_separate(tmp.path(), Some("demo-tenant")).unwrap();
+        assert_eq!(read()["recorder"], "checkpoints");
     }
 
     #[test]
