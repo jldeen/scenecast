@@ -2444,7 +2444,9 @@ window.addEventListener('message', e => {
   const w = m.d1live === 'ready' ? [...liveWaits.entries()].find(([k, x]) => k.startsWith('ready' + app.id + ':') && x.win === e.source)?.[1] : liveWaits.get('done' + m.id);
   if (w && w.win === e.source) w.done(m);
 });
-// A cold load of the app with its first n steps done, in a frame behind the one on screen, then swapped in.
+// A cold load of the app with its first n steps done, in a frame behind the one on screen, then swapped in once the
+// app has gone quiet. A load whose steps didn't all go through (a slow backend) isn't swapped in: one short of its steps
+// would show the wrong screen, and every ⌥N after it would land one step behind. → true when swapped in.
 async function liveLoad(app, n) {
   const L = app.live, my = ++L.gen;
   L.busy++;
@@ -2464,10 +2466,13 @@ async function liveLoad(app, n) {
     // the next one on the screen frame's name).
     f.src = /\/\/localhost:/.test(app.iframe.src) ? L.url.replace('//localhost:', '//127.0.0.1:') : L.url.replace('//127.0.0.1:', '//localhost:');
     await ready;
-    let done = 0;
-    // A step that fails throws to the cleanup below: the frame on screen stays, at its index.
-    for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true, done === n - 1);
-    if (L.gen !== my) { liveDrop(f.contentWindow); f.remove(); return; }
+    let done = 0, failed = false;
+    try {
+      for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true, false);
+      // The app settled (its splash gone, nothing still drawing), as ⌥N arrival leaves it. Focus goes after this, the last.
+      if (L.gen === my) await liveStep(f.contentWindow, { wait: 0 }, true, true);
+    } catch (e) { note(e); failed = true; }
+    if (L.gen !== my || failed) { liveDrop(f.contentWindow); f.remove(); if (L.buffer === f) L.buffer = null; return false; }
     const old = app.iframe;
     app.iframe = f;
     f.classList.toggle('on', active === app.id);
@@ -2476,7 +2481,9 @@ async function liveLoad(app, n) {
     old.remove();
     L.index = done;
     if (active === app.id) { try { f.contentWindow.focus(); } catch (e) {} }
+    return true;
   } catch (e) { note(e); if (f && f !== app.iframe) { liveDrop(f.contentWindow); f.remove(); } if (L.buffer === f) L.buffer = null; } finally { L.busy--; }
+  return false;
 }
 async function liveNext(app) {
   const L = app.live;
@@ -2490,7 +2497,9 @@ async function liveBack(app) {
   // Re-read the steps, so an edit to the steps file shows without reloading the replica.
   const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
   if (info && info[app.id]) L.steps = info[app.id].steps;
-  await liveLoad(app, Math.max(0, Math.min(L.index, L.steps.length) - 1));
+  const n = Math.max(0, Math.min(L.index, L.steps.length) - 1), gen = L.gen;
+  // Once more if it didn't go through (and nothing newer started); the screen she sees stays meanwhile.
+  if (!(await liveLoad(app, n)) && L.gen === gen + 1) await liveLoad(app, n);
 }
 
 for (const a of flow.apps) {
