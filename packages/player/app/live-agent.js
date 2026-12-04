@@ -82,6 +82,9 @@
   // The control it was released from is kept: a key step that follows gets it back first (M37), as a real click would
   // have left it focused.
   let rested = null;
+  // A step the player called off (⌥P during it): typing and waits stop at once.
+  let stops = 0;
+  const stopped = my => { if (stops !== my) throw new Error('stopped'); };
   function rest() { const a = document.activeElement; if (a && a !== document.body && !typeable(a)) { rested = a; a.blur(); } }
   function editable() {
     const a = document.activeElement;
@@ -97,7 +100,9 @@
       if (el.isContentEditable) { const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
     }
     const chunks = ms > 0 ? [...text] : [text];
+    const my = stops;
     for (const ch of chunks) {
+      stopped(my);
       if (!document.execCommand('insertText', false, ch)) {
         el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: ch }));
         if ('value' in el && !el.isContentEditable) el.value += ch;
@@ -139,7 +144,7 @@
       el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
       return;
     }
-    if (s.wait !== undefined) return sleep(fast ? 0 : s.wait);
+    if (s.wait !== undefined) { const my = stops; for (let t = fast ? 0 : s.wait; t > 0; t -= 50) { stopped(my); await sleep(Math.min(50, t)); } return; }
     if (s.click !== undefined) { rested = null; return click(await waitFor(s.click, timeout)); }
     if (s.type !== undefined) return type(s.type, fast ? 0 : (s.ms ?? 28), s.into);
     if (s.press !== undefined) return press(s.press);
@@ -166,6 +171,7 @@
       return;
     }
     const m = e.data;
+    if (m.d1live === 'stop') { stops++; return; }
     if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
   // ⌥ keys belong to the player (⌥N, ⌥P, ⌥C, ⌥0…): Ctrl+Alt counts too, as on Windows.
