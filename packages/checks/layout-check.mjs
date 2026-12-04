@@ -46,7 +46,9 @@ const base = { label: `${VP.width}×${VP.height} (recorded)`, width: VP.width, h
 const flow = await bundleFlow(URL0);
 const S = flow.states;
 const EXEMPT = ((demo.cfg.layout || {}).exempt || []).filter(e => e && (e.state || e.kind || e.what));
-const skipped = new Set(EXEMPT.filter(e => e.state && !e.kind && !e.what).map(e => e.state));
+const skipped = new Set(EXEMPT.filter(e => e.state && !e.kind && !e.what && !e.sizes).map(e => e.state));
+// A screen's id as a file name: one name, nothing that leaves the report folder (the ids come from the served manifest).
+const fileId = id => String(id).replace(/[^\w.-]+/g, '_').replace(/^\.+/, '_');
 const sizeKey = v => String(v || '').replace(/×/g, 'x').replace(/\s+/g, '');
 const exemptWhy = (p, r) => { for (const e of EXEMPT) { if (e.state && e.state !== p.state) continue; if (e.sizes && r && !e.sizes.map(sizeKey).some(z => z === sizeKey(r.viewport) || z === sizeKey(r.spec))) continue; if (e.kind && e.kind !== p.kind) continue; if (e.what && !String(p.what || '').includes(e.what)) continue; return e.reason || 'listed in demo.json layout.exempt'; } return null; };
 const sortOut = r => { const keep = []; r.exempt = r.exempt || []; for (const p of r.problems) { const why = exemptWhy(p, r); if (why) r.exempt.push({ ...p, exempt: why }); else keep.push(p); } r.problems = keep; };
@@ -170,7 +172,7 @@ async function arrivePass(size, row, direct) {
       const diff = await pixelDiff(await shot(page), await shot(dpage));
       if (diff > PIXEL_MAX) {
         const dir = join(OUT, 'arrival', specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
-        await shot(page, join(dir, `${k.id}-arrived.png`)); await shot(dpage, join(dir, `${k.id}-direct.png`));
+        await shot(page, join(dir, `${fileId(k.id)}-arrived.png`)); await shot(dpage, join(dir, `${fileId(k.id)}-direct.png`));
         probs.push({ kind: 'arrival', what: `reached by ⌥N it looks ${Math.round(diff * 100)}% different from opening it directly (arrival/${specOf(size)}/${k.id}-*.png)` });
       }
       for (const p of probs) row.problems.push({ state: k.id, when: '⌥N arrival', ...p });
@@ -245,7 +247,7 @@ if (!args.includes('--no-resize')) {
         const diff = await pixelDiff(await shot(page), await shot(fp));
         if (diff > PIXEL_MAX) {
           const dir = join(OUT, 'arrival', 'live-' + specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
-          await shot(page, join(dir, `${id}-arrived.png`)); await shot(fp, join(dir, `${id}-direct.png`));
+          await shot(page, join(dir, `${fileId(id)}-arrived.png`)); await shot(fp, join(dir, `${fileId(id)}-direct.png`));
           probs.push({ kind: 'arrival', what: `after the switch it looks ${Math.round(diff * 100)}% different from opening it directly (arrival/live-${specOf(size)}/${id}-*.png)` });
         }
       }

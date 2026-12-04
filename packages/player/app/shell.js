@@ -2356,6 +2356,8 @@ function pathNext(app) {
   if (s.click) return { click: s.click };
   if (s.type) return { type: s.type, text: s.text, then: p[i + 2] && p[i + 2].enter ? p[i + 2].enter : null };
   if (s.enter) return { enter: s.enter };
+  // A recorded clear lands on the screen it went back to (its capture has the field empty).
+  if (s.clear && s.checkpoint) return { to: s.checkpoint };
   if (s.key && s.checkpoint) return { key: s.key, to: s.checkpoint };
   return null;
 }
@@ -2363,10 +2365,11 @@ function pathNext(app) {
 // being dropped. A jump or a switch she makes drops them: they were for where she was.
 let nextQueued = 0, nextTimer = null;
 function nextOff() { nextQueued = 0; if (nextTimer) { clearInterval(nextTimer); nextTimer = null; } }
+// A step under way holds the next press until it's done, its typing too (app.nexting), so Enter never sends half the text.
 async function next(app) {
-  if (busy || app.filling) {
+  if (busy || app.filling || app.nexting) {
     nextQueued = Math.min(3, nextQueued + 1);
-    if (!nextTimer) nextTimer = setInterval(() => { if (busy || (apps[active] && apps[active].filling)) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
+    if (!nextTimer) nextTimer = setInterval(() => { if (busy || (apps[active] && (apps[active].filling || apps[active].nexting))) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
     return;
   }
   const st = S[app.state] || {};
@@ -2383,13 +2386,16 @@ async function next(app) {
   }
   if (n.key) { if (!(n.key === 'Escape' && clkEscape(app))) run(app, { to: n.to, scroll: 'keep' }, {}); return; }
   if (n.to) { run(app, { to: n.to, scroll: 'keep' }, {}); return; }
-  if (n.type) {
-    const el = findEl(doc, n.type); if (!el) return;
-    const ta = scriptFor(app, el, doc);
-    if (ta) await typeAlong(app, ta); else if (n.text && !textOf(el)) await fill(app, { ...n.type, value: n.text });
-    return;
-  }
-  if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
+  app.nexting = true;
+  try {
+    if (n.type) {
+      const el = findEl(doc, n.type); if (!el) return;
+      const ta = scriptFor(app, el, doc);
+      if (ta) await typeAlong(app, ta); else if (n.text && !textOf(el)) await fill(app, { ...n.type, value: n.text });
+      return;
+    }
+    if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
+  } finally { app.nexting = false; }
 }
 
 for (const a of flow.apps) {
@@ -2473,7 +2479,7 @@ window.d1 = {
   // Settled: nothing playing and no hover waiting to show or hide.
   // Settled: no move under way, fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
   // a cold start's first visit to a screen of icons, such as Copilot's Plugins, drew them a moment late).
-  idle: async () => { const t0 = Date.now(); while (busy || nextQueued || nextTimer || fontWaits.size || snapPending.size || Object.values(apps).some(a => a.filling || a.preparing || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
+  idle: async () => { const t0 = Date.now(); while (busy || nextQueued || nextTimer || fontWaits.size || snapPending.size || Object.values(apps).some(a => a.filling || a.nexting || a.preparing || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
   // Which captured hovers apply at a point, and whether their in-place changes fit (for tests/hover-check.mjs).
   hoverAt(x, y, id) {
     const app = apps[id || active];
