@@ -5,6 +5,7 @@
 //   node checks/flash-check.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--states id,id] [--jobs N] [--hold ms]
 // Triggers: controls with a popup (aria-haspopup) and controls a recorded hover belongs to (d1.hoverAt). Writes
 // .out/flash/report.json; exits 1 on any flash.
+import { liveSet } from './live-set.mjs';
 import { chromium } from 'playwright-core';
 import { fileURLToPath } from 'node:url';
 import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
@@ -17,8 +18,6 @@ import { startRecorder, stopRecorder, flashes } from './flash-lib.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 // --sizes, --zooms, --matrix: once per window size (matrix.mjs); --size: this run's.
 await perSizeMain(fileURLToPath(import.meta.url), args, demo, 'flash');
 const URL0 = arg(args, '--url', demo.url);
@@ -26,6 +25,8 @@ const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
 const HOLD = +arg(args, '--hold', 900);
 const OUT = join(demo.out, 'flash');
 const flow = await bundleFlow(URL0);
+// A live app runs its real frontend; its recorded screens aren't shown, so they aren't checked here (live-set.mjs).
+const LIVE = await liveSet(URL0);
 const S = flow.states;
 const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
 const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback && !LIVE.has(S[id].app));

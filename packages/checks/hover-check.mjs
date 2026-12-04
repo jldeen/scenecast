@@ -5,6 +5,7 @@
 // from the real gap and alignment). Also counts, for every screen of the app, which hovers find their element there.
 //   node checks/hover-check.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--only page] [--no-sheet]
 // Writes .out/hovers/report.json and hover-sheet-NN.png (real vs replica).
+import { liveSet } from './live-set.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
 import { chromium } from 'playwright-core';
@@ -23,8 +24,6 @@ async function shotOf(p, clip) {
 }
 
 const demo = loadDemo(process.argv.slice(2));
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 // --sizes, --zooms, --matrix: once per window size (matrix.mjs); --size: this run's.
 await perSizeMain(fileURLToPath(import.meta.url), process.argv.slice(2), demo, 'hovers');
 const SIZE = sizeOf(process.argv.slice(2), demo.cfg.viewport);
@@ -41,6 +40,8 @@ const APPS = (arg('--apps', '') || '').split(',').filter(Boolean);
 // --speed: the replica's clock runs faster (hover delays too), so each hover is waited for that much less.
 const SPEED = +arg('--speed', 1);
 const flow = await bundleFlow(URL0);
+// A live app runs its real frontend; its recorded screens aren't shown, so they aren't checked here (live-set.mjs).
+const LIVE = await liveSet(URL0);
 const stateOf = snap => (Object.entries(flow.states).find(([, s]) => s.snap === snap) || [snap])[0];
 const VPW = SIZE.width, VPH = SIZE.height;
 

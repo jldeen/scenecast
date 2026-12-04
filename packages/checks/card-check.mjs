@@ -9,6 +9,7 @@
 // --size: the CSS viewport the page sees (W×H) and the browser zoom (@1.1 = 110%: device pixels 2 × zoom), as many
 // as you like (or comma-separated); the default is the demo's viewport at 100% and 1454×674 at 110% (a 1600-wide
 // window at 110%). Writes .out/cards/report.json; exits 1 when a card is cut.
+import { liveSet } from './live-set.mjs';
 import { chromium } from 'playwright-core';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,14 +18,14 @@ import { parseSizes, cardsOff, describeCard, CARD_SEL } from './card-lib.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 const URL0 = arg(args, '--url', demo.url);
 const TOL = +arg(args, '--tol', 4);
 const OUT = join(demo.out, 'cards');
 const VP = demo.cfg.viewport;
 const sizes = parseSizes(args.flatMap((a, i) => args[i - 1] === '--size' ? [a] : []), [`${VP.width}x${VP.height}@1`, '1454x674@1.1']);
 const flow = await bundleFlow(URL0);
+// A live app runs its real frontend; its recorded screens aren't shown, so they aren't checked here (live-set.mjs).
+const LIVE = await liveSet(URL0);
 const S = flow.states;
 const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
 const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback && !LIVE.has(S[id].app));

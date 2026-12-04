@@ -16,6 +16,7 @@
 // e.g. a carousel's hidden card). sizes: CSS viewports ("756x491") or size specs the entry holds at; else every size.
 // Writes .out/layout/report.json, the per-size table (table.md), and with --shot-each a picture of each matching
 // element on that screen at each size (shots/<size>/).
+import { liveSet } from './live-set.mjs';
 import { chromium } from 'playwright-core';
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,8 +30,6 @@ import { MOD } from './drive.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 const URL0 = arg(args, '--url', demo.url);
 // --speed: the replica's clock runs faster (the resize's ⌥N steps play sooner).
 const SPEED = +arg(args, '--speed', 1);
@@ -46,6 +45,8 @@ const SHOTS = args.flatMap((a, i) => a === '--shot-each' ? [args[i + 1]] : []).m
 const sizes = matrixOf(args, VP.dpr || 1) || matrixOf(['--matrix', 'stage'], VP.dpr || 1);
 const base = { label: `${VP.width}×${VP.height} (recorded)`, width: VP.width, height: VP.height, dpr: VP.dpr || 1, zoom: 1 };
 const flow = await bundleFlow(URL0);
+// A live app runs its real frontend; its recorded screens aren't shown, so they aren't checked here (live-set.mjs).
+const LIVE = await liveSet(URL0);
 const S = flow.states;
 const EXEMPT = ((demo.cfg.layout || {}).exempt || []).filter(e => e && (e.state || e.kind || e.what));
 const skipped = new Set(EXEMPT.filter(e => e.state && !e.kind && !e.what).map(e => e.state));
