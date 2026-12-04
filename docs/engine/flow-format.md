@@ -35,7 +35,9 @@ A demo folder holds:
 
 - `apps[].match`: text in the app tab's URL (or a `sessionStorage.d1tab` mark set with `replica cmd mark`). `key`:
   one letter for ⌥ + key (not P or N).
-- `raw`: where raw captures go. They hold real URLs, some with tokens: keep it outside the demo folder.
+- `raw`: where raw captures go. They hold real URLs and page content. Credentials (bearer tokens, keys, signed URL
+  parameters, passwords) in text are made neutral before anything is written; screenshots are pictures and keep what
+  was on screen. Keep it outside the demo folder.
 - `record`: `busy` markers (`{ sel, text? }` or `{ text }`) that mean an answer is still coming; `settleMs` (no
   change this long = settled), `typeIdleMs` (a pause in typing this long captures the typed screen), `everyMs`
   (how often a streaming page is read), `streamMinMs` / `streamMinFrames` (a change that keeps going at least this

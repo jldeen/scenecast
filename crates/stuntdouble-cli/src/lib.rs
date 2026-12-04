@@ -410,7 +410,9 @@ fn run(cli: Cli) -> Result<i32> {
 }
 
 fn scrub_folder(dir: &Path, redact: bool) -> Result<i32> {
-    use stuntdouble_build::scrub::{ScrubReport, redact_credentials, scrub_tree};
+    use stuntdouble_build::scrub::{ScrubReport, load_made, redact_credentials, scrub_tree};
+    // The values the recorder's scrub made there pass, as in the build.
+    load_made(dir);
     let credentials = |r: &ScrubReport| r.findings.iter().filter(|f| f.finding.credential).count();
     let scan = || -> Result<ScrubReport> {
         let mut r = ScrubReport::default();

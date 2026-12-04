@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadDemo } from '@stuntdouble/core/lib/demo.mjs';
 import { fencePort, fencePath } from '@stuntdouble/core/lib/test-fence.mjs';
+import { scrubSecrets, recordMade, MADE_FILE } from '@stuntdouble/core/lib/scrub-secrets.mjs';
 
 const argv = process.argv.slice(2);
 const demo = argv.includes('--demo') || !argv[0] ? loadDemo(argv) : null;
@@ -19,6 +20,28 @@ for (const d of ['snaps', 'streams', 'shots', 'blobs']) mkdirSync(join(RAW, d), 
 let URLS = join(RAW, 'urls.json');
 let urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};
 const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
+// Credentials never reach the raw folder or the log: every file and log line is scrubbed before it's written, and a
+// value before it's cut short (a cut token would no longer look like one). A URL is kept by its scrubbed form, the
+// same text the snapshots that use it hold.
+// What it made is kept in the raw folder's .scrub-made.json, so the build's leak scans know those values.
+// The record so far is known: a value it holds was made by a scrub, so it's left as it is when it comes again.
+const knownIn = raw => { try { const v = JSON.parse(readFileSync(join(raw, MADE_FILE), 'utf8')); return new Set(Array.isArray(v) ? v : []); } catch (e) { return new Set(); } };
+const MADE = { made: new Set(), known: knownIn(RAW) }; let madeSaved = 0;
+// Counted as saved only once written: a write that fails is tried again with the next.
+const clean = s => {
+  const t = scrubSecrets(String(s), MADE);
+  if (MADE.made.size !== madeSaved) {
+    // A record that can't be written doesn't stop the capture (its values are neutral anyway): the build then stops on
+    // them, which is safe. Tried again with the next new value.
+    try { recordMade(RAW, MADE); madeSaved = MADE.made.size; } catch (e) { console.log(`${new Date().toISOString()} the scrub record couldn't be written (${e.code || 'error'})`); }
+  }
+  return t;
+};
+// An id names a file and is referred to by the recording: one the scrub would change (it looks like a credential) is
+// refused before anything is written, so a file is never named other than its id. The id isn't echoed.
+const badId = (...ids) => ids.some(id => id !== undefined && scrubSecrets(String(id)) !== String(id));
+const refuse = res => json(res, 400, { error: 'This capture id looks like a credential, so it was not saved. Use another id.' });
+const save = (p, v, ...json) => writeFileSync(p, clean(JSON.stringify(v, ...json)));
 // A receiver kept running (the desktop app's) follows demo.json: a raw folder changed there is where captures go.
 let cfgAt = demo ? statSync(join(demo.dir, 'demo.json')).mtimeMs : 0;
 function follow() {
@@ -28,19 +51,25 @@ function follow() {
   cfgAt = at;
   let raw; try { raw = loadDemo(demo.dir).raw; } catch (e) { return; }
   if (raw === RAW) return;
-  RAW = raw;
+  RAW = raw; MADE.made = new Set(); MADE.known = knownIn(RAW); madeSaved = 0;
   for (const d of ['snaps', 'streams', 'shots', 'blobs']) mkdirSync(join(RAW, d), { recursive: true });
   URLS = join(RAW, 'urls.json');
   urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};
   log(`raw folder now ${RAW} (demo.json changed)`);
 }
-const log = s => { const l = `${new Date().toISOString()} ${s}`; console.log(l); appendFileSync(join(RAW, 'receiver.log'), l + '\n'); };
+const log = s => { const l = `${new Date().toISOString()} ${clean(s)}`; console.log(l); appendFileSync(join(RAW, 'receiver.log'), l + '\n'); };
 
 const EXT = { 'text/css': 'css', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/webp': 'webp', 'image/x-icon': 'ico', 'image/vnd.microsoft.icon': 'ico', 'font/woff2': 'woff2', 'font/woff': 'woff', 'font/ttf': 'ttf', 'application/font-woff2': 'woff2', 'application/font-woff': 'woff', 'application/x-font-woff': 'woff', 'font/otf': 'otf', 'application/json': 'json', 'image/avif': 'avif' };
 function storeBlob(buf, type, url) {
-  const sha = createHash('sha256').update(buf).digest('hex').slice(0, 24);
   let ext = EXT[(type || '').split(';')[0].trim().toLowerCase()];
   if (!ext) { const m = (url || '').split(/[?#]/)[0].match(/\.(woff2?|ttf|otf|png|jpe?g|gif|svg|webp|ico|css|avif)$/i); ext = m ? m[1].toLowerCase().replace('jpeg', 'jpg') : 'bin'; }
+  // Text is scrubbed, and rewritten only when that changed it, in the encoding it came in.
+  if (['css', 'svg', 'json'].includes(ext) || (ext === 'bin' && /^text\//i.test(type || ''))) {
+    // Read as Latin-1 when it isn't UTF-8: one character a byte, so what isn't changed is written back as it came.
+    const enc = Buffer.from(buf.toString('utf8'), 'utf8').equals(buf) ? 'utf8' : 'latin1';
+    const s = buf.toString(enc), c = clean(s); if (c !== s) buf = Buffer.from(c, enc);
+  }
+  const sha = createHash('sha256').update(buf).digest('hex').slice(0, 24);
   const file = `${sha}.${ext}`;
   const p = join(RAW, 'blobs', file);
   if (!existsSync(p)) writeFileSync(p, buf);
@@ -195,13 +224,14 @@ createServer(async (req, res) => {
         if (waiters.length) waiters[waiters.length - 1](c); else cmds.push(c);
         return json(res, 200, { id: c.id });
       }
-      case '/cmd/result': agentAt = Date.now(); inHand.delete(data.id); results[data.id] = data; log(`result ${data.id} ${String(data.ok)} ${(data.error || '').slice(0, 200)}`); return json(res, 200, { ok: true });
+      case '/cmd/result': agentAt = Date.now(); inHand.delete(data.id); results[data.id] = data; log(`result ${data.id} ${String(data.ok)} ${clean(data.error || '').slice(0, 200)}`); return json(res, 200, { ok: true });
       case '/result': { const id = u.searchParams.get('id') || data.id; return json(res, 200, results[id] || { pending: true }); }
-      case '/have': return json(res, 200, { missing: (data.urls || []).filter(x => !urlIndex[x] || urlIndex[x].error) });
+      case '/have': return json(res, 200, { missing: (data.urls || []).filter(x => !urlIndex[clean(x)] || urlIndex[clean(x)].error) });
       case '/res': {
         for (const it of data.items || []) {
+          it.url = clean(it.url);
           if (it.error && urlIndex[it.url] && !urlIndex[it.url].error) continue;
-          if (it.error) { urlIndex[it.url] = { error: it.error, via: it.via }; continue; }
+          if (it.error) { urlIndex[it.url] = { error: clean(it.error), via: it.via }; continue; }
           const d = it.dataUrl ? fromDataUrl(it.dataUrl) : it.text !== undefined ? { type: it.type || 'text/plain', buf: Buffer.from(it.text, 'utf8') } : { type: it.type, buf: Buffer.from(it.b64 || '', 'base64') };
           if (!d) { urlIndex[it.url] = { error: 'bad data' }; continue; }
           urlIndex[it.url] = { file: storeBlob(d.buf, it.type || d.type, it.url), type: it.type || d.type, via: it.via, bytes: d.buf.length };
@@ -210,41 +240,45 @@ createServer(async (req, res) => {
         return json(res, 200, { ok: true, n: (data.items || []).length });
       }
       case '/snap': {
-        writeFileSync(join(RAW, 'snaps', data.id + '.json'), JSON.stringify(data));
+        if (badId(data.id)) return refuse(res);
+        save(join(RAW, 'snaps', data.id + '.json'), data);
         const sizes = (data.docs || []).map(d => `${d.key}:${Math.round(d.html.length / 1024)}KB/${d.urls.length}u`);
         log(`snap ${data.id} ${sizes.join(' ')}`);
         return json(res, 200, { ok: true });
       }
       case '/frame': {
+        if (badId(data.stream)) return refuse(res);
         const dir = join(RAW, 'streams', data.stream); mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, String(data.n).padStart(4, '0') + '.json'), JSON.stringify(data));
+        save(join(dir, String(data.n).padStart(4, '0') + '.json'), data);
         return json(res, 200, { ok: true });
       }
       case '/hover': { // one hover from the hover audit, and its picture
+        if (badId(data.page)) return refuse(res);
         const dir = join(RAW, 'hovers', data.page); mkdirSync(dir, { recursive: true });
         const name = String(data.n).padStart(4, '0');
         if (data.shot) writeFileSync(join(dir, name + '.png'), Buffer.from(data.shot, 'base64'));
         delete data.shot;
-        writeFileSync(join(dir, name + '.json'), JSON.stringify(data));
-        log(`hover ${data.page} ${name} ${(data.cand && data.cand.text || '').slice(0, 50)} ${data.res && data.res.portals ? 'portal' : ''}${data.res && data.res.ops ? ' inplace' : ''}`);
+        save(join(dir, name + '.json'), data);
+        log(`hover ${data.page} ${name} ${clean(data.cand && data.cand.text || '').slice(0, 50)} ${data.res && data.res.portals ? 'portal' : ''}${data.res && data.res.ops ? ' inplace' : ''}`);
         return json(res, 200, { ok: true });
       }
       case '/shot': {
+        if (badId(data.id)) return refuse(res);
         writeFileSync(join(RAW, 'shots', data.id + '.png'), Buffer.from(data.b64, 'base64'));
         log(`shot ${data.id}`);
         return json(res, 200, { ok: true });
       }
-      case '/recording-partial': writeFileSync(join(RAW, 'recording-partial.json'), JSON.stringify(data)); return json(res, 200, { ok: true });
+      case '/recording-partial': save(join(RAW, 'recording-partial.json'), data); return json(res, 200, { ok: true });
       case '/recording': {
-        writeFileSync(join(RAW, 'recording.json'), JSON.stringify(data, null, 1));
+        save(join(RAW, 'recording.json'), data, null, 1);
         // The window it was recorded in, on its own (small, read by every tool that loads the demo).
-        if (data.viewport) writeFileSync(join(RAW, 'viewport.json'), JSON.stringify(data.viewport));
+        if (data.viewport) save(join(RAW, 'viewport.json'), data.viewport);
         rmSync(join(RAW, 'recording-partial.json'), { force: true });
         log(`recording: ${Object.keys(data.states || {}).length} states, ${Object.keys(data.streams || {}).length} streams, ${(data.path || []).length} steps`);
         return json(res, 200, { ok: true });
       }
       case '/coach': coachNow = data; return json(res, 200, { ok: true });
-      case '/log': log('driver: ' + String(data.msg).slice(0, 2000)); return json(res, 200, { ok: true });
+      case '/log': log('driver: ' + clean(data.msg).slice(0, 2000)); return json(res, 200, { ok: true });
       default: return json(res, 404, { error: 'not found' });
     }
   } catch (e) { log('error ' + e.stack); json(res, 500, { error: String(e) }); }

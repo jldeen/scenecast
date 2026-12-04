@@ -4,8 +4,9 @@ import { existsSync, readdirSync, rmSync, cpSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 // Not part of a take: content-addressed blobs and the index of them by address (a take only adds to both, and the
-// running receiver keeps that index in memory), and the receiver's own log.
-const SHARED = new Set(['blobs', 'urls.json', 'receiver.log']);
+// running receiver keeps that index in memory), the receiver's own log, and the record of the neutral values its scrub
+// made (blobs and the index kept from a take still hold them).
+const SHARED = new Set(['blobs', 'urls.json', 'receiver.log', '.scrub-made.json']);
 const takeFiles = dir => existsSync(dir) ? readdirSync(dir).filter(n => !SHARED.has(n)) : [];
 
 // → the copy's folder, or null when there's no last take (no recording.json).

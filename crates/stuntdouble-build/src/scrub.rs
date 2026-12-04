@@ -69,9 +69,11 @@ impl ScrubCache {
         }
     }
 
-    fn key(&self, source: &str, ext: &str, content: &[u8; 32]) -> String {
+    /// `record`: the tree's record of values its scrubs made (MADE_FILE), which decides what's a credential.
+    fn key(&self, source: &str, ext: &str, content: &[u8; 32], record: &[u8]) -> String {
         let mut h = Sha256::new();
         h.update(self.salt);
+        h.update(sha256(record));
         h.update(source.as_bytes());
         h.update([0]);
         h.update(ext.to_ascii_lowercase().as_bytes());
@@ -339,17 +341,73 @@ fn scan_file(
             Ok(out)
         };
     }
-    if let Some(c) = cache {
-        let key = c.key(source, ext, &hash.sha256);
-        if let Some(found) = c.known.get(&key).filter(|f| f.is_empty() || !redact) {
+    // The tree's record as it is now, for the check and the cache key alike.
+    let record = fs::read(root.join(MADE_FILE)).unwrap_or_default();
+    let keys = cache.map(|c| {
+        (
+            c.key(source, ext, &hash.sha256, &record),
+            c.key(source, ext, &hash.sha256, &[]),
+        )
+    });
+    if let (Some(c), Some((with_record, clean))) = (cache, &keys) {
+        // A finding holds only with the record it was made with; a clean result that needed no recorded value holds
+        // with any record.
+        let found = c
+            .known
+            .get(with_record)
+            .filter(|f| f.is_empty() || !redact)
+            .map(|f| (f, with_record))
+            .or_else(|| {
+                c.known
+                    .get(clean)
+                    .filter(|f| f.is_empty())
+                    .map(|f| (f, clean))
+            });
+        if let Some((found, key)) = found {
             out.findings = found.clone();
             out.hit = true;
             out.keep = true;
-            out.key = Some(key);
+            out.key = Some(key.clone());
             return Ok(out);
         }
-        out.key = Some(key);
     }
+    SCOPE.with(|s| {
+        *s.borrow_mut() = Some(Scope {
+            record: record_of(&record),
+            own: source != "raw",
+            hits: std::cell::Cell::new(0),
+            mine: std::cell::RefCell::new(HashSet::new()),
+        })
+    });
+    let scanned = scan_text(path, text, ext, source, allowlist, redact, &mut hash);
+    let hits = SCOPE.with(|s| s.borrow_mut().take().map_or(0, |s| s.hits.get()));
+    let (findings, keep, changed) = scanned?;
+    if let Some((with_record, clean)) = keys {
+        out.key = Some(if findings.is_empty() && hits == 0 {
+            clean
+        } else {
+            with_record
+        });
+    }
+    out.keep = keep;
+    if changed {
+        out.hash = hash;
+    }
+    out.findings = findings;
+    Ok(out)
+}
+
+/// A file's text scanned (and redacted, for a built file): its findings, whether its cache entry is kept, and whether
+/// it was rewritten.
+fn scan_text(
+    path: &Path,
+    text: &str,
+    ext: &str,
+    source: &str,
+    allowlist: &[String],
+    redact: bool,
+    hash: &mut FileHash,
+) -> Result<(Vec<Finding>, bool, bool), ScrubError> {
     let mut decoded_findings = Vec::new();
     let mut decoded = None;
     if ext.eq_ignore_ascii_case("json")
@@ -371,15 +429,15 @@ fn scan_file(
         });
     }
     // Raw is only reported on, so its findings are kept; a built file only when clean (else it's redacted again).
-    out.keep = findings.is_empty() || !redact;
+    let keep = findings.is_empty() || !redact;
+    let mut changed = false;
     if redact && scrubbed != text {
         fs::write(path, &scrubbed).map_err(|e| io_error(path, e))?;
         hash.len = scrubbed.len() as u64;
         hash.sha256 = sha256(scrubbed.as_bytes());
-        out.hash = hash;
+        changed = true;
     }
-    out.findings = findings;
-    Ok(out)
+    Ok((findings, keep, changed))
 }
 
 /// Captures scanned as they arrive (while recording), so the build after Stop finds them in the cache. Keeps what it
@@ -472,7 +530,10 @@ fn scrub_json_strings(
                 .map(|key| format!("{key}="))
                 .unwrap_or_default();
             let input = format!("{prefix}{text}");
+            let at = (!prefix.is_empty()).then_some(prefix.len());
+            JSON_VALUE_AT.with(|a| a.set(at));
             let (output, mut found) = scrub_text(&input, allowlist);
+            JSON_VALUE_AT.with(|a| a.set(None));
             for finding in &mut found {
                 finding.line = 0;
             }
@@ -558,7 +619,11 @@ fn rules() -> &'static [Rule] {
         [
             ("jwt", r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b", true),
             ("bearer-token", r"(?i)\bbearer\s+[a-z0-9._~+/\-]+", true),
-            ("credential", r#"(?i)\b(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|password|accountkey|sharedaccesskey|sharedaccesssignature|authorization|set-cookie|cookie)\b["'\\]*\s*[:=]\s*["'\\]*(?P<value>[a-z0-9%._~+/\-=]+)"#, true),
+            ("credential", r#"(?i)\b(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|secret|secret[_-]?key|access[_-]?key|private[_-]?key|password|passwd|accountkey|sharedaccesskey|sharedaccesssignature|authorization|set-cookie|cookie)\b["'\\]*\s*[:=]\s*["'\\]*(?P<value>[a-z0-9%._~+/\-=]+)"#, true),
+            // An environment variable named like a credential (SUPABASE_ACCESS_TOKEN, MY_SERVICE_KEY): its value, when it
+            // has letters and digits (checked below; a lowercase id field such as revision_token isn't one).
+            ("env-credential", r#"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?)\b["'\\]*\s*[:=]\s*["'\\]*(?P<value>[A-Za-z0-9%._~+/\-=]{12,})"#, true),
+            ("supabase-token", r"\bsbp_[0-9a-f]{40}\b", true),
             ("sas-signature", r"(?i)[?&;](?:sig|signature)=(?P<value>[a-z0-9%._~+/\-=]+)", true),
             ("private-key", r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----", true),
             ("github-token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b", true),
@@ -643,10 +708,11 @@ fn not_a_secret(text: &str, end: usize, value: &str) -> bool {
     if PSEUDO.contains(&v.as_str()) && selector_follows {
         return true;
     }
+    let next = rest.trim_start_matches([' ', '\t']);
+    // The scheme of a value that follows: a placeholder in a code sample, or a value a scrub made (the bearer rule
+    // reads the value itself).
     (v == "bearer" || v == "basic" || v == "token")
-        && rest
-            .trim_start_matches([' ', '\t'])
-            .starts_with(['$', '<', '{', '%'])
+        && (next.starts_with(['$', '<', '{', '%']) || made(whole_at(next, 0)))
 }
 
 /// Finds sensitive text: credentials are replaced (neutral text of the same shape), personal data is only reported and
@@ -699,6 +765,11 @@ static MADE: std::sync::RwLock<Option<HashSet<String>>> = std::sync::RwLock::new
 /// A neutral value a scrub put in place of a secret (only when it changed it).
 pub fn remember_made(original: &str, made: &str) {
     if !made.is_empty() && made != original {
+        SCOPE.with(|s| {
+            if let Some(s) = s.borrow().as_ref() {
+                s.mine.borrow_mut().insert(made.to_owned());
+            }
+        });
         let mut set = MADE.write().unwrap_or_else(|e| e.into_inner());
         set.get_or_insert_with(HashSet::new).insert(made.to_owned());
     }
@@ -738,11 +809,127 @@ pub fn save_made(root: &Path) -> Result<(), ScrubError> {
     fs::write(&path, format!("{text}\n")).map_err(|e| io_error(&path, e))
 }
 
-fn made(value: &str) -> bool {
-    MADE.read()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|s| s.contains(value))
+/// Clears what this process remembers: a build starts with only its own demo's values (another demo's, from an
+/// earlier build or prescan in the same app, are never trusted here).
+pub fn reset_made() {
+    // Not in unit tests: they share one process and run side by side, and a build test's reset would clear another
+    // test's values mid-check.
+    #[cfg(not(test))]
+    {
+        *MADE.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// The record of the tree a file is being scanned in, read with the file (the same bytes key its cache entry, so a
+/// finding and its key never disagree), and whether this process's own values count too (not for raw captures: only
+/// their own record). `hits` counts the values it let through, so a clean result that needed none is kept whatever
+/// the record becomes.
+struct Scope {
+    record: std::sync::Arc<HashSet<String>>,
+    own: bool,
+    hits: std::cell::Cell<usize>,
+    /// What this scan of the file made itself (its JSON pass, before its text pass).
+    mine: std::cell::RefCell<HashSet<String>>,
+}
+thread_local! {
+    static SCOPE: std::cell::RefCell<Option<Scope>> = const { std::cell::RefCell::new(None) };
+}
+type Records = HashMap<[u8; 32], std::sync::Arc<HashSet<String>>>;
+/// Parsed records, by their bytes' hash (a record is read for every file).
+static RECORDS: std::sync::Mutex<Option<Records>> = std::sync::Mutex::new(None);
+fn record_of(bytes: &[u8]) -> std::sync::Arc<HashSet<String>> {
+    let key = sha256(bytes);
+    let mut all = RECORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(HashMap::new);
+    if all.len() > 64 {
+        all.clear();
+    }
+    all.entry(key)
+        .or_insert_with(|| {
+            std::sync::Arc::new(
+                serde_json::from_slice::<Vec<String>>(bytes)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            )
+        })
+        .clone()
+}
+
+/// A whole value recorded (`whole`): this tree's record, what this scan of the file made, and (for built output) what
+/// this process's scrubs made. Never a part of one: a different credential that starts like a value made is reported.
+fn made(full: &str) -> bool {
+    SCOPE.with(|s| {
+        let s = s.borrow();
+        let in_record = s
+            .as_ref()
+            .is_some_and(|s| s.record.contains(full) || s.mine.borrow().contains(full));
+        let own = s.as_ref().is_none_or(|s| s.own);
+        let hit = in_record
+            || (own
+                && MADE
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|m| m.contains(full)));
+        if hit && let Some(s) = s.as_ref() {
+            s.hits.set(s.hits.get() + 1);
+        }
+        hit
+    })
+}
+
+thread_local! {
+    /// Where a JSON string's own value starts in the text being scanned (after `key=`): it runs to the end.
+    static JSON_VALUE_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The whole value that starts at `start`, the same rule as scrub-secrets.mjs `wholeAt`: in quotes, up to the closing
+/// quote, escaped characters in it; otherwise also up to a quote, `&`, `#`, `@`, `,`, `;` or a closing bracket, and a
+/// backslash ends it unless it escapes a slash (`\/`). Never past a space, `<`, `>` or `&quot;`.
+pub fn whole_at(text: &str, start: usize) -> &str {
+    let before = &text[..start];
+    let quoted = before.ends_with('"') || before.ends_with("&quot;");
+    let b = text.as_bytes();
+    let mut j = start;
+    while j < b.len() {
+        let c = b[j];
+        if c == b'\\' {
+            // Up to eight backslashes and the character they escape: in quotes any but a quote or a space (the
+            // character may be more than one byte); otherwise only a slash.
+            let n = b[j..].iter().take(9).take_while(|&&x| x == b'\\').count();
+            let next = text[j + n..].chars().next();
+            match next {
+                Some(e) if n <= 8 && e != '"' && !e.is_whitespace() && (quoted || e == '/') => {
+                    j += n + e.len_utf8();
+                    continue;
+                }
+                _ => break,
+            }
+        }
+        if c.is_ascii_whitespace()
+            || c == b'"'
+            || c == b'<'
+            || c == b'>'
+            || b[j..].starts_with(b"&quot;")
+        {
+            break;
+        }
+        if !quoted && b",;)]}'&#@".contains(&c) {
+            break;
+        }
+        j += 1;
+    }
+    &text[start..j]
+}
+
+/// The whole value at `start` of the text being scanned: a JSON string's value is the whole string.
+fn whole(text: &str, start: usize) -> &str {
+    if JSON_VALUE_AT.with(|a| a.get()) == Some(start) {
+        &text[start..]
+    } else {
+        whole_at(text, start)
+    }
 }
 
 fn scrub_text_with(
@@ -762,8 +949,14 @@ fn scrub_text_with(
             let m = captures
                 .name("value")
                 .unwrap_or_else(|| captures.get(0).unwrap());
-            if rule.kind == "credential"
+            if (rule.kind == "credential" || rule.kind == "env-credential")
                 && not_a_secret(&current, captures.get(0).unwrap().end(), m.as_str())
+            {
+                continue;
+            }
+            if rule.kind == "env-credential"
+                && !(m.as_str().bytes().any(|b| b.is_ascii_digit())
+                    && m.as_str().bytes().any(|b| b.is_ascii_alphabetic()))
             {
                 continue;
             }
@@ -780,8 +973,19 @@ fn scrub_text_with(
             {
                 continue;
             }
-            // A value this build's own scrub put there (never one that only looks neutral).
-            if rule.credential && made(m.as_str()) {
+            // A value this build's own scrub put there (never one that only looks neutral). A bearer token's value is
+            // what follows the scheme, as it's recorded.
+            let value_of = |v: &str| -> String {
+                if rule.kind == "bearer-token" {
+                    v.split_once(char::is_whitespace)
+                        .map(|(_, t)| t.trim_start().to_owned())
+                        .unwrap_or_default()
+                } else {
+                    v.to_owned()
+                }
+            };
+            let value = value_of(m.as_str());
+            if rule.credential && made(whole(&current, m.end() - value.len())) {
                 continue;
             }
             next.push_str(&current[start..m.start()]);
@@ -804,7 +1008,9 @@ fn scrub_text_with(
                 };
                 next.push_str(&value[..keep]);
                 let n = crate::redact::neutral(&value[keep..]);
-                remember_made(&value[keep..], &n);
+                for v in json_levels(&n) {
+                    remember_made(&value[keep..], &v);
+                }
                 next.push_str(&n);
             }
             start = m.end();
@@ -823,6 +1029,23 @@ fn scrub_text_with(
         output = next;
     }
     (output, findings)
+}
+
+/// A value at each level of decoding it as a JSON string (`\\\\/` → `\\/` → `/`): what a scan reads in a JSON string
+/// at each depth. scrub-secrets.mjs `jsonLevels` is the same.
+fn json_levels(v: &str) -> Vec<String> {
+    let mut out = vec![v.to_owned()];
+    let mut cur = v.to_owned();
+    while cur.contains('\\') {
+        match serde_json::from_str::<String>(&format!("\"{cur}\"")) {
+            Ok(d) if d != cur => {
+                cur = d;
+                out.push(cur.clone());
+            }
+            _ => break,
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -858,6 +1081,269 @@ mod tests {
         let mut r = ScrubReport::default();
         scrub_tree(dir.path(), "raw", &[], false, &mut r).unwrap();
         assert!(!r.has_credentials(), "{made:?} {:?}", r.findings);
+    }
+
+    #[test]
+    fn a_bearer_token_the_scrub_made_is_passed_over_and_a_real_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        // Put together here, so this file holds no token-shaped text.
+        let header = format!(
+            "Authorization: Bearer {}.{}",
+            "9b4e1f7a2c8d0e3b6a5f", "4c2e9d1b7a3f"
+        );
+        fs::write(dir.path().join("a.json"), &header).unwrap();
+        assert!(redact_credentials(dir.path()).unwrap().0 >= 1);
+        let now = fs::read_to_string(dir.path().join("a.json")).unwrap();
+        assert!(
+            now.starts_with("Authorization: Bearer ") && !now.contains("9b4e1f7a2c8d0e3b6a5f"),
+            "{now}"
+        );
+        load_made(dir.path());
+        let mut r = ScrubReport::default();
+        scrub_tree(dir.path(), "raw", &[], false, &mut r).unwrap();
+        assert!(!r.has_credentials(), "{:?}", r.findings);
+        // A record kept whole by a recorder's scrub: a rule here may read less of the value (no `=`, stops at `!`).
+        let padded = format!("Authorization: Bearer {}==", "Q2xpZW50SWQ6MTIzNDU2Nzg5MA");
+        let field = format!("{{\"password\":\"{}!{}\"}}", "Summer2024", "Rain");
+        let made_padded = crate::redact::neutral(&padded["Authorization: Bearer ".len()..]);
+        let made_field = crate::redact::neutral("Summer2024!Rain");
+        // With the parts the rules here read, as scrub-secrets.mjs records them.
+        for v in [
+            made_padded.as_str(),
+            made_padded.trim_end_matches('='),
+            made_field.as_str(),
+            made_field.split('!').next().unwrap(),
+        ] {
+            remember_made("", v);
+        }
+        let recorded =
+            format!("Authorization: Bearer {made_padded}\n{{\"password\":\"{made_field}\"}}");
+        assert_ne!(recorded, format!("{padded}\n{field}"));
+        let (_, found) = scrub_credentials(&recorded);
+        assert!(!found.iter().any(|f| f.credential), "{found:?}");
+        // A part of a value made isn't a different value: a real one that only starts the same way still stops it.
+        let (_, found) = scrub_credentials(&format!("{{\"password\":\"{}\"}}", &made_field[..6]));
+        assert!(found.iter().any(|f| f.credential), "{found:?}");
+        // One no scrub made stops it, whatever its shape.
+        let real = format!(
+            "Authorization: Bearer {}.{}",
+            "7c1d9e4b2a6f8e0c3b5a", "1e7d4c9b2f6a"
+        );
+        let (_, found) = scrub_text(&real, &[]);
+        assert!(found.iter().any(|f| f.credential), "{found:?}");
+    }
+
+    #[test]
+    fn a_finding_cached_before_the_record_lists_its_value_is_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        fs::create_dir_all(raw.join("snaps")).unwrap();
+        let made = crate::redact::neutral(&["4f8a2c9e7b1d", "3a6f5e0c9d2b"].concat());
+        let path = raw.join("snaps/a.json");
+        fs::write(
+            &path,
+            format!(r#"{{"html":"Authorization: Bearer {made}"}}"#),
+        )
+        .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(5))
+            .unwrap();
+        let cache_file = dir.path().join(".out/scrub-cache.txt");
+        let open = || Some((vec![], ScrubCache::at(Some(cache_file.clone()), &[])));
+        assert!(Prescan::new(&raw).look(open, 1).credentials > 0);
+        // The recorder's scrub lists the value it made; the build doesn't reuse the finding made without it.
+        fs::write(
+            raw.join(MADE_FILE),
+            serde_json::to_string(&[&made]).unwrap(),
+        )
+        .unwrap();
+        load_made(&raw);
+        let mut cache = ScrubCache::at(Some(cache_file), &[]);
+        let mut report = ScrubReport::default();
+        scrub_tree_cached(&raw, "raw", &[], false, &mut report, Some(&mut cache)).unwrap();
+        assert!(!report.has_credentials(), "{:?}", report.findings);
+    }
+
+    fn settled(path: &Path) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(5))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_raw_tree_trusts_only_its_own_record_and_whole_values() {
+        // Demo A's record holds a value; demo B has the same text as a password and no record: B is stopped, even
+        // after A was prescanned in this process.
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let pw = crate::redact::neutral(&["Abc", "!!!!!!", "Rain7"].concat());
+        for t in [&a, &b] {
+            fs::create_dir_all(t.join("snaps")).unwrap();
+            let f = t.join("snaps/s.json");
+            fs::write(&f, format!(r#"{{"password":"{pw}"}}"#)).unwrap();
+            settled(&f);
+        }
+        // Recorded whole, as scrub-secrets.mjs records it (no part under 8 characters).
+        fs::write(a.join(MADE_FILE), serde_json::to_string(&[&pw]).unwrap()).unwrap();
+        let open = || Some((vec![], ScrubCache::at(None, &[])));
+        assert_eq!(
+            Prescan::new(&a).look(open, 1).credentials,
+            0,
+            "A: its own whole value passes"
+        );
+        let mut rb = ScrubReport::default();
+        scrub_tree(&b, "raw", &[], false, &mut rb).unwrap();
+        assert!(rb.has_credentials(), "B doesn't take A's record");
+        // And in A, a different value that only starts the same way is still stopped.
+        fs::write(
+            a.join("snaps/s.json"),
+            format!(r#"{{"password":"{}!!!!!!Zz9"}}"#, &pw[..3]),
+        )
+        .unwrap();
+        let mut ra = ScrubReport::default();
+        scrub_tree(&a, "raw", &[], false, &mut ra).unwrap();
+        assert!(ra.has_credentials());
+    }
+
+    #[test]
+    fn a_recorded_value_excuses_only_itself_read_whole() {
+        // The record holds whole values made; a credential that runs on past one (a different password that starts
+        // with it, unquoted or past a backslash in a JSON string) is reported, and a quoted value with an apostrophe
+        // in it is read to its closing quote.
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        fs::create_dir_all(raw.join("snaps")).unwrap();
+        let w = crate::redact::neutral("Summer2024Rain7x");
+        let q = crate::redact::neutral("Qx'Wplm8472abcd");
+        // Written with an escaped slash two levels deep: recorded at each level, as scrub-secrets.mjs records it.
+        let e = crate::redact::neutral(r"Ab3Xk9Qz7L\\/Zk4Wq8Ny2");
+        let mut record = vec![w.clone(), q.clone()];
+        record.extend(json_levels(&e));
+        fs::write(raw.join(MADE_FILE), serde_json::to_string(&record).unwrap()).unwrap();
+        let scan = |name: &str, body: String| {
+            let f = raw.join("snaps").join(name);
+            fs::write(&f, body).unwrap();
+            settled(&f);
+            let mut r = ScrubReport::default();
+            scrub_tree(&raw, "raw", &[], false, &mut r).unwrap();
+            fs::remove_file(&f).unwrap();
+            r.has_credentials()
+        };
+        assert!(
+            !scan("a.json", format!(r#"{{"password":"{w}"}}"#)),
+            "the value made passes"
+        );
+        assert!(
+            !scan("b.json", format!(r#"{{"password":"{q}"}}"#)),
+            "read to its closing quote"
+        );
+        assert!(
+            !scan("e.json", format!(r#"{{"api_key":"{e}"}}"#)),
+            "an escaped slash, decoded or not"
+        );
+        assert!(
+            !scan(
+                "f.html",
+                format!(r#"<img src="https://cdn.example/a.png?sv=1&sig={w}#icon">"#)
+            ),
+            "a URL's fragment isn't part of it"
+        );
+        assert!(
+            scan("g.html", format!("<p>password = {w}\u{1F600}</p>")),
+            "read on into a character of several bytes, without a panic"
+        );
+        assert!(
+            scan(
+                "h.html",
+                format!(r#"<pre>{{"password":"{w}\\q7Zp9Kk"}}</pre>"#)
+            ),
+            "in quoted page text, past an escaped backslash"
+        );
+        assert!(
+            !scan(
+                "i.txt",
+                format!("PIP_INDEX_URL=https://jessica:{w}@pypi.example.com/simple")
+            ),
+            "a URL's password ends at its @"
+        );
+        assert!(
+            scan("c.html", format!("<p>password = {w}!q7Zp9Kk</p>")),
+            "runs on past it"
+        );
+        assert!(
+            scan("d.json", format!(r#"{{"password":"{w}\\q7Zp9Kk"}}"#)),
+            "past a backslash"
+        );
+    }
+
+    #[test]
+    fn a_credential_under_an_environment_variable_name_is_reported() {
+        let hex = "0123456789abcdef".repeat(3);
+        let sb = format!("s{}{}", "bp_", &hex[..40]);
+        let pw = "Ab3Xk9Qz7Lm2Pw5R".repeat(3)[..43].to_owned();
+        for text in [
+            format!(r#"{{"env":{{"SUPABASE_ACCESS_TOKEN":"{sb}"}}}}"#),
+            format!(r#"{{"env":{{"PLAYWRIGHT_MCP_EXTENSION_TOKEN":"{pw}"}}}}"#),
+            format!("MY_SERVICE_KEY={pw}\n"),
+        ] {
+            let (_, found) = scrub_credentials(&text);
+            assert!(
+                found.iter().any(|f| f.credential),
+                "reported: {}",
+                &text[..20]
+            );
+        }
+        let (_, found) = scrub_credentials(&format!(r#"{{"revision_token":"{}"}}"#, &hex[..16]));
+        assert!(
+            !found.iter().any(|f| f.credential),
+            "a lowercase id field is not one"
+        );
+    }
+
+    #[test]
+    fn a_secret_field_in_an_old_capture_is_reported() {
+        let v = "Ab3Xk9Qz7Lm2Pw5R".repeat(2);
+        for key in [
+            "secret",
+            "secret_key",
+            "access_key",
+            "private_key",
+            "passwd",
+        ] {
+            let (_, found) = scrub_credentials(&format!(r#"{{"{key}":"{v}"}}"#));
+            assert!(found.iter().any(|f| f.credential), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_clean_capture_stays_cached_when_the_record_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        fs::create_dir_all(raw.join("snaps")).unwrap();
+        let f = raw.join("snaps/a.json");
+        fs::write(&f, r#"{"html":"<p>hello</p>"}"#).unwrap();
+        settled(&f);
+        let cache_file = dir.path().join(".out/scrub-cache.txt");
+        let open = || Some((vec![], ScrubCache::at(Some(cache_file.clone()), &[])));
+        assert_eq!(Prescan::new(&raw).look(open, 1).scanned, 1);
+        // Another capture adds a value to the record; the clean one isn't scanned again at build.
+        fs::write(
+            raw.join(MADE_FILE),
+            serde_json::to_string(&["Qx7Lm2Pw5RAb"]).unwrap(),
+        )
+        .unwrap();
+        let mut cache = ScrubCache::at(Some(cache_file), &[]);
+        let mut report = ScrubReport::default();
+        scrub_tree_cached(&raw, "raw", &[], false, &mut report, Some(&mut cache)).unwrap();
+        // The snap from the cache; only the new record file itself is scanned.
+        assert_eq!((cache.hits, cache.scanned), (1, 1));
+        assert!(!report.has_credentials());
     }
 
     #[test]

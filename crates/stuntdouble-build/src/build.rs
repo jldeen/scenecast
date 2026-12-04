@@ -299,6 +299,8 @@ fn build_with_raw(
     on(BuildProgress::Stage("scrub-raw"));
     // A credential-shaped value is passed over only when this build's scrubs made it (crate::scrub::remember_made):
     // in raw captures, what `stunt scrub --redact` recorded there.
+    // This build's values only: none kept from another demo built or prescanned in the same process.
+    crate::scrub::reset_made();
     crate::scrub::load_made(&raw);
     let raw_files = if raw.exists() {
         Some(scrub_tree_cached(
