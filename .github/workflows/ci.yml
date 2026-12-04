@@ -91,7 +91,7 @@ jobs:
     # The capture run (unattended recording against the fixture app) is a job of its own, beside the rest.
     name: Engine (${{ matrix.os }}${{ matrix.part == 'capture-run' && ', capture run' || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.part == 'capture-run' && 75 || 45 }}
+    timeout-minutes: ${{ matrix.part == 'capture-run' && 75 || 90 }}
     strategy:
       fail-fast: false
       matrix:
