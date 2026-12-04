@@ -11,6 +11,7 @@
 // page, frames or definition changed (tweaks included, as the server applies them), with their controls, groups,
 // panes and chips; the presenter keys if the beats changed; hovers if an app's hover data changed. No two-run, zoom,
 // drags, pan-zoom, reset or contact sheet: those are for a release (scenecast fidelity, no --quick).
+import { hoverGrade } from './hover-grade.mjs';
 import { at as __at } from '@stuntdouble/core/lib/at.mjs';
 import { chromium } from 'playwright-core';
 import { spawn, spawnSync } from 'node:child_process';
@@ -1250,11 +1251,10 @@ try {
         else {
           // Hovers whose control isn't on any of the replica's screens (captured on a live page that differs) can't
           // show; they're listed, and the share is of the ones whose control is there.
-          const absent = Object.values(rep.pages || {}).flatMap(p => p.missing || []);
-          const share = rep.total - absent.length ? rep.shown / (rep.total - absent.length) : 1;
+          const { absent, ok } = hoverGrade(rep);
           // A tooltip or card that shows somewhere else, or at another size (its CSS didn't come with it), fails.
           const off = rep.placed || [];
-          add('hovers', 'Hover states', share >= 0.9 && !rep.errors.length && !off.length ? (rep.failed.length || absent.length ? 'warn' : 'pass') : 'fail', `${rep.shown}/${rep.total - absent.length} shown` + (off.length ? `\n${off.length} not where or as the real page showed them (more than 4 px off):\n` + off.slice(0, 20).map(describeOff).join('\n') : '') + (rep.failed.length ? '\n' + rep.failed.slice(0, 20).map(f => `${f.id}: ${f.text}${f.at ? ` (${JSON.stringify(f.at)})` : ''}${f.trace && f.trace.length ? '\n  ' + f.trace.join('\n  ') : ''}`).join('\n') : '') + (absent.length ? `\n${absent.length} captured hovers have no control on the replica's screens:\n` + absent.slice(0, 30).join('\n') : ''));
+          add('hovers', 'Hover states', ok ? (rep.failed.length || absent.length ? 'warn' : 'pass') : 'fail', `${rep.shown}/${rep.total - absent.length} shown` + (off.length ? `\n${off.length} not where or as the real page showed them (more than 4 px off):\n` + off.slice(0, 20).map(describeOff).join('\n') : '') + (rep.failed.length ? '\n' + rep.failed.slice(0, 20).map(f => `${f.id}: ${f.text}${f.at ? ` (${JSON.stringify(f.at)})` : ''}${f.trace && f.trace.length ? '\n  ' + f.trace.join('\n  ') : ''}`).join('\n') : '') + (absent.length ? `\n${absent.length} captured hovers have no control on the replica's screens:\n` + absent.slice(0, 30).join('\n') : ''));
         }
       }
     }

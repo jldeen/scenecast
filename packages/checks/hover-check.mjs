@@ -5,6 +5,7 @@
 // from the real gap and alignment). Also counts, for every screen of the app, which hovers find their element there.
 //   node checks/hover-check.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--only page] [--no-sheet]
 // Writes .out/hovers/report.json and hover-sheet-NN.png (real vs replica).
+import { hoverGrade } from './hover-grade.mjs';
 import { liveSet } from './live-set.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
@@ -217,3 +218,5 @@ report.shown = Object.values(report.pages).reduce((n, p) => n + p.shown, 0);
 writeFileSync(OUTH + 'report.json', JSON.stringify(report, null, 1));
 console.log(JSON.stringify(report, null, 1));
 await b.close();
+// Fails at this size by the checklist's own rule, so a matrix row below it fails too (not hidden by the other sizes' sum).
+process.exitCode = hoverGrade(report).ok ? 0 : 1;
