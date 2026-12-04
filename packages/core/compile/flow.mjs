@@ -77,13 +77,19 @@ export async function compileFlow(demo, { fromRaw = false } = {}) {
   if (beats.length) flow.beats = [{ ...beats[0], label: '0 Reset' }, ...beats.slice(0, 9).map((b, i) => ({ ...b, label: `${i + 1} ${b.label}` }))];
   if (beats.length > 9) flow.notes.push(`${beats.length} beats recorded; ⌥1–⌥9 keep the first 9 (pick others in flow.overrides.mjs)`);
   const sides = rec.sides || {};
-  for (const h of sides.hovers || []) flow.hoverPages.push(h.frame ? h : { page: h.page, app: h.app, base: h.base });
+  // A screen swept twice has one capture folder: one hover page.
+  for (const h of sides.hovers || []) if (!flow.hoverPages.some(x => x.page === h.page)) flow.hoverPages.push(h.frame ? h : { page: h.page, app: h.app, base: h.base });
   for (const l of sides.lists || []) flow.lists.push(l);
   // Clicks: panes and sections that open or close in place (the control again, or a control in its place, undoes
   // them) stay as she left them when the page changes (sticky), until ⌥0 or a beat jump. Menus and popups don't.
   for (const c of sides.clicks || []) {
     const ok = c.results.filter(r => r.restore && r.restore !== 'stuck');
-    flow.clickPages.push({ page: c.page, app: c.app, base: c.base, frame: c.frame, sticky: ok.filter(r => /^(toggle|reopen)$/.test(r.restore) && !r.portals).map(r => r.name) });
+    const sticky = ok.filter(r => /^(toggle|reopen)$/.test(r.restore) && !r.portals).map(r => r.name);
+    // A screen swept twice (a take that came back to it) has one capture folder: one click page, its sticky controls
+    // together.
+    const same = flow.clickPages.find(x => x.page === c.page);
+    if (same) { for (const n of sticky) if (!same.sticky.includes(n)) same.sticky.push(n); }
+    else flow.clickPages.push({ page: c.page, app: c.app, base: c.base, frame: c.frame, sticky });
     for (const r of c.results.filter(r => r.restore === 'stuck')) flow.notes.push(`${c.page}: "${r.name}" didn't close the page's way (Escape, again, a control in its place); it's left out unless clickPages restore says how`);
   }
   for (const d of sides.drags || []) { const { state, restoredOk, ...rule } = d; flow.drags.push(rule); }

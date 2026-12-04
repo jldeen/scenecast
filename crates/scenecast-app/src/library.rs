@@ -41,6 +41,9 @@ pub struct FidelityScore {
     /// Zoom levels and menus that differ, apart from the screens.
     #[serde(default)]
     pub views_differ: usize,
+    /// Screens and views with no real screenshot to compare them with.
+    #[serde(default)]
+    pub not_compared: usize,
     /// `within / total`, as a percentage.
     pub score: f64,
     pub fonts_ok: bool,
@@ -562,12 +565,16 @@ pub fn status(dir: &Path, manifest: Option<&scenecast_core::BundleManifest>) -> 
             )
         };
         let mut screens: BTreeMap<String, bool> = BTreeMap::new();
-        let mut views_differ = 0;
+        let (mut views_differ, mut not_compared) = (0, 0);
         for i in &items {
-            if own(i) {
+            // No real screenshot to compare it with: neither a match nor a difference, counted apart.
+            if i["pass"].is_null() {
+                not_compared += 1;
+            }
+            if own(i) && !i["pass"].is_null() {
                 let key = i["state"].as_str().or(i["id"].as_str()).unwrap_or_default();
                 screens.insert(key.to_owned(), i["pass"] == true);
-            } else if i["pass"] != true {
+            } else if i["pass"] == false {
                 views_differ += 1;
             }
         }
@@ -581,6 +588,7 @@ pub fn status(dir: &Path, manifest: Option<&scenecast_core::BundleManifest>) -> 
             within,
             total,
             views_differ,
+            not_compared,
             score: if total == 0 {
                 0.0
             } else {

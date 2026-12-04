@@ -260,7 +260,12 @@ async function snap(p, id, opts = {}) {
   }
   const stats = await fetchResources(p, docs);
   const out = docs.map(d => { const { frame, ...rest } = d; return rest; });
-  await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 });
+  // A capture that didn't reach the receiver (it was busy, or the post failed under load) is sent again; one that
+  // still doesn't land fails the snapshot, so nothing refers to a screen that was never saved (Dec 2026: a state whose
+  // screenshot landed and snapshot didn't stopped the build with "no such file").
+  let sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 });
+  for (let i = 1; sent.error && i <= 2; i++) { await rlog(`snap ${id}: not saved (${String(sent.error).slice(0, 120)}); again`); await poll(1000 * i); sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 }); }
+  if (sent.error) throw new Error(`snap ${id} wasn't saved: ${String(sent.error).slice(0, 200)}`);
   return { id, docs: out.map(d => `${d.key} ${Math.round(d.html.length / 1024)}KB ${d.urls.length} urls`), stats: { ...stats, failed: stats.failed.slice(0, 20) }, ms: Date.now() - t0 };
 }
 

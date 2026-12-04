@@ -134,6 +134,15 @@ pub fn compile_recording(cfg: &Value, rec: &Value, kit_version: &str) -> Result<
     }
     let sides = rec.get("sides").unwrap_or(&Value::Null);
     for hover in array(sides, "hovers")? {
+        // A screen swept twice has one capture folder: one hover page.
+        if flow["hoverPages"]
+            .as_array()
+            .expect("flow array")
+            .iter()
+            .any(|h| h.get("page") == hover.get("page"))
+        {
+            continue;
+        }
         if hover.get("frame").is_some_and(|v| !v.is_null() && v != "") {
             push(&mut flow, "hoverPages", hover.clone());
         } else {
@@ -175,6 +184,23 @@ pub fn compile_recording(cfg: &Value, rec: &Value, kit_version: &str) -> Result<
             }
         }
         entry.insert("sticky".into(), json!(sticky));
+        // A screen swept twice (a take that came back to it) has one capture folder: one click page, its sticky
+        // controls together.
+        let page = entry.get("page").cloned();
+        if let Some(same) = flow["clickPages"]
+            .as_array_mut()
+            .expect("flow array")
+            .iter_mut()
+            .find(|c| c.get("page") == page.as_ref())
+        {
+            let have = same["sticky"].as_array_mut().expect("sticky array");
+            for name in sticky {
+                if !have.contains(&name) {
+                    have.push(name);
+                }
+            }
+            continue;
+        }
         push(&mut flow, "clickPages", Value::Object(entry));
     }
     for drag in array(sides, "drags")? {
@@ -406,6 +432,21 @@ fn compile_zoom(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_swept_twice_is_one_click_page_and_one_hover_page() {
+        let cfg = json!({ "name": "fixture", "apps": [{ "id": "chat", "key": "C" }] });
+        let sweep = |name: &str| json!({"page":"start","app":"chat","base":"start","results":[{"name":name,"restore":"toggle"}]});
+        let hover = json!({"page":"start","app":"chat","base":"start"});
+        let rec = json!({
+            "states": { "start": {"app":"chat","snap":"start"} },
+            "sides": { "hovers": [hover.clone(), hover], "clicks": [sweep("panel"), sweep("pane")] }
+        });
+        let flow = compile_recording(&cfg, &rec, "0.2.0").unwrap();
+        assert_eq!(flow["hoverPages"].as_array().unwrap().len(), 1);
+        assert_eq!(flow["clickPages"].as_array().unwrap().len(), 1);
+        assert_eq!(flow["clickPages"][0]["sticky"], json!(["panel", "pane"]));
+    }
 
     #[test]
     fn compiles_recorded_interactions_groups_chips_and_zoom() {
