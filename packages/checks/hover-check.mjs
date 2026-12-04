@@ -66,7 +66,7 @@ const settle = () => p.evaluate(() => Promise.race([
 const rows = []; const report = { pages: {}, failed: [], placed: [] };
 
 for (const hp of flow.hoverPages) {
-  if (APPS.length && !APPS.includes(hp.app)) continue;
+  if (LIVE.has(hp.app) || (APPS.length && !APPS.includes(hp.app))) continue;
   if (ONLY && hp.page !== ONLY) continue;
   const hf = `${ROOT}data/snaps/hovers-${hp.app}.json`;
   if (!existsSync(hf)) { report.failed.push({ id: hp.page, text: 'no hover data: run scenecast build' }); continue; }

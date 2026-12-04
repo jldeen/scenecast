@@ -116,6 +116,8 @@ test('an in-place toggle recorded one way goes back the other', () => {
   assert.deepEqual(back.click, { sel: 'button[aria-label="Toggle sidebar"]' });
   assert.equal(back.to, 'new');
   assert.equal(f.states.new.on.filter(t => t.click && /Toggle/.test(t.click.sel)).length, 1);
+  // Its own matcher: a wording edit for one screen's capture doesn't rename the other's.
+  assert.notEqual(back.click, f.states.new.on.find(t => t.click && /Toggle/.test(t.click.sel)).click);
 });
 
 test('in-place toggles recorded as pairs are grouped for the player to make the other half', () => {

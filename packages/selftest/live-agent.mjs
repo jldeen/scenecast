@@ -22,15 +22,15 @@ const check = (name, ok, detail) => { console.log((ok ? 'PASS ' : 'FAIL ') + nam
 
 const AGENT = readFileSync(join(HERE, '..', 'player', 'app', 'live-agent.js'), 'utf8');
 // The app: a button whose tooltip opens on a focus with no pointer down (as Radix's does), and counts it.
-const APP = `<!doctype html><script src="/agent.js"></script><button id="t" aria-label="Toggle sidebar">▤</button><input id="f">
+const APP = `<!doctype html><script src="/agent.js"></script><button id="t" aria-label="Toggle sidebar">▤</button><input id="f"><button id="m">Menu</button><div id="menu" hidden>Items</div>
 <script>let down = false; window.tips = 0; const t = document.getElementById('t');
-t.addEventListener('pointerdown', () => { down = true; }); document.addEventListener('pointerup', () => setTimeout(() => { down = false; }));
+t.addEventListener('pointerdown', () => { down = true; }); document.getElementById('m').addEventListener('keydown', e => { if (e.key === 'ArrowDown') document.getElementById('menu').hidden = false; }); document.addEventListener('pointerup', () => setTimeout(() => { down = false; }));
 t.addEventListener('focus', () => { if (!down) window.tips++; });</script>`;
 // The player: the app in a frame on another site, hidden while a step is done there, then shown and given focus.
 const PLAYER = `<!doctype html><iframe id="a" src="http://localhost:${WEB}/app" style="width:400px;height:200px"></iframe>
 <script>const a = document.getElementById('a'); let id = 0; const waits = {};
 addEventListener('message', e => { const m = e.data || {}; if (m.d1live === 'ready') window.ready = true; if (m.d1live === 'done' && waits[m.id]) waits[m.id](m); });
-window.step = (step, hidden) => { a.style.visibility = hidden ? 'hidden' : 'visible'; return new Promise(r => { waits[++id] = r; a.contentWindow.postMessage({ d1live: 'step', id, step, fast: hidden }, '*'); }); };
+window.step = (step, hidden, last) => { a.style.visibility = hidden ? 'hidden' : 'visible'; return new Promise(r => { waits[++id] = r; a.contentWindow.postMessage({ d1live: 'step', id, step, fast: hidden, last }, '*'); }); };
 window.show = () => { a.style.visibility = 'visible'; a.contentWindow.focus(); };</script>`;
 const srv = createServer((q, r) => {
   const body = q.url === '/agent.js' ? AGENT : q.url === '/app' ? APP : PLAYER;
@@ -54,6 +54,11 @@ try {
     if (!hidden) check('a click on screen focuses its control, as a real click does', await app.evaluate(() => document.activeElement.id) === 't');
     // A field to type in takes focus out of sight too: typing needs it.
     if (hidden) { await page.evaluate(() => window.step({ click: { sel: '#f' } }, true)); check('a click out of sight still focuses a field to type in', await app.evaluate(() => document.activeElement.id) === 'f'); }
+    // Replayed out of sight, a key step goes to the control the click before it focused: focus is released after the last step.
+    if (hidden) {
+      await page.evaluate(async () => { await window.step({ click: { sel: '#m' } }, true, false); await window.step({ press: 'ArrowDown' }, true, true); });
+      check('out of sight, a key after a click reaches its control, and focus goes after the last step', await app.evaluate(() => !document.getElementById('menu').hidden && document.activeElement.id !== 'm'));
+    }
     await page.close();
   }
 } finally { await browser.close(); srv.close(); rmSync(tmp, { recursive: true, force: true }); }

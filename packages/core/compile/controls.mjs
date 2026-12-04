@@ -83,7 +83,7 @@ export function pairEquivalents(flow, { capture } = {}) {
       if (!back || back.app !== st.app || to === id) continue;
       const key = controlKey('click', t.click);
       if ((back.on || []).some(o => o.click && controlKey('click', o.click) === key)) continue;
-      (back.on = back.on || []).push({ click: t.click, to: id, scroll: 'keep', paired: 'toggle' });
+      (back.on = back.on || []).push({ click: { ...t.click }, to: id, scroll: 'keep', paired: 'toggle' });
       added.push(`${to}: ${nameOf(t.click)} → back to ${id}`);
     }
   }

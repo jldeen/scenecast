@@ -2425,10 +2425,11 @@ const liveWait = (win, key, ms) => new Promise((res, rej) => {
 });
 // A frame taken away: whatever waits on it fails now, not at its timeout (which would hold ⌥N/⌥P that long).
 const liveDrop = win => { for (const w of [...liveWaits.values()]) if (w.win === win) w.fail(new Error('live app: frame replaced')); };
-function liveStep(win, step, fast) {
+// last: false for a fast step with more to follow: focus is released after the last one only (a key step can need it).
+function liveStep(win, step, fast, last) {
   const id = ++liveSeq;
   const p = liveWait(win, 'done' + id, (step.timeout || 10000) + 15000 + (fast ? 0 : (step.wait || 0) + (step.type ? step.type.length * (step.ms ?? 28) * 4 : 0)));
-  win.postMessage({ d1live: 'step', id, step, fast }, '*');
+  win.postMessage({ d1live: 'step', id, step, fast, last }, '*');
   return p.then(m => { if (!m.ok) throw new Error(m.error); });
 }
 window.addEventListener('message', e => {
@@ -2465,7 +2466,7 @@ async function liveLoad(app, n) {
     await ready;
     let done = 0;
     // A step that fails throws to the cleanup below: the frame on screen stays, at its index.
-    for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true);
+    for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true, done === n - 1);
     if (L.gen !== my) { liveDrop(f.contentWindow); f.remove(); return; }
     const old = app.iframe;
     app.iframe = f;
