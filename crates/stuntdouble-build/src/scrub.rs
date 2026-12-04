@@ -881,7 +881,7 @@ thread_local! {
 }
 
 /// The whole value that starts at `start`, the same rule as scrub-secrets.mjs `wholeAt`: in quotes, up to the closing
-/// quote, escaped characters in it; otherwise also up to a quote, `&`, `#`, `,`, `;` or a closing bracket, and a
+/// quote, escaped characters in it; otherwise also up to a quote, `&`, `#`, `@`, `,`, `;` or a closing bracket, and a
 /// backslash ends it unless it escapes a slash (`\/`). Never past a space, `<`, `>` or `&quot;`.
 pub fn whole_at(text: &str, start: usize) -> &str {
     let before = &text[..start];
@@ -911,7 +911,7 @@ pub fn whole_at(text: &str, start: usize) -> &str {
         {
             break;
         }
-        if !quoted && b",;)]}'&#".contains(&c) {
+        if !quoted && b",;)]}'&#@".contains(&c) {
             break;
         }
         j += 1;
@@ -1254,6 +1254,13 @@ mod tests {
                 format!(r#"<pre>{{"password":"{w}\\q7Zp9Kk"}}</pre>"#)
             ),
             "in quoted page text, past an escaped backslash"
+        );
+        assert!(
+            !scan(
+                "i.txt",
+                format!("PIP_INDEX_URL=https://jessica:{w}@pypi.example.com/simple")
+            ),
+            "a URL's password ends at its @"
         );
         assert!(
             scan("c.html", format!("<p>password = {w}!q7Zp9Kk</p>")),

@@ -58,8 +58,8 @@ const credential = (head, v) => /^basic/i.test(head) ? /^[\x20-\x7e]+:[\x20-\x7e
 
 const HEX = '0123456789ABCDEF';
 // The whole value that starts at `i`, as the build's scans read it (stuntdouble-build scrub.rs whole_at, the same
-// rule): in quotes, up to the closing quote, escaped characters in it; otherwise also up to a quote, `&`, `#`, `,`, `;`
-// or a closing bracket, and a backslash ends it unless it escapes a slash (`\/`). Never past a space, `<`, `>` or
+// rule): in quotes, up to the closing quote, escaped characters in it; otherwise also up to a quote, `&`, `#`, `@`, `,`,
+// `;` or a closing bracket, and a backslash ends it unless it escapes a slash (`\/`). Never past a space, `<`, `>` or
 // `&quot;`.
 export function wholeAt(text, i) {
   const quoted = text[i - 1] === '"' || text.slice(Math.max(0, i - 6), i) === '&quot;';
@@ -74,7 +74,7 @@ export function wholeAt(text, i) {
       j += m[0].length; continue;
     }
     if (/\s/.test(c) || c === '"' || c === '<' || c === '>' || text.startsWith('&quot;', j)) break;
-    if (!quoted && ",;)]}'&#".includes(c)) break;
+    if (!quoted && ",;)]}'&#@".includes(c)) break;
     j++;
   }
   return text.slice(i, j);
@@ -86,8 +86,12 @@ const jsonLevels = v => { const out = [v]; while (v.includes('\\')) { let d; try
 export function scrubSecrets(text, stats) {
   if (typeof text !== 'string' || !text) return text;
   const outs = new Set();
-  const swap = v => {
-    if (!v || outs.has(v) || (stats && ((stats.made && stats.made.has(v)) || (stats.known && stats.known.has(v))))) return v;
+  // A value made (in this pass, by this scrub or in the tree's record) is left as it is, but only when it's the whole
+  // value where it stands (wholeAt): a longer one that starts with it is changed.
+  const swap = (v, src, at) => {
+    if (!v) return v;
+    const madeBefore = outs.has(v) || (stats && ((stats.made && stats.made.has(v)) || (stats.known && stats.known.has(v))));
+    if (madeBefore && src !== undefined && wholeAt(src, at) === v) return v;
     // neutral() keeps %HH as it is: the bytes a value encodes that way are swapped first, so none of them is left.
     const h = createHash('sha256').update('scrub-secrets-pct\0' + v).digest(); let i = 0;
     let out = neutral(v.replace(/%[0-9A-Fa-f]{2}/g, () => '%' + HEX[h[i % 32] >> 4] + HEX[h[i++ % 32] & 15]));
@@ -102,9 +106,9 @@ export function scrubSecrets(text, stats) {
   // A private key goes whole, its BEGIN and END lines too, however its lines are wrapped; markup (<br>, entities) and
   // escapes in it stay.
   let t = text.replace(KEY_BLOCK, (m, a, body, z) => swap(a) + body.replace(/(<[^>]{0,200}>|&#?\w{1,10};|\\+[nrt]?)|([A-Za-z0-9+/=]+)/g, (x, keep, run) => keep || pem(run)) + swap(z));
-  for (const re of FORMATS) t = t.replace(re, swap);
-  for (const re of SCHEME) t = t.replace(re, (m, head, v) => head + (credential(head, v) ? swap(v) : v));
-  t = t.replace(FIELDS, (m, head, name, scheme, v) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v) : v));
+  for (const re of FORMATS) t = t.replace(re, (m, at, src) => swap(m, src, at));
+  for (const re of SCHEME) t = t.replace(re, (m, head, v, at, src) => head + (credential(head, v) ? swap(v, src, at + head.length) : v));
+  t = t.replace(FIELDS, (m, head, name, scheme, v, at, src) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v, src, at + head.length + (scheme || '').length) : v));
   // Each value made is recorded as made (and at each level of decoding it as a JSON string, as the build reads one): the build's scans
   // pass over a credential only when its whole value (wholeAt) is one of these, so nothing a scrub didn't change is ever
   // vouched for, and a value that runs on past one made is reported.

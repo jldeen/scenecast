@@ -75,6 +75,13 @@ test('the same new value scrubbed twice with shared stats is changed the same wa
   assert.equal(a.split('.').length, `x ${P.jwt} y`.split('.').length);
 });
 
+test('a value made is left only as a whole value: a signature that starts with one is changed', () => {
+  const st = {}; const made = /sig=([^&"]+)/.exec(scrubSecrets(`?sv=1&sig=${P.sig}`, st))[1];
+  const longer = `?sv=1&sig=${made}!${r(12)}`;
+  assert.notEqual(scrubSecrets(longer, { known: st.made }), longer);
+  assert.equal(scrubSecrets(`?sv=1&sig=${made}`, { known: st.made }), `?sv=1&sig=${made}`);
+});
+
 test('a value that only looks neutral is changed: it is left only when a scrub made it', () => {
   const st = {};
   const made = JSON.parse(scrubSecrets(JSON.stringify({ password: P.password }), st)).password;
