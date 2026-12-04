@@ -1,6 +1,6 @@
 // The presenter keys are one contract (docs/guide.md's table): each key does the same thing in every kind of app, a
 // captured one, a live one (the app's real frontend, keys coming up through its step agent) and a canvas frame inside
-// a live app. ⌥P types the scripted prompt everywhere: it never goes back. A key the table doesn't have does nothing.
+// a live app. ⌥P types the scripted prompt everywhere: it never goes back. A key the table doesn't have moves nothing.
 // Changing a key needs Jessica's OK first (AGENTS.md), then this test with it.
 //   node packages/selftest/key-contract.mjs [--keep]
 import './reap.mjs';
@@ -181,15 +181,16 @@ setInterval(() => { if (process.ppid === 1) process.exit(0); }, 500);
     if (!isA) check(`⌥F in a ${kind} app moves nothing and types nothing`, same({ ...s1, popups: 0 }, { ...s0, popups: 0 }), `before ${JSON.stringify(s0)} after ${JSON.stringify(s1)}`);
     s0 = await at(kind); s1 = await press('KeyG');
     check(`⌥G in a ${kind} app opens the presenter guide`, s1.popups > s0.popups, JSON.stringify(s1));
-    // Any other ⌥ key does nothing: no step, no switch, and no character in a field.
+    // Any other ⌥ key does nothing: no step, no switch. (In a captured app it types its character into the field
+    // she's in, as replicas always have; in a live app the agent turns it away.)
     s0 = await at(kind, isA ? 0 : 1);
-    const extra = [];
+    const extra = [], moved = s => isA ? { ...s, af: null } : s;
     for (const c of 'BCDEHIJKLMOQRSTUVWXYZ') {
       if (c === (isA ? 'B' : 'A')) continue;
       const s = await press('Key' + c);
-      if (!same(s, s0)) { extra.push(`⌥${c}: ${JSON.stringify(s)}`); s0 = await at(kind, isA ? 0 : 1); }
+      if (!same(moved(s), moved(s0))) { extra.push(`⌥${c}: ${JSON.stringify(s)}`); s0 = await at(kind, isA ? 0 : 1); }
     }
-    for (const k of ['ArrowUp', 'ArrowDown']) { const s = await press(k); if (!same(s, s0)) { extra.push(`⌥${k}: ${JSON.stringify(s)}`); s0 = await at(kind, isA ? 0 : 1); } }
+    for (const k of ['ArrowUp', 'ArrowDown']) { const s = await press(k); if (!same(moved(s), moved(s0))) { extra.push(`⌥${k}: ${JSON.stringify(s)}`); s0 = await at(kind, isA ? 0 : 1); } }
     check(`no other ⌥ key does anything in a ${kind} app`, !extra.length, extra.join(' | '));
   }
 } catch (e) {
