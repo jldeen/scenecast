@@ -2306,8 +2306,21 @@ function pathNext(app) {
 }
 // ⌥N presses while a step is still under way wait their turn (at most 3), instead of being dropped.
 let nextQueued = 0, nextTimer = null;
+// After a live app's last step, ⌥N goes on to the app the recorded path goes to after that app's part.
+function pathAfterLive(app) {
+  const p = flow.path || [], ap = s => s.app || (S[s.checkpoint] || {}).app;
+  let i = Math.max(0, pathAt);
+  while (i < p.length && ap(p[i]) !== app.id) i++;
+  while (i < p.length && ap(p[i]) === app.id) i++;
+  return i < p.length ? ap(p[i]) : null;
+}
 async function next(app) {
-  if (app && app.live) return liveNext(app);
+  if (app && app.live) {
+    if (app.live.index < app.live.steps.length) return liveNext(app);
+    if (app.live.busy || app.live.stepping) return;
+    const to = pathAfterLive(app);
+    return to ? activate(to) : undefined;
+  }
   if (busy) {
     nextQueued = Math.min(3, nextQueued + 1);
     if (!nextTimer) nextTimer = setInterval(() => { if (busy) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
@@ -2447,7 +2460,7 @@ const moduleApi = {
   // A step to another of an app's screens, as a transition there would (a focus point's `via`).
   morph: async (id, st) => { busy++; try { await go(apps[id], st, { scroll: 'target' }); } finally { busy--; } },
   // The screen's next scripted step (⌥N), and whether it has one (the presenter guide's clicker).
-  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && (a.live ? a.live.index < a.live.steps.length : a.state && ((S[a.state] || {}).next || pathNext(a)))); },
+  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && (a.live ? a.live.index < a.live.steps.length || !!pathAfterLive(a) : a.state && ((S[a.state] || {}).next || pathNext(a)))); },
   // The editor's changes: forget fetched captures (the server serves them with the new edits), and load each app's
   // screen again as it is now.
   invalidate: () => { texts.clear(); parsedSnaps.clear(); },
