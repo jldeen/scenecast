@@ -100,6 +100,7 @@ Each runs on the project you're in (or `--demo <dir>`) and passes its other argu
 | `scenecast install-skill [--dest <dir>]` | The "replicate a demo" skill for Copilot (`~/.copilot/skills/scenecast-replicate-demo`), with the docs it reads. |
 | `scenecast status`, `scenecast save "<msg>"` | Where things stand; secret scan and commit. |
 | `scenecast release [--push]` | Build, manifest, full checklist, secret scan, commit (and push). |
+| `scenecast gate [--jobs N] [--rounds R] [--modes light,dark] [--matrix stage \| --sizes … --zooms …] [--expect <file>]` | The presenter keys at every window size and density, light and dark, and quiet rounds at her size, in parallel headless Chromes ([checklist.md](engine/checklist.md#the-gate)). |
 | `scenecast sheet`, `scenecast hovers`, `scenecast scan [<dir>]` | Contact sheet, hover sheet, secret scan. |
 | `scenecast schema [--out <file>]` | The manifest's JSON Schema (v2), generated from the Rust types. |
 

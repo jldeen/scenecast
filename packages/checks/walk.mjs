@@ -3,7 +3,7 @@
 // transitions; this one finds what they can't: a New button or a composer that does nothing on a screen the path
 // never typed on, a row that goes nowhere, a Send that doesn't send, a trace she can't get out of.
 //   node checks/walk.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--speed 10] [--jobs N] [--out dir]
-//                        [--parts walk,reach,exits,composer] [--all] [--states id,id] [--cap 30 | --no-cap]
+//                        [--parts walk,reach,exits,composer] [--all] [--states id,id] [--cap 30 | --no-cap] [--dark]
 // Four parts, side by side in --jobs pages of headless Chrome at the demo's viewport, on the replica's ?speed= clock:
 //   walk      From a cold load, the whole talk track (flow.path) as she does it: the app's ⌥ key to switch apps, a
 //             click on the step's control, the scripted text typed (⌥P where the path uses it), Enter. After each
@@ -96,7 +96,8 @@ async function withPage(fn) {
   await acquire();
   // The demo's viewport; at 1x (clicks land in CSS pixels the same at any density, and 2x draws four times the pixels).
   // At a given --size, its density and zoom, as Chrome has them.
-  const ctx = await browser.newContext(SIZED ? contextFor(VP) : { viewport: { width: VP.width, height: VP.height }, deviceScaleFactor: 1 });
+  // --dark: the computer in dark mode (the gate's dark runs).
+  const ctx = await browser.newContext({ ...(SIZED ? contextFor(VP) : { viewport: { width: VP.width, height: VP.height }, deviceScaleFactor: 1 }), colorScheme: args.includes('--dark') ? 'dark' : 'light' });
   try {
     const page = await ctx.newPage();
     page.noise = [];
