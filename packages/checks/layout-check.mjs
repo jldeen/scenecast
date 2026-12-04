@@ -4,6 +4,8 @@
 // the window or away from its control (layout-lib.mjs). Clips a screen also has at its recorded size are the app's own.
 //   node checks/layout-check.mjs --demo <dir> [--url …] [--matrix stage | --sizes … --zooms …] [--apps a,b | --skip-apps a]
 //     [--states id,…] [--speed n] [--no-resize] [--steps 3] [--shot-each state=selector] [--jobs n]
+// ⌥N arrival (on unless --no-arrive): at each size, the path from a cold load with ⌥N alone, each screen checked as
+// above and against the same screen opened directly (the width band it shows must match).
 // Live resize (on unless --no-resize): one page, from the cold start with ⌥N alone, at her laptop size
 // (1454×674 at 110%); every few steps the window becomes another display (1920×1080 and 3840×2160, 1x and 2x, full
 // screen) and back, with a popup open across the switch where the screen has one. After each switch, the screen and
@@ -98,6 +100,39 @@ await pass(base, 'recorded', visit, async (page, id) => { baseScans[id] = await 
 
 // 2. Each size: every screen, opened at it.
 const rows = [];
+// ⌥N arrival (on unless --no-arrive): at this size, from a cold load with ⌥0 and ⌥N alone, as she presents. Each
+// screen she arrives at is checked as above, and must show what opening it directly at this size shows (a screen
+// reached by a step can't keep a capture that only fits another width).
+const ARRIVE = !args.includes('--no-arrive');
+// Which width band a screen shows ('v175-…' captures are the narrow ones; none is the recorded width), and whether it's
+// another screen's band. A part from another screen at the recorded width (a drawer kept by a step) is the app's own.
+const bandOf = snap => (/^(v\d+)-/.exec(snap || '') || [, 'recorded'])[1];
+const bandOff = (shown, want) => bandOf(shown) !== bandOf(want) || (bandOf(shown) !== 'recorded' && shown !== want);
+const liveIds = () => Object.keys(demo.cfg.liveApps || {});
+async function arrivePass(size, row, direct) {
+  const page = await openAt(size);
+  try {
+    await page.keyboard.press(MOD + 'Digit0'); await settle(page);
+    const key = async () => { const st = await page.evaluate(() => ({ s: window.d1.state, l: window.d1.live || {} })); const a = st.s.active; return { a, id: st.s.states[a], live: st.l[a] }; };
+    const seen = new Set(); let still = 0, last = null;
+    const cap = (flow.path || []).length + 40;
+    for (let i = 0; i < cap && still < 3; i++) {
+      await page.keyboard.press(MOD + 'KeyN'); await settle(page);
+      let k = await key();
+      if (k.live) { await page.waitForFunction(a => !(window.d1.live || {})[a] || !window.d1.live[a].busy, k.a, { timeout: 180000, polling: 200 }).catch(() => {}); k = await key(); }
+      const sig = k.live ? `${k.a}#${k.live.index}` : `${k.a}:${k.id}`;
+      if (sig === last) { still++; continue; } still = 0; last = sig;
+      if (k.live || !wanted(k.id) || seen.has(k.id)) continue;
+      seen.add(k.id);
+      const { probs } = await problemsOn(page, k.id, baseScans[k.id]);
+      const shown = await page.evaluate(a => window.d1.shownSnap(a), S[k.id].app);
+      if (k.id in direct && bandOff(shown, direct[k.id])) probs.push({ kind: 'arrival', what: `reached by ⌥N it shows ${shown}; opened directly at this size it shows ${direct[k.id]}` });
+      for (const p of probs) row.problems.push({ state: k.id, when: '⌥N arrival', ...p });
+    }
+    row.arrived = seen.size;
+  } catch (e) { errors.push(`${size.label} ⌥N arrival: ${e.message.split('\n')[0]}`); }
+  finally { await page.context().close(); }
+}
 async function shotsAt(page, size) {
   for (const sh of SHOTS) {
     if (!S[sh.state]) continue;
@@ -113,11 +148,14 @@ async function shotsAt(page, size) {
 }
 for (const size of sizes) {
   const row = { label: size.label, spec: specOf(size), viewport: `${size.width}×${size.height}`, dpr: size.dpr, screens: 0, problems: [] };
+  const direct = {};
   await pass(size, size.label, visit, async (page, id) => {
     row.screens++;
+    direct[id] = await page.evaluate(a => window.d1.shownSnap(a), S[id].app);
     const { probs } = await problemsOn(page, id, baseScans[id]);
     for (const p of probs) row.problems.push({ state: id, ...p });
   });
+  if (ARRIVE) await arrivePass(size, row, direct);
   if (SHOTS.length) { const page = await openAt(size); try { await shotsAt(page, size); } finally { await page.context().close(); } }
   rows.push(row);
   console.log(`${size.label} (${row.viewport} CSS px, DPR ${size.dpr}): ${row.screens} screens, ${row.problems.length ? row.problems.length + ' problems' : 'ok'}`);
@@ -129,12 +167,13 @@ if (!args.includes('--no-resize')) {
   const laptop = parseSize('1454x674@1.1', VP.dpr || 1);
   const seq = ['d1920x1080*1', 'd1920x1080*2', 'd3840x2160*1', 'd3840x2160*2'].flatMap(s => [parseSize(s, VP.dpr || 1), laptop]);
   const fresh = new Map();
-  const freshScan = async (size, id) => {
+  const freshPage = async (size, id) => {
     const k = specOf(size);
     if (!fresh.has(k)) fresh.set(k, await openAt(size));
     const p = fresh.get(k); await arrive(p, id);
-    return p.evaluate(boxesOf, S[id].app);
+    return p;
   };
+  const freshScan = async (size, id) => (await freshPage(size, id)).evaluate(boxesOf, S[id].app);
   const page = await openAt(laptop);
   const now = async () => { const st = await page.evaluate(() => window.d1.state); return st.states[st.active]; };
   const want = (flow.path || []).filter(s => s.checkpoint).map(s => s.checkpoint);
@@ -150,6 +189,9 @@ if (!args.includes('--no-resize')) {
       if (row.from) {
         const mine = await page.evaluate(boxesOf, S[id].app);
         probs.push(...reflowProblems(mine, await freshScan(size, id), await freshScan(row.from, id)));
+        const shown = await page.evaluate(a => window.d1.shownSnap(a), S[id].app);
+        const want = await (await freshPage(size, id)).evaluate(a => window.d1.shownSnap(a), S[id].app);
+        if (bandOff(shown, want)) probs.push({ kind: 'arrival', what: `after the switch it shows ${shown}; opened directly at this size it shows ${want}` });
       }
       return probs;
     };
@@ -221,7 +263,7 @@ await b.close();
 const all = [...rows, ...live];
 all.forEach(sortOut);
 const nExempt = all.reduce((n, r) => n + r.exempt.length, 0);
-const kinds = ['clipped', 'overflow', 'stage', 'popup', 'reflow'];
+const kinds = ['clipped', 'overflow', 'stage', 'popup', 'reflow', 'arrival'];
 const table = sizeTable(all.map(r => ({ label: `${r.label} (${r.viewport} @${r.dpr})`, cells: [r.screens, ...kinds.map(k => r.problems.filter(p => p.kind === k).length), r.problems.length ? 'fail' : 'pass'] })), ['Screens', ...kinds, 'Result']);
 const failed = all.filter(r => r.problems.length);
 writeFileSync(join(OUT, 'report.json'), JSON.stringify({ pass: !failed.length && !errors.length, sizes: rows, live, errors, skipped: [...skipped], presets: PRESETS }, null, 1));
