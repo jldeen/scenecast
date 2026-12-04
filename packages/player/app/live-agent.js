@@ -115,17 +115,17 @@
   const readyKids = new Set(), kidWaits = new Map(); let kidSeq = 0;
   const visibleFrame = () => [...document.querySelectorAll('iframe')].filter(f => f.contentWindow && readyKids.has(f.contentWindow) && visible(f))
     .sort((a, b) => { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return rb.width * rb.height - ra.width * ra.height; })[0] || null;
-  async function inFrame(s, fast, timeout, last) {
+  async function inFrame(s, fast, timeout) {
     const t0 = Date.now(); let f;
     while (!(f = visibleFrame())) { if (Date.now() - t0 > timeout) throw new Error('no frame for ' + JSON.stringify(s)); await sleep(50); }
     const id = ++kidSeq, { frame, ...inner } = s;
     const done = new Promise((res, rej) => { kidWaits.set(id, { win: f.contentWindow, res, rej }); setTimeout(() => { if (kidWaits.delete(id)) rej(new Error('frame step timed out')); }, timeout + 5000 + (fast ? 0 : (inner.wait || 0) + (inner.type ? inner.type.length * (inner.ms ?? 28) * 4 : 0))); });
-    f.contentWindow.postMessage({ d1live: 'step', id, step: inner, fast, last }, '*');
+    f.contentWindow.postMessage({ d1live: 'step', id, step: inner, fast }, '*');
     return done;
   }
-  async function step(s, fast, last) {
+  async function step(s, fast) {
     const timeout = s.timeout || 10000;
-    if (s.frame) return inFrame(s, fast, timeout, last);
+    if (s.frame) return inFrame(s, fast, timeout);
     if (s.scrollTo !== undefined) { const el = await waitFor(s.scrollTo, timeout); el.scrollIntoView({ block: 'start', behavior: fast ? 'auto' : 'smooth' }); return sleep(fast ? 50 : 700); }
     if (s.set !== undefined) {
       const el = await waitFor(s.set, timeout);
@@ -161,7 +161,7 @@
       return;
     }
     const m = e.data;
-    if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast, m.last); if (m.fast) { await quiet(); if (m.last !== false) rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
+    if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
   // ⌥ keys belong to the player (⌥N, ⌥P, ⌥C, ⌥0…): Ctrl+Alt counts too, as on Windows.
   addEventListener('keydown', e => {
