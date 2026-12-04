@@ -45,6 +45,7 @@ export function startLive(demo, log = console) {
     const kid = spawn(argv[0], argv.slice(1), { cwd: demo.dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, SCENECAST_LIVE_AGENT: AGENT, REPLICA_EXIT_WITH_PARENT: '1' } });
     kid.stdout.on('data', d => process.stdout.write(`[${id}] ${d}`));
     kid.stderr.on('data', d => process.stderr.write(`[${id}] ${d}`));
+    kid.on('error', e => log.error(`live app ${id}: its backend didn't start (${e.message})`));
     kid.on('exit', code => { if (!stopping) log.error(`live app ${id}: its backend stopped (${code})`); });
     kids.push(kid);
     ready.set(id, (async () => { for (let i = 0; i < 200; i++) { if (await listening(cfg.port)) return true; await new Promise(r => setTimeout(r, 50)); } return false; })());
