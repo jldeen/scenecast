@@ -178,12 +178,59 @@
       for (const [id, w] of [...kidWaits]) { kidWaits.delete(id); w.rej(new Error('stopped')); }
       return;
     }
-    if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
+    if (m.d1live === 'step') chain = chain.then(async () => { if (held) await held.ready; }).then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
+  // A presenter key that's a dead key on her layout (⌥N is ˜ on a US Mac) brings a composition preventDefault can't stop:
+  // its character would land in the field she's in, or in the one the next step types into. Until the key comes up
+  // (60 ms at most) the field she's in lets go of focus, text arriving anywhere is turned away, and steps wait; then the
+  // field gets focus and its caret back. shell.js holdDeadKey does the same for captured apps.
+  let held = null;
+  const holdDeadKey = () => {
+    if (held) return;
+    let el = document.activeElement;
+    if (!el || el === document.body || !(el.isContentEditable || /^(INPUT|TEXTAREA)$/.test(el.tagName))) el = null;
+    const sel = getSelection(), range = el && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const at = el && 'selectionStart' in el ? [el.selectionStart, el.selectionEnd] : null;
+    if (el) el.blur();
+    let done;
+    const back = () => {
+      if (!held) return;
+      held = null; removeEventListener('keyup', back, true); clearTimeout(t);
+      if (el && el.isConnected && document.activeElement !== el) {
+        el.focus({ preventScroll: true });
+        try { if (at) el.setSelectionRange(at[0], at[1]); else if (range) { sel.removeAllRanges(); sel.addRange(range); } } catch (x) {}
+      }
+      done();
+    };
+    const t = setTimeout(back, 60);
+    held = { ready: new Promise(r => { done = r; }) };
+    addEventListener('keyup', back, true);
+  };
+  const turnAway = e => { if (!held || deleting) return; if (e.cancelable) e.preventDefault(); e.stopImmediatePropagation(); if (e.type === 'compositionstart' && e.target && e.target.blur) e.target.blur(); };
+  for (const type of ['beforeinput', 'compositionstart', 'compositionupdate', 'compositionend', 'keypress']) addEventListener(type, turnAway, true);
+  // Text that still lands while held (an IME commit puts the field back in focus and skips beforeinput) is taken out
+  // again: from a plain field directly, unseen by the page; from an editor (contenteditable) by deleting it, which the
+  // editor sees as a delete.
+  let deleting = false;
+  const takeBack = e => {
+    if (!held || deleting || !e.data || !/^insert(Text|CompositionText|FromComposition|ReplacementText)$/.test(e.inputType || '')) return;
+    const t = e.target, n = e.data.length;
+    if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) {
+      const p = t.selectionStart;
+      if (p >= n && t.value.slice(p - n, p) === e.data) { e.stopImmediatePropagation(); t.value = t.value.slice(0, p - n) + t.value.slice(p); t.setSelectionRange(p - n, p - n); }
+    } else if (t && t.isContentEditable) {
+      const sel = getSelection();
+      deleting = true;
+      try { for (let i = 0; i < n; i++) sel.modify('extend', 'backward', 'character'); if (sel.toString() === e.data) document.execCommand('delete'); else sel.collapseToEnd(); } finally { deleting = false; }
+    }
+    if (t && t.blur) t.blur();
+  };
+  document.addEventListener('input', takeBack, true);
   // ⌥ keys belong to the player (⌥N, ⌥P, ⌥C, ⌥0…): Ctrl+Alt counts too, as on Windows.
   addEventListener('keydown', e => {
     if (!e.altKey || e.metaKey || /^(Alt|Control|Shift|Meta)/.test(e.code)) return;
     e.preventDefault(); e.stopImmediatePropagation();
+    if (e.key === 'Dead' || e.isComposing) holdDeadKey();
     send({ d1live: 'key', code: e.code, key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey });
   }, true);
   const ready = () => send({ d1live: 'ready' });
