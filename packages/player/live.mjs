@@ -54,12 +54,20 @@ export function liveDataPaths(cfg, dir) {
   return [...out];
 }
 const scanner = has('checks') ? (await import(pathToFileURL(at('checks', 'secrets.mjs')).href)).scan : null;
+// A file is scanned alone (not its whole folder: the steps file sits in the demo folder, and the shell asks on every ⌥P),
+// and a file's result is kept while the file is unchanged.
+const scanned = new Map();
 export function liveSecrets(cfg, dir, scan = scanner) {
   if (!scan) return [];
   const found = [];
   for (const p of liveDataPaths(cfg, dir)) {
     const st = statSync(p);
-    for (const f of st.isDirectory() ? scan([p]) : scan([dirname(p)]).filter(x => x.file === relative(dirname(p), p).split(sep).join('/')))
+    const key = `${p}\0${st.size}\0${st.mtimeMs}`;
+    // Kept for a file only (a folder's time doesn't change when a file in it is edited).
+    const keep = scan === scanner && st.isFile();
+    const hits = (keep && scanned.get(key)) || scan([p]);
+    if (keep) { if (scanned.size > 64) scanned.clear(); scanned.set(key, hits); }
+    for (const f of hits)
       found.push({ file: relative(dir, st.isDirectory() ? join(p, f.file) : p).split(sep).join('/'), line: f.line, rule: f.rule });
   }
   return found;
