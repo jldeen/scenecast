@@ -224,9 +224,13 @@ export function targetsAfterEdits(flow) {
   const apply = (t, snap, esc = s => s) => { for (const e of compiled) { if (e.in && !(snap && e.in.includes(snap))) continue; t = t.replace(e.re, () => esc(e.to)); } return t; };
   // In a selector's quoted value, only the new words are escaped: its existing escapes stay as recorded.
   const inSel = (sel, snap) => sel.replace(/(=\s*)(["'])((?:\\.|(?!\2)[^\\])*)\2/g, (m, eq, q, v) => eq + q + apply(v, snap, s => s.replace(/\\/g, '\\\\').replace(new RegExp(q, 'g'), '\\' + q)) + q);
+  // A matcher object can be held in more than one place (a shared control, a pair): its words change once, on its
+  // own screen (the first place it's met), so a replacement holding the old words isn't applied twice.
+  const seen = new WeakSet();
   const fix = (step, snap) => {
     for (const k of ['click', 'hover', 'type', 'dblclick', 'enter', 'clear']) {
-      const c = step && step[k]; if (!c || typeof c !== 'object') continue;
+      const c = step && step[k]; if (!c || typeof c !== 'object' || seen.has(c)) continue;
+      seen.add(c);
       for (const f of ['text', 'textStarts', 'name', 'label']) if (typeof c[f] === 'string') c[f] = apply(c[f], snap);
       if (typeof c.sel === 'string') c.sel = inSel(c.sel, snap);
     }

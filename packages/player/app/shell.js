@@ -2408,7 +2408,7 @@ async function next(app) {
 // The app's real frontend, served by its own backend on another port, in the app's frame. Its step agent
 // (live-agent.js) does ⌥N's steps with real events and sends back the ⌥ keys pressed in it. ⌥P goes back a step by
 // loading the app cold again and doing the steps before it quickly, behind the frame she sees, then swapping.
-const liveInfo = offline ? {} : await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+const liveInfo = offline || new URLSearchParams(location.search).get('live') === '0' ? {} : await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
 let liveSeq = 0;
 const liveWaits = new Map();
 function appFrame(id) {
@@ -2464,7 +2464,8 @@ async function liveLoad(app, n) {
     f.src = /\/\/localhost:/.test(app.iframe.src) ? L.url.replace('//localhost:', '//127.0.0.1:') : L.url.replace('//127.0.0.1:', '//localhost:');
     await ready;
     let done = 0;
-    try { for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true); } catch (e) { note(e); }
+    // A step that fails throws to the cleanup below: the frame on screen stays, at its index.
+    for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true);
     if (L.gen !== my) { liveDrop(f.contentWindow); f.remove(); return; }
     const old = app.iframe;
     app.iframe = f;

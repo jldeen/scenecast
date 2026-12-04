@@ -55,8 +55,10 @@ if (ENGINE) MAP.push(['/demo/', join(demo.dir, ENGINE.dir || 'app')]);
 // Playwright trace viewer): any file type, byte ranges, and its service worker allowed at the prefix.
 const STATIC = Object.entries(demo.cfg.static || {}).map(([pre, dir]) => [pre, join(demo.dir, dir)]);
 for (const m of STATIC) MAP.push(m);
-// demo.json liveApps: apps shown live, their real frontend against a backend the demo brings (live.mjs).
-const LIVE = demo.cfg.liveApps ? startLive(demo) : null;
+// demo.json liveApps: apps shown live, their real frontend against a backend the demo brings (live.mjs). Never for a
+// demo someone shared (import marks it shared): its backend is a program from their file, so it plays its captures.
+if (demo.cfg.liveApps && demo.cfg.shared) console.log('live apps: not started for a shared demo; its captures play instead');
+const LIVE = demo.cfg.liveApps && !demo.cfg.shared ? startLive(demo) : null;
 
 // ---- the live flow and the edits not built in yet --------------------------------------------------------------
 const RELEASE = args.includes('--release');

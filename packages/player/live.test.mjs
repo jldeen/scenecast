@@ -29,7 +29,7 @@ test("a live app whose data holds a token isn't started, and the log names where
   const planted = 'Bearer ' + 'Zq7'.repeat(12);
   writeFileSync(join(dir, 'rec', 'backend.mjs'), 'process.exit(0)\n');
   writeFileSync(join(dir, 'rec', 'rec.jsonl'), JSON.stringify({ mcp: { headers: { Authorization: planted } } }) + '\n');
-  writeFileSync(join(dir, 'steps.json'), '[]');
+  writeFileSync(join(dir, 'steps.json'), '[{"wait":1}]');
   const cfg = { command: ['rec/backend.mjs', '{port}', 'rec/rec.jsonl'], port: 47699, steps: 'steps.json' };
   const found = liveSecrets(cfg, dir);
   assert.equal(found.length, 1);
@@ -39,7 +39,7 @@ test("a live app whose data holds a token isn't started, and the log names where
   assert.match(lines.join('\n'), /not started: the secret scan found 1/);
   assert.match(lines.join('\n'), /rec\/rec\.jsonl:1 bearer token/);
   assert.ok(!lines.join('\n').includes('Zq7Zq7'), 'no part of the token in the log');
-  assert.equal((await live.info()).app.ready, false);
+  assert.deepEqual((await live.info()).app, { url: 'http://127.0.0.1:47699/', ready: false, steps: [] }, 'no steps for an app the scan stopped');
   live.stop();
   for (const arg of ['--recording={dir}/rec/rec.jsonl', '{dir}'])
     assert.ok(liveSecrets({ command: ['{port}', arg], port: 47699 }, dir).some(f => f.file === 'rec/rec.jsonl'), arg);

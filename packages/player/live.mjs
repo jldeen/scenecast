@@ -96,9 +96,13 @@ export function startLive(demo, log = console) {
     count: apps.length,
     stop,
     // What the shell needs: each live app's address and steps (read again each time, so an edit shows on reload).
+    // Steps only for an app that started, and only while its steps file still passes the secret scan.
     async info() {
       const out = {};
-      for (const [id, cfg] of apps) out[id] = { url: liveUrl(cfg), ready: await ready.get(id), steps: readSteps(cfg, demo.dir) };
+      for (const [id, cfg] of apps) {
+        const r = await ready.get(id);
+        out[id] = { url: liveUrl(cfg), ready: r, steps: r && !liveSecrets({ steps: cfg.steps }, demo.dir).length ? readSteps(cfg, demo.dir) : [] };
+      }
       return out;
     },
   };

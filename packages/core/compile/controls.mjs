@@ -53,7 +53,7 @@ export function pairEquivalents(flow, { capture } = {}) {
     const has = (kind, pred) => on.some(t => t[kind] && pred(t[kind]));
     for (const t of on.filter(t => t.enter && goes(t))) {
       if (has('click', isSend)) continue;
-      const send = findSendFor(flow, st.app, t) || SEND;
+      const send = { ...(findSendFor(flow, st.app, t) || SEND) };
       // Only where the page has a Send button (a search box's Enter has none).
       if (capture && !HAS_SEND.test(capture(st.snap) || '')) continue;
       const { enter, ...rest } = t;
@@ -68,7 +68,7 @@ export function pairEquivalents(flow, { capture } = {}) {
     }
     // Escape → Close: CLOSE matches only inside an overlay. Close → Escape (escClose): the player presses it on
     // Escape only when that Close is inside the screen's open overlay (the capture has to say; the compiler can't).
-    if (st.esc && !has('click', isClose)) { on.push({ click: CLOSE, to: st.esc, scroll: 'keep', paired: 'esc' }); added.push(`${id}: Close → like Escape`); }
+    if (st.esc && !has('click', isClose)) { on.push({ click: { ...CLOSE }, to: st.esc, scroll: 'keep', paired: 'esc' }); added.push(`${id}: Close → like Escape`); }
     const close = !st.esc && on.find(t => t.click && isClose(t.click) && t.to && !t.scope);
     if (close) { st.escClose = { click: close.click, to: close.to }; added.push(`${id}: Escape → like Close`); }
     if (on.length) st.on = on;

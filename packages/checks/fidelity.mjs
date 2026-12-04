@@ -97,6 +97,9 @@ const REST = SPEED > 1 ? 250 : 900, AFTER = SPEED > 1 ? 180 : 400;
 // show as warnings, not failures.
 // replica-kit's wording is accepted too, so a demo from it keeps its list ("replica screen is dark").
 const known = msg => { const alt = msg.replace(/: replica screen reads (dark|light) /, ': replica screen is $1 '); return ((demo.cfg.checks || {}).known || []).some(k => msg.startsWith(k) || alt.startsWith(k)); };
+// Checks of the recorded path and its captured controls play every app from its captures (?live=0): a live app's
+// frame is another origin, which the shell can't read.
+const capture = u => { const x = new globalThis.URL(u); x.searchParams.set('live', '0'); return x.href; };
 const withSpeed = (u, sp) => { const x = new globalThis.URL(u); if (sp > 1) x.searchParams.set('speed', String(sp)); return x.href; };
 // A fresh replica page at a zoom (1 = the demo's viewport), with errors and off-site requests collected.
 async function open(z = 1, speed = SPEED) {
@@ -110,7 +113,7 @@ async function open(z = 1, speed = SPEED) {
   // Not Chrome's own notice about the captured page's aria-hidden (the product says the same live).
   page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
   page.on('request', r => { if (!/^(http:\/\/(127\.0\.0\.1|localhost)[:/]|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
-  await page.goto(withSpeed(URL, speed));
+  await page.goto(withSpeed(capture(URL), speed));
   await page.waitForFunction(() => window.d1 && window.d1.state.active);
   return page;
 }
@@ -258,7 +261,8 @@ try {
   tasks.push({ id: 'two-run', deps: [], run: async () => {
     // ---- two-run: the recorded path twice, identical, each step on the recorded state, no errors or network.
     if (!QUICK && (want('two-run') || want('light') || want('contact-sheet'))) {
-      const r = await node('checks/check.mjs', ['--demo', demo.dir, '--runs', '2', '--url', URL, '--speed', String(SPEED)]);
+      rmSync(join(demo.out, 'check', 'report.json'), { force: true });
+      const r = await node('checks/check.mjs', ['--demo', demo.dir, '--runs', '2', '--url', capture(URL), '--speed', String(SPEED)]);
       try { check = JSON.parse(readFileSync(join(demo.out, 'check', 'report.json'), 'utf8')); } catch (e) {}
       if (want('two-run')) {
         if (!check) add('two-run', 'Two runs, identical', 'fail', r.out.slice(-1500));
@@ -289,7 +293,7 @@ try {
         try {
           for (let k = 0; k < 150; k++) { try { if ((await fetch(`http://127.0.0.1:${port}/__replica/status`)).ok) break; } catch (e) {} await sleep(100); }
           rmSync(out, { recursive: true, force: true });
-          const r = await node('checks/check.mjs', ['--demo', dir, '--runs', '1', '--url', `http://127.0.0.1:${port}/`, '--speed', String(SPEED), '--out', out]);
+          const r = await node('checks/check.mjs', ['--demo', dir, '--runs', '1', '--url', capture(`http://127.0.0.1:${port}/`), '--speed', String(SPEED), '--out', out]);
           try { return JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')); } catch (e) { bad.push(`clone ${i + 1}: ${r.out.slice(-400)}`); return null; }
         } finally { srv.kill(); }
       }));
@@ -677,6 +681,7 @@ try {
     if (!want('walk')) return;
     const a = ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--jobs', String(JOBS)];
     if (QUICK) a.push(...(SCOPE.size ? ['--states', [...SCOPE].join(',')] : ['--parts', 'walk,composer']));
+    rmSync(join(demo.out, 'walk', 'report.json'), { force: true });
     const r = await node('checks/walk.mjs', [...a, ...MX]);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'walk', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('walk', 'Presenter walk (real mouse and keyboard)', 'fail', r.out.slice(-1500));
@@ -1238,6 +1243,7 @@ try {
       if (!(flow.hoverPages || []).length) add('hovers', 'Hover states', 'warn', 'no hover captures: run scenecast record side hovers on each screen with hover cards or tooltips');
       else {
         if (QUICK && !changedHovers.size) return;
+        rmSync(join(demo.out, 'hovers', 'report.json'), { force: true });
         const r = await node('checks/hover-check.mjs', ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--no-sheet', ...(QUICK ? ['--apps', [...changedHovers].join(',')] : []), ...MX]);
         let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'hovers', 'report.json'), 'utf8')); } catch (e) {}
         if (!rep) add('hovers', 'Hover states', 'fail', r.out.slice(-800));
@@ -1260,6 +1266,7 @@ try {
     if (!want('flash')) return;
     const a = ['--demo', demo.dir, '--url', URL, '--jobs', String(JOBS)];
     if (QUICK && SCOPE.size) a.push('--states', [...SCOPE].join(','));
+    rmSync(join(demo.out, 'flash', 'report.json'), { force: true });
     const r = await node('checks/flash-check.mjs', [...a, ...MX]);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'flash', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('flash', 'No flash on hover', 'fail', r.out.slice(-1500));
@@ -1274,6 +1281,7 @@ try {
     if (!want('layout')) return;
     const a = ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--jobs', String(JOBS), ...(MX.length ? MX : ['--matrix', 'stage']), ...(SKIP_APPS ? ['--skip-apps', SKIP_APPS] : [])];
     if (QUICK) { if (!(SCOPE && SCOPE.size)) return; a.splice(a.indexOf(MX.length ? MX[0] : '--matrix'), MX.length || 2, '--sizes', '1454x674@1.1,d3840x2160*2'); a.push('--states', [...SCOPE].join(','), '--no-resize'); }
+    rmSync(join(demo.out, 'layout', 'report.json'), { force: true });
     const r = await node('checks/layout-check.mjs', a);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'layout', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('layout', 'Every window size and zoom', 'fail', r.out.slice(-1500));
@@ -1286,6 +1294,7 @@ try {
     if (!want('cards')) return;
     const a = ['--demo', demo.dir, '--url', URL];
     if (QUICK && SCOPE.size) a.push('--states', [...SCOPE].join(','));
+    rmSync(join(demo.out, 'cards', 'report.json'), { force: true });
     const r = await node('checks/card-check.mjs', a);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'cards', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('cards', 'Cards show whole', 'fail', r.out.slice(-1500));
