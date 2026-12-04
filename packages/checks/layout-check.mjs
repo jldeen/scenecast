@@ -9,6 +9,9 @@
 // screen) and back, with a popup open across the switch where the screen has one. After each switch, the screen and
 // the next steps are checked as above, and every large box (cards, the map, tables, the composer) against the same
 // screen opened fresh at that size: a box that kept its old size didn't reflow.
+// Exemptions (demo.json layout.exempt, each with a reason): { state, reason } skips that screen (a silent one nothing
+// reaches); { state?, kind?, what?, reason } lists matching problems as exempt instead of failing (what: a substring,
+// e.g. a carousel's hidden card).
 // Writes .out/layout/report.json, the per-size table (table.md), and with --shot-each a picture of each matching
 // element on that screen at each size (shots/<size>/).
 import { chromium } from 'playwright-core';
@@ -40,7 +43,11 @@ const sizes = matrixOf(args, VP.dpr || 1) || matrixOf(['--matrix', 'stage'], VP.
 const base = { label: `${VP.width}×${VP.height} (recorded)`, width: VP.width, height: VP.height, dpr: VP.dpr || 1, zoom: 1 };
 const flow = await bundleFlow(URL0);
 const S = flow.states;
-const wanted = id => S[id] && S[id].app && !S[id].fallback && (!APPS.length || APPS.includes(S[id].app)) && !SKIP.includes(S[id].app);
+const EXEMPT = ((demo.cfg.layout || {}).exempt || []).filter(e => e && (e.state || e.kind || e.what));
+const skipped = new Set(EXEMPT.filter(e => e.state && !e.kind && !e.what).map(e => e.state));
+const exemptWhy = p => { for (const e of EXEMPT) { if (e.state && e.state !== p.state) continue; if (e.kind && e.kind !== p.kind) continue; if (e.what && !String(p.what || '').includes(e.what)) continue; return e.reason || 'listed in demo.json layout.exempt'; } return null; };
+const sortOut = r => { const keep = []; r.exempt = r.exempt || []; for (const p of r.problems) { const why = exemptWhy(p); if (why) r.exempt.push({ ...p, exempt: why }); else keep.push(p); } r.problems = keep; };
+const wanted = id => S[id] && S[id].app && !S[id].fallback && !skipped.has(id) && (!APPS.length || APPS.includes(S[id].app)) && !SKIP.includes(S[id].app);
 const visit = (STATES.length ? STATES : Object.keys(S)).filter(wanted);
 rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
 
@@ -203,12 +210,15 @@ if (!args.includes('--no-resize')) {
 await b.close();
 
 const all = [...rows, ...live];
+all.forEach(sortOut);
+const nExempt = all.reduce((n, r) => n + r.exempt.length, 0);
 const kinds = ['clipped', 'overflow', 'stage', 'popup', 'reflow'];
 const table = sizeTable(all.map(r => ({ label: `${r.label} (${r.viewport} @${r.dpr})`, cells: [r.screens, ...kinds.map(k => r.problems.filter(p => p.kind === k).length), r.problems.length ? 'fail' : 'pass'] })), ['Screens', ...kinds, 'Result']);
 const failed = all.filter(r => r.problems.length);
-writeFileSync(join(OUT, 'report.json'), JSON.stringify({ pass: !failed.length && !errors.length, sizes: rows, live, errors, presets: PRESETS }, null, 1));
+writeFileSync(join(OUT, 'report.json'), JSON.stringify({ pass: !failed.length && !errors.length, sizes: rows, live, errors, skipped: [...skipped], presets: PRESETS }, null, 1));
 writeFileSync(join(OUT, 'table.md'), table + '\n');
 console.log('\n' + table);
+if (skipped.size || nExempt) console.log(`\nExempt (demo.json layout.exempt, not failed): ${skipped.size} screen(s) skipped${skipped.size ? ` (${[...skipped].join(', ')})` : ''}, ${nExempt} problem(s) listed in report.json`);
 for (const r of failed) {
   console.log(`\n${r.label}:`);
   const seen = new Set();
