@@ -42,6 +42,10 @@ running, Fix starts it; an app on a sign-in page fails with **Sign in again** (`
 fix that needs the presenter.
 | app *id* | Its tab is open and on its start screen (`start` in the app's settings). Its theme is said; with `preflight.theme` in `demo.json` (`"light"` or `"dark"`), a tab in the other theme fails | Opens a missing tab; reloads one that's off its start screen, or runs `preflight.prep` (the demo's own script) instead; a tab in the wrong theme needs its app set to that theme by hand (not System) |
 | reset | With `preflight.reset` in `demo.json`: the demo's own check that everything is as the show starts | Runs `preflight.resetFix` (the demo's reset), then the check again |
+| os | macOS or Windows, and on a Mac the keyboard layout (a US one types ˜ for ⌥N; the player takes ⌥N first, so it's only said). With `preflight.os`, the other computer fails | Record on the computer the demo is made on |
+| azure | With `preflight.azure` in `demo.json`: the Azure CLI's user and subscription (`az account show`) | Says the `az login` or `az account set --subscription …` to run; never runs it |
+| ports | The demo's port, the receiver's (when it isn't answering) and each live app's `port` and `ports`: free, or held by a process of this demo's folder | Names the process holding it (pid and command, from `lsof` on a Mac and PowerShell on Windows): quit it, or pick another port |
+| live *id* | Each `liveApps` entry: its script and the files its command names by path (`{dir}/…`, `./…`, absolute) are there, its `env` keys are set (environment or `.env`), its `lockFile` isn't left from a run that ended | Says which file or key, and what to do |
 | dock | macOS: where the Dock is and whether it hides. Never a failure | An app that bounces for attention peeks out of a hidden Dock into a full-screen recording: bring it to the front once |
 
 When everything is set it takes a few seconds (the selftest: 0.7 s). `--check` only checks; `--json` prints the

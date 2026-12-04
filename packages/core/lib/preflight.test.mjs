@@ -121,3 +121,60 @@ test('reset: the demo\'s check; when it fails, its reset runs and the check agai
   const none = await checkReset({ reset: 'r.js' }, fake([{ ok: false }]), true);
   assert.match(none.detail, /run the demo's reset/);
 });
+
+test('os: the demo\'s computer, else just said; a US layout\'s dead ⌥N is a note, not a failure', async () => {
+  const { judgeOs } = await import('./preflight-setup.mjs');
+  assert.deepEqual(judgeOs('windows', 'darwin', 'com.apple.keylayout.US'), { status: 'fail', detail: 'this demo is made on Windows, and this is macOS: record it on a Windows PC' });
+  const us = judgeOs('macos', 'darwin', 'com.apple.keylayout.US');
+  assert.equal(us.status, 'ok'); assert.match(us.detail, /^macOS, keyboard US: ⌥N is a dead key/);
+  assert.deepEqual(judgeOs(undefined, 'darwin', 'com.apple.keylayout.German'), { status: 'ok', detail: 'macOS, keyboard German' });
+  assert.deepEqual(judgeOs(undefined, 'win32', ''), { status: 'ok', detail: 'Windows' });
+});
+
+test('azure: the declared user and subscription, and the exact command when they don\'t match (never run)', async () => {
+  const { judgeAzure } = await import('./preflight-setup.mjs');
+  const account = { name: 'Contoso Dev', id: '1111', user: { name: 'jessica@contoso.com' } };
+  assert.equal(judgeAzure({ user: 'Jessica@contoso.com', subscription: '1111' }, { account }).status, 'ok');
+  assert.equal(judgeAzure({ subscription: 'contoso dev' }, { account }).status, 'ok');
+  assert.equal(judgeAzure({ subscription: 'Contoso Demo' }, { account }).detail, 'the Azure CLI is on subscription "Contoso Dev" (1111); this demo needs "Contoso Demo": run az account set --subscription "Contoso Demo"');
+  assert.match(judgeAzure({ user: 'demo@fabrikam.com' }, { account }).detail, /signed in as jessica@contoso\.com; this demo needs demo@fabrikam\.com: run az login/);
+  assert.match(judgeAzure({ user: 'x' }, { missing: true }).detail, /isn't installed/);
+  assert.equal(judgeAzure({ user: 'x' }, { error: "ERROR: Please run 'az login' to setup account." }).detail, "the Azure CLI isn't signed in: run az login");
+});
+
+test('ports: the demo\'s, its receiver\'s and each live app\'s; a holder is named unless it\'s this demo\'s', async () => {
+  const { demoPorts, parseLsof, parseHolders, judgePorts } = await import('./preflight-setup.mjs');
+  const cfg = { port: 4620, receiverPort: 47621, liveApps: { chat: { port: 4731, ports: [4732] } } };
+  assert.deepEqual(demoPorts(cfg).map(n => n.port), [4620, 47621, 4731, 4732]);
+  assert.deepEqual(demoPorts(cfg, { receiver: false }).map(n => n.port), [4620, 4731, 4732]);
+  assert.deepEqual(parseLsof('p501\nf12\nn*:4731\nf13\nn[::1]:4731\np502\nf5\nn127.0.0.1:4732\n'), { 4731: 501, 4732: 502 });
+  assert.deepEqual(parseHolders('4731 7100 "C:\\node.exe" C:\\demos\\d1\\backend.mjs 4731\r\n4732 7200 python  -m http.server\r\n'), { 4731: { pid: 7100, command: '"C:\\node.exe" C:\\demos\\d1\\backend.mjs 4731' }, 4732: { pid: 7200, command: 'python  -m http.server' } });
+  const needs = demoPorts(cfg);
+  assert.equal(judgePorts(needs, [], {}, '/d1').status, 'ok');
+  assert.equal(judgePorts(needs, [4731], { 4731: { pid: 9, command: 'node /D1/backend.mjs' } }, '/d1').status, 'ok');
+  assert.equal(judgePorts(needs, [4731], { 4731: { pid: 9, command: 'node stunt serve --demo /d10' } }, '/d1').status, 'fail');
+  const held = judgePorts(needs, [4732, 4620], { 4732: { pid: 9, command: 'python -m http.server' } }, '/d1');
+  assert.equal(held.status, 'fail');
+  assert.equal(held.detail, '4620 (the replica) is in use (couldn\u2019t tell by what); 4732 (live app chat) is in use by pid 9 (python -m http.server): quit it, or give the demo another port in demo.json');
+});
+
+test('live apps: the command\'s files, the declared env keys (environment or .env), a stale lock file', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { judgeLiveApp } = await import('./preflight-setup.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'sc-live-'));
+  mkdirSync(join(dir, 'replay'));
+  writeFileSync(join(dir, 'backend.mjs'), '');
+  const a = { command: ['backend.mjs', '{port}', '--speed=2', '{dir}/replay/rec.jsonl', 'http://x/y', '@azure/static-web-apps-cli', 'mcr.microsoft.com/azure-sql-edge'], port: 4731, env: ['FOUNDRY_PROJECT_ENDPOINT'], lockFile: 'replay/app.pid' };
+  assert.match(judgeLiveApp('chat', a, dir, {}).detail, /file .*rec\.jsonl isn't there: put it back, or fix liveApps\.chat\.command/);
+  writeFileSync(join(dir, 'replay', 'rec.jsonl'), '');
+  assert.match(judgeLiveApp('chat', a, dir, {}).detail, /^FOUNDRY_PROJECT_ENDPOINT not set: add it to .*\.env/);
+  assert.equal(judgeLiveApp('chat', a, dir, { FOUNDRY_PROJECT_ENDPOINT: 'https://e' }).status, 'ok');
+  writeFileSync(join(dir, '.env'), '# keys\nFOUNDRY_PROJECT_ENDPOINT=https://e\nEMPTY=\n');
+  assert.equal(judgeLiveApp('chat', a, dir, {}).status, 'ok');
+  assert.match(judgeLiveApp('chat', { ...a, env: ['EMPTY'] }, dir, {}).detail, /^EMPTY not set/);
+  writeFileSync(join(dir, 'replay', 'app.pid'), '4242\n');
+  assert.match(judgeLiveApp('chat', a, dir, {}, () => false).detail, /app\.pid is left from a run that ended \(pid 4242 isn't running\): delete it$/);
+  assert.equal(judgeLiveApp('chat', a, dir, {}, () => true).status, 'ok');
+});
