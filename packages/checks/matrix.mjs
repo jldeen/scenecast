@@ -82,7 +82,7 @@ export async function runPerSize(script, args, sizes, { outBase, jobs = 2 } = {}
   const one = async () => {
     while (next < sizes.length) {
       const s = sizes[next++];
-      const dir = join(outBase, 'sizes', specOf(s).replace(/[^\w.@*-]+/g, '_'));
+      const dir = join(outBase, 'sizes', specOf(s).replace(/[^\w.@-]+/g, '_'));
       const r = await new Promise(res => {
         const p = spawn(process.execPath, [script, ...rest, '--size', specOf(s)], { env: { ...process.env, REPLICA_OUT: dir }, stdio: ['ignore', 'pipe', 'pipe'] });
         let o = ''; p.stdout.on('data', d => o += d); p.stderr.on('data', d => o += d);
