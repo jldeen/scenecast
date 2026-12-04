@@ -113,7 +113,7 @@
     const t0 = Date.now(); let f;
     while (!(f = visibleFrame())) { if (Date.now() - t0 > timeout) throw new Error('no frame for ' + JSON.stringify(s)); await sleep(50); }
     const id = ++kidSeq, { frame, ...inner } = s;
-    const done = new Promise((res, rej) => { kidWaits.set(id, { win: f.contentWindow, res, rej }); setTimeout(() => { if (kidWaits.delete(id)) rej(new Error('frame step timed out')); }, timeout + 5000); });
+    const done = new Promise((res, rej) => { kidWaits.set(id, { win: f.contentWindow, res, rej }); setTimeout(() => { if (kidWaits.delete(id)) rej(new Error('frame step timed out')); }, timeout + 5000 + (fast ? 0 : (inner.wait || 0) + (inner.type ? inner.type.length * (inner.ms ?? 28) * 4 : 0))); });
     f.contentWindow.postMessage({ d1live: 'step', id, step: inner, fast }, '*');
     return done;
   }
@@ -148,8 +148,9 @@
     if (!e.data || !e.data.d1live) return;
     if (e.source !== parent) {
       const m = e.data;
-      if (m.d1live === 'ready') readyKids.add(e.source);
-      else if (m.d1live === 'key') send(m);
+      // Only this document's own frames that run the agent: nothing else can step the player.
+      if (m.d1live === 'ready') { if ([...document.querySelectorAll('iframe')].some(f => f.contentWindow === e.source)) readyKids.add(e.source); }
+      else if (m.d1live === 'key') { if (readyKids.has(e.source)) send(m); }
       else if (m.d1live === 'done') { const w = kidWaits.get(m.id); if (w && w.win === e.source) { kidWaits.delete(m.id); m.ok ? w.res() : w.rej(new Error(m.error)); } }
       return;
     }
