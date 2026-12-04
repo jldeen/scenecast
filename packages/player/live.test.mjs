@@ -41,4 +41,6 @@ test("a live app whose data holds a token isn't started, and the log names where
   assert.ok(!lines.join('\n').includes('Zq7Zq7'), 'no part of the token in the log');
   assert.equal((await live.info()).app.ready, false);
   live.stop();
+  for (const arg of ['--recording={dir}/rec/rec.jsonl', '{dir}'])
+    assert.ok(liveSecrets({ command: ['{port}', arg], port: 47699 }, dir).some(f => f.file === 'rec/rec.jsonl'), arg);
 });

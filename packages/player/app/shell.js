@@ -1844,7 +1844,7 @@ function applyLayout(app) {
     if (act === 'wait') {
       // Loading: d1.idle waits for it (app.bandWait), so a check doesn't read the screen before its band is in.
       const st = app.state, w = app.bandWait || (app.bandWait = new Set());
-      if (!w.has(want)) { w.add(want); Promise.all([ensureParsed(want), snapViewport(want)]).catch(note).finally(() => { w.delete(want); if (app.state === st) queueLayout(app); }); }
+      if (!w.has(want)) { w.add(want); Promise.all([ensureParsed(want), snapViewport(want)]).then(() => { if (app.state === st) queueLayout(app); }, note).finally(() => w.delete(want)); }
       continue;
     }
     const src = parsedSync(want || S[app.state].snap);
@@ -2427,7 +2427,7 @@ const liveWait = (win, key, ms) => new Promise((res, rej) => {
 const liveDrop = win => { for (const w of [...liveWaits.values()]) if (w.win === win) w.fail(new Error('live app: frame replaced')); };
 function liveStep(win, step, fast) {
   const id = ++liveSeq;
-  const p = liveWait(win, 'done' + id, (step.timeout || 10000) + 15000);
+  const p = liveWait(win, 'done' + id, (step.timeout || 10000) + 15000 + (fast ? 0 : (step.wait || 0) + (step.type ? step.type.length * (step.ms ?? 28) * 4 : 0)));
   win.postMessage({ d1live: 'step', id, step, fast }, '*');
   return p.then(m => { if (!m.ok) throw new Error(m.error); });
 }
@@ -2496,7 +2496,7 @@ for (const a of flow.apps) {
   stage.appendChild(f);
   apps[a.id] = { id: a.id, iframe: f, state: null };
   const li = liveInfo[a.id];
-  if (li) apps[a.id].live = { url: li.url, steps: li.steps || [], index: 0, gen: 0, busy: 0, buffer: null };
+  if (li && li.ready) apps[a.id].live = { url: li.url, steps: li.steps || [], index: 0, gen: 0, busy: 0, buffer: null };
 }
 // Each module's default export gets this API: on('key' | 'activate' | 'jump', fn) (a key hook returns true to take
 // the key), expose(name, value) (on window.d1, for the checks), and the stage, apps and step groups.

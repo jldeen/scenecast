@@ -41,11 +41,12 @@ export function readSteps(cfg, dir) {
 // The demo folder's files and folders a live app uses: its command's arguments inside the demo folder (a file's whole
 // folder, as a recording sits beside its parts) and its steps file. The app's own frontend (outside it) isn't data.
 export function liveDataPaths(cfg, dir) {
-  const inside = p => { const r = relative(dir, p); return r && !r.startsWith('..') && !isAbsolute(r); };
+  const inside = p => { const r = relative(dir, p); return !r.startsWith('..') && !isAbsolute(r); };
   const out = new Set();
   let argv = [];
   try { argv = liveCommand(cfg, dir, 'node'); } catch (e) {}
-  for (const a of argv.slice(1)) {
+  for (let a of argv.slice(1)) {
+    if (/^-[^=]*=/.test(a)) { a = a.slice(a.indexOf('=') + 1); if (!isAbsolute(a)) a = join(dir, a); }
     if (typeof a !== 'string' || !isAbsolute(a) || !existsSync(a) || !inside(a)) continue;
     const st = statSync(a); out.add(st.isDirectory() ? a : dirname(a) === dir ? a : dirname(a));
   }
