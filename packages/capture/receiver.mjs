@@ -25,7 +25,8 @@ const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
 // same text the snapshots that use it hold.
 // What it made is kept in the raw folder's .scrub-made.json, so the build's leak scans know those values.
 // The record so far is known: a value it holds was made by a scrub, so it's left as it is when it comes again.
-const MADE = { made: new Set(), known: new Set((() => { try { const v = JSON.parse(readFileSync(join(RAW, MADE_FILE), 'utf8')); return Array.isArray(v) ? v : []; } catch (e) { return []; } })()) }; let madeSaved = 0;
+const knownIn = raw => { try { const v = JSON.parse(readFileSync(join(raw, MADE_FILE), 'utf8')); return new Set(Array.isArray(v) ? v : []); } catch (e) { return new Set(); } };
+const MADE = { made: new Set(), known: knownIn(RAW) }; let madeSaved = 0;
 // Counted as saved only once written: a write that fails is tried again with the next.
 const clean = s => {
   const t = scrubSecrets(String(s), MADE);
@@ -50,7 +51,7 @@ function follow() {
   cfgAt = at;
   let raw; try { raw = loadDemo(demo.dir).raw; } catch (e) { return; }
   if (raw === RAW) return;
-  RAW = raw; MADE.made = new Set(); madeSaved = 0;
+  RAW = raw; MADE.made = new Set(); MADE.known = knownIn(RAW); madeSaved = 0;
   for (const d of ['snaps', 'streams', 'shots', 'blobs']) mkdirSync(join(RAW, d), { recursive: true });
   URLS = join(RAW, 'urls.json');
   urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};

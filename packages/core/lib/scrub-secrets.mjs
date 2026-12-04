@@ -10,17 +10,18 @@
 // A value already neutral is left only when this scrub made it or `stats.known` (a tree's record) says a scrub did:
 // looking neutral proves nothing.
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { neutral } from './redact.mjs';
 
 // The last part of a field's name: OPENAI_API_KEY, x-api-key, clientSecret, GITHUB_TOKEN, Authorization.
 const FIELD = String.raw`[A-Za-z0-9_.-]{0,64}?(?:authorization|api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key|client[-_]?secret|secret|password|passwd|token|credentials?)`;
 // "field": "value" in JSON (up to eight levels of escaping, bounded so a long run of backslashes stays linear; an
-// escaped slash stays part of the value: neutral() keeps the backslash and the slash), and the same in an HTML attribute (&quot;). A value with a space is a
+// escaped character stays part of the value: neutral() keeps the backslash and the character, so a quoted value is
+// changed whole up to its closing quote), and the same in an HTML attribute (&quot;). A value with a space is a
 // sentence, not a credential.
 const Q = String.raw`(?:\\{0,8}"|&quot;)`;
-const FIELDS = new RegExp(String.raw`(${Q}(${FIELD})${Q}\s{0,8}:\s{0,8}${Q})((?:Bearer|Basic|Token)\s{1,8})?((?:[^"\\\s&]|&(?!quot;)|\\{1,8}/){8,})`, 'gi');
+const FIELDS = new RegExp(String.raw`(${Q}(${FIELD})${Q}\s{0,8}:\s{0,8}${Q})((?:Bearer|Basic|Token)\s{1,8})?((?:[^"\\\s&]|&(?!quot;)|\\{1,8}[^"\\\s]){8,})`, 'gi');
 // A placeholder someone wrote, not a value: ${API_KEY}, {{token}}, <your-key>, %TOKEN%, ********, or an address.
 const PLACEHOLDER = /^(?:\$|\{|<|%|[*xX•]+$|https?:|\/)/;
 // A password or secret is one unless it's a plain word (a label: "Password", "Passwort"). Any other credential has a
@@ -57,29 +58,36 @@ const credential = (head, v) => /^basic/i.test(head) ? /^[\x20-\x7e]+:[\x20-\x7e
 
 const HEX = '0123456789ABCDEF';
 // The whole value that starts at `i`, as the build's scans read it (stuntdouble-build scrub.rs whole_at, the same
-// rule): in quotes, up to the closing quote; otherwise also up to a quote, `&`, `,`, `;` or a closing bracket. Never
-// past a space, `<`, `>`, `&quot;` or a backslash, except an escaped slash (`\/`, `\\/`), which is part of it.
+// rule): in quotes, up to the closing quote, escaped characters in it; otherwise also up to a quote, `&`, `#`, `,`, `;`
+// or a closing bracket, and a backslash ends it unless it escapes a slash (`\/`). Never past a space, `<`, `>` or
+// `&quot;`.
 export function wholeAt(text, i) {
   const quoted = text[i - 1] === '"' || text.slice(Math.max(0, i - 6), i) === '&quot;';
   let j = i;
   while (j < text.length) {
     const c = text[j];
-    if (c === '\\') { const m = /^\\{1,8}\//.exec(text.slice(j, j + 10)); if (!m) break; j += m[0].length; continue; }
+    if (c === '\\') {
+      // Up to eight backslashes and the character they escape: in quotes any but a quote (that ends it) or a space;
+      // otherwise only a slash.
+      const m = /^\\{1,8}([^"\\\s])/.exec(text.slice(j, j + 10));
+      if (!m || (!quoted && m[1] !== '/')) break;
+      j += m[0].length; continue;
+    }
     if (/\s/.test(c) || c === '"' || c === '<' || c === '>' || text.startsWith('&quot;', j)) break;
-    if (!quoted && ",;)]}'&".includes(c)) break;
+    if (!quoted && ",;)]}'&#".includes(c)) break;
     j++;
   }
   return text.slice(i, j);
 }
-// A value at each level of decoding its escaped slashes: a JSON decode halves a run of backslashes before a slash
-// (\\\\/ → \\/ → /). stuntdouble-build scrub.rs slash_levels is the same.
-const slashLevels = v => { const out = [v]; while (/\\\//.test(v)) { v = v.replace(/(\\+)\//g, (m, b) => '\\'.repeat(b.length >> 1) + '/'); out.push(v); } return out; };
+// A value at each level of decoding it as a JSON string (\\\\/ → \\/ → /, \\\\q → \\q): what the build reads in a JSON
+// string at each depth. stuntdouble-build scrub.rs json_levels is the same.
+const jsonLevels = v => { const out = [v]; while (v.includes('\\')) { let d; try { d = JSON.parse('"' + v + '"'); } catch (e) { break; } if (d === v) break; out.push(v = d); } return out; };
 
 export function scrubSecrets(text, stats) {
   if (typeof text !== 'string' || !text) return text;
   const outs = new Set();
   const swap = v => {
-    if (!v || (stats && ((stats.made && stats.made.has(v)) || (stats.known && stats.known.has(v))))) return v;
+    if (!v || outs.has(v) || (stats && ((stats.made && stats.made.has(v)) || (stats.known && stats.known.has(v))))) return v;
     // neutral() keeps %HH as it is: the bytes a value encodes that way are swapped first, so none of them is left.
     const h = createHash('sha256').update('scrub-secrets-pct\0' + v).digest(); let i = 0;
     let out = neutral(v.replace(/%[0-9A-Fa-f]{2}/g, () => '%' + HEX[h[i % 32] >> 4] + HEX[h[i++ % 32] & 15]));
@@ -97,10 +105,10 @@ export function scrubSecrets(text, stats) {
   for (const re of FORMATS) t = t.replace(re, swap);
   for (const re of SCHEME) t = t.replace(re, (m, head, v) => head + (credential(head, v) ? swap(v) : v));
   t = t.replace(FIELDS, (m, head, name, scheme, v) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v) : v));
-  // Each value made is recorded as made (and at each level of its escaped slashes decoded, as a JSON string reads): the build's scans
+  // Each value made is recorded as made (and at each level of decoding it as a JSON string, as the build reads one): the build's scans
   // pass over a credential only when its whole value (wholeAt) is one of these, so nothing a scrub didn't change is ever
   // vouched for, and a value that runs on past one made is reported.
-  if (stats && outs.size) { const made = (stats.made ||= new Set()); for (const o of outs) for (const v of slashLevels(o)) made.add(v); }
+  if (stats && outs.size) { const made = (stats.made ||= new Set()); for (const o of outs) for (const v of jsonLevels(o)) made.add(v); }
   return t;
 }
 
@@ -122,5 +130,6 @@ export function recordMade(dir, stats) {
   let had = []; try { had = JSON.parse(readFileSync(f, 'utf8')); } catch (e) {}
   const all = [...new Set([...(Array.isArray(had) ? had : []), ...made])].sort();
   // Written beside it and moved into place: a write cut short never leaves a broken record (older captures need it).
-  if (all.length !== had.length) { const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(all, null, 2) + '\n'); renameSync(tmp, f); }
+  // Beside the folder, not in it: a build walking the folder never meets a file that's about to vanish.
+  if (all.length !== had.length) { const tmp = `${resolve(dir)}.scrub-made.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(all, null, 2) + '\n'); renameSync(tmp, f); }
 }

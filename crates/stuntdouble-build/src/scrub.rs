@@ -881,8 +881,8 @@ thread_local! {
 }
 
 /// The whole value that starts at `start`, the same rule as scrub-secrets.mjs `wholeAt`: in quotes, up to the closing
-/// quote; otherwise also up to a quote, `&`, `,`, `;` or a closing bracket. Never past a space, `<`, `>`, `&quot;` or a
-/// backslash, except an escaped slash (`\/`, up to eight backslashes), which is part of it.
+/// quote, escaped characters in it; otherwise also up to a quote, `&`, `#`, `,`, `;` or a closing bracket, and a
+/// backslash ends it unless it escapes a slash (`\/`). Never past a space, `<`, `>` or `&quot;`.
 pub fn whole_at(text: &str, start: usize) -> &str {
     let before = &text[..start];
     let quoted = before.ends_with('"') || before.ends_with("&quot;");
@@ -891,22 +891,27 @@ pub fn whole_at(text: &str, start: usize) -> &str {
     while j < b.len() {
         let c = b[j];
         if c == b'\\' {
+            // Up to eight backslashes and the character they escape: in quotes any but a quote or a space (the
+            // character may be more than one byte); otherwise only a slash.
             let n = b[j..].iter().take(9).take_while(|&&x| x == b'\\').count();
-            if n <= 8 && b.get(j + n) == Some(&b'/') {
-                j += n + 1;
-                continue;
+            let next = text[j + n..].chars().next();
+            match next {
+                Some(e) if n <= 8 && e != '"' && !e.is_whitespace() && (quoted || e == '/') => {
+                    j += n + e.len_utf8();
+                    continue;
+                }
+                _ => break,
             }
-            break;
         }
         if c.is_ascii_whitespace()
             || c == b'"'
             || c == b'<'
             || c == b'>'
-            || text[j..].starts_with("&quot;")
+            || b[j..].starts_with(b"&quot;")
         {
             break;
         }
-        if !quoted && b",;)]}'&".contains(&c) {
+        if !quoted && b",;)]}'&#".contains(&c) {
             break;
         }
         j += 1;
@@ -993,7 +998,7 @@ fn scrub_text_with(
                 };
                 next.push_str(&value[..keep]);
                 let n = crate::redact::neutral(&value[keep..]);
-                for v in slash_levels(&n) {
+                for v in json_levels(&n) {
                     remember_made(&value[keep..], &v);
                 }
                 next.push_str(&n);
@@ -1016,27 +1021,19 @@ fn scrub_text_with(
     (output, findings)
 }
 
-/// A value at each level of decoding its escaped slashes: a JSON decode halves a run of backslashes before a slash
-/// (`\\\\/` → `\\/` → `/`). scrub-secrets.mjs `slashLevels` is the same.
-fn slash_levels(v: &str) -> Vec<String> {
+/// A value at each level of decoding it as a JSON string (`\\\\/` → `\\/` → `/`): what a scan reads in a JSON string
+/// at each depth. scrub-secrets.mjs `jsonLevels` is the same.
+fn json_levels(v: &str) -> Vec<String> {
     let mut out = vec![v.to_owned()];
     let mut cur = v.to_owned();
-    while cur.contains("\\/") {
-        let mut next = String::with_capacity(cur.len());
-        let mut run = 0;
-        for c in cur.chars() {
-            if c == '\\' {
-                run += 1;
-                continue;
+    while cur.contains('\\') {
+        match serde_json::from_str::<String>(&format!("\"{cur}\"")) {
+            Ok(d) if d != cur => {
+                cur = d;
+                out.push(cur.clone());
             }
-            let keep = if c == '/' { run / 2 } else { run };
-            next.extend(std::iter::repeat_n('\\', keep));
-            run = 0;
-            next.push(c);
+            _ => break,
         }
-        next.extend(std::iter::repeat_n('\\', run));
-        cur = next;
-        out.push(cur.clone());
     }
     out
 }
@@ -1217,7 +1214,7 @@ mod tests {
         // Written with an escaped slash two levels deep: recorded at each level, as scrub-secrets.mjs records it.
         let e = crate::redact::neutral(r"Ab3Xk9Qz7L\\/Zk4Wq8Ny2");
         let mut record = vec![w.clone(), q.clone()];
-        record.extend(slash_levels(&e));
+        record.extend(json_levels(&e));
         fs::write(raw.join(MADE_FILE), serde_json::to_string(&record).unwrap()).unwrap();
         let scan = |name: &str, body: String| {
             let f = raw.join("snaps").join(name);
@@ -1239,6 +1236,24 @@ mod tests {
         assert!(
             !scan("e.json", format!(r#"{{"api_key":"{e}"}}"#)),
             "an escaped slash, decoded or not"
+        );
+        assert!(
+            !scan(
+                "f.html",
+                format!(r#"<img src="https://cdn.example/a.png?sv=1&sig={w}#icon">"#)
+            ),
+            "a URL's fragment isn't part of it"
+        );
+        assert!(
+            scan("g.html", format!("<p>password = {w}\u{1F600}</p>")),
+            "read on into a character of several bytes, without a panic"
+        );
+        assert!(
+            scan(
+                "h.html",
+                format!(r#"<pre>{{"password":"{w}\\q7Zp9Kk"}}</pre>"#)
+            ),
+            "in quoted page text, past an escaped backslash"
         );
         assert!(
             scan("c.html", format!("<p>password = {w}!q7Zp9Kk</p>")),

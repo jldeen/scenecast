@@ -61,6 +61,20 @@ test('the same input always gives the same text, and a second pass that knows wh
   assert.equal(again.count || 0, 0);
 });
 
+test('a quoted value is changed whole, past an escaped character in it, and each JSON depth of it is recorded', () => {
+  const pw = 'Ab3Xk9Qz' + '\\\\' + 'q7Lm2Pw5';
+  const st = {}; const out = scrubSecrets(`<pre>{"password":"${pw}"}</pre>`, st);
+  const made = /"password":"([^"]+)"/.exec(out)[1];
+  assert.ok(!out.includes('Ab3Xk9Qz') && !out.includes('q7Lm2Pw5') && made.includes('\\\\'));
+  assert.ok(st.made.has(made) && st.made.has(JSON.parse(`"${made}"`)));
+});
+
+test('the same new value scrubbed twice with shared stats is changed the same way both times', () => {
+  const st = {}; const a = scrubSecrets(`x ${P.jwt} y`, st), b = scrubSecrets(`x ${P.jwt} y`, st);
+  assert.equal(a, b);
+  assert.equal(a.split('.').length, `x ${P.jwt} y`.split('.').length);
+});
+
 test('a value that only looks neutral is changed: it is left only when a scrub made it', () => {
   const st = {};
   const made = JSON.parse(scrubSecrets(JSON.stringify({ password: P.password }), st)).password;
@@ -150,6 +164,9 @@ test('a whole value ends where the build reads it ending, the same in quotes, af
   assert.equal(wholeAt(`{\\"password\\":\\"Ab3\\"x`, 16), 'Ab3');
   assert.equal(wholeAt('?token=Ab3Xk9Qz7Lm&sv=1', 7), 'Ab3Xk9Qz7Lm');
   assert.equal(wholeAt("title='Bearer Ab3Xk9!Qz'", 14), 'Ab3Xk9!Qz');
+  assert.equal(wholeAt('?sig=Ab3Xk9Qz7Lm#icon', 5), 'Ab3Xk9Qz7Lm');
+  assert.equal(wholeAt('{"password":"Ab3\\\\qXk9"}', 13), 'Ab3\\\\qXk9');
+  assert.equal(wholeAt('password=Ab3\\\\qXk9', 9), 'Ab3');
   // A different credential that starts with a value made reads as itself, not as the value made.
   const st = {}; const out = scrubSecrets(JSON.stringify({ password: P.password }), st); const made = JSON.parse(out).password;
   assert.ok(!st.made.has(wholeAt(`password=${made}Zz99`, 9)));
