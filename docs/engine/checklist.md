@@ -80,3 +80,26 @@ The checklist in one line each, for a run sheet:
 - [ ] real-vs-replica contact sheets
 - [ ] README: path, keys, differences
 - [ ] rehearsed on the venue display
+
+## Before the build: the reference
+
+When a demo has an official recording or script, compare the replica with it first, before the build and the
+checks: a different PR number or a missing table header found on day one is a recapture, not a day of rework.
+
+```bash
+node packages/checks/diff-reference.mjs --demo <dir> --video reference.mp4 --script talk-track.md
+```
+
+It takes a frame at each scene change of the video (ffmpeg) and reads its words with macOS Vision, and takes each of
+the script's beats. Each is matched to the replica screen on the recorded path that shares the most of its rarer
+words (the built captures, else the raw recording's), and the report lists:
+
+- reference scenes with no good match (a screen the replica doesn't have);
+- for each match, text the reference shows that the screen doesn't: numbers and codes (`#39`), names, headings, tab
+  names and table headers;
+- replica screens, and live apps' steps, the reference never shows.
+
+It writes `.out/diff-reference.md` and `.json` (`REPLICA_OUT` moves them), with the frames in `.out/diff-reference/`,
+which is never committed. It exits 1 when something's missing. The video needs a Mac with ffmpeg on the PATH; on
+Windows, use `--script`. Some misses are the reference's own (a frame mid-transition, a word misread): read the
+report before you recapture.
