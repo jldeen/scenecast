@@ -45,7 +45,8 @@ export function liveDataPaths(cfg, dir) {
   const out = new Set();
   let argv = [];
   try { argv = liveCommand(cfg, dir, 'node'); } catch (e) {}
-  for (let a of argv.slice(1)) {
+  // After the node it runs a script with (a program started directly is the backend's own file, in the demo or not).
+  for (let a of argv[0] === 'node' ? argv.slice(1) : argv) {
     if (/^-[^=]*=/.test(a)) { a = a.slice(a.indexOf('=') + 1); if (!isAbsolute(a)) a = join(dir, a); }
     if (typeof a !== 'string' || !isAbsolute(a) || !existsSync(a) || !inside(a)) continue;
     const st = statSync(a); out.add(st.isDirectory() ? a : dirname(a) === dir ? a : dirname(a));

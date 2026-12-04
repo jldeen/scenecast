@@ -96,3 +96,15 @@ test("one app's broken steps file leaves the other live apps as they are", async
     assert.match(lines.join('\n'), /live app b: its steps file can't be read \(bad\.json\)/);
   } finally { live.stop(); }
 });
+
+test('a backend started directly has its own folder scanned too', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { liveSecrets } = await import('./live.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'sd-live-bin-'));
+  mkdirSync(join(dir, 'bin'));
+  writeFileSync(join(dir, 'bin', 'backend'), '#!/bin/sh\n');
+  writeFileSync(join(dir, 'bin', 'rec.jsonl'), JSON.stringify({ h: 'Bearer ' + 'Zq7'.repeat(12) }) + '\n');
+  assert.ok(liveSecrets({ command: ['bin/backend', '{port}'], port: 47698 }, dir).some(f => f.file === 'bin/rec.jsonl'));
+});
