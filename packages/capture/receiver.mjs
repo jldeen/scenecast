@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadDemo } from '@stuntdouble/core/lib/demo.mjs';
 import { fencePort, fencePath } from '@stuntdouble/core/lib/test-fence.mjs';
-import { scrubSecrets, recordMade } from '@stuntdouble/core/lib/scrub-secrets.mjs';
+import { scrubSecrets, recordMade, MADE_FILE } from '@stuntdouble/core/lib/scrub-secrets.mjs';
 
 const argv = process.argv.slice(2);
 const demo = argv.includes('--demo') || !argv[0] ? loadDemo(argv) : null;
@@ -24,7 +24,8 @@ const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
 // value before it's cut short (a cut token would no longer look like one). A URL is kept by its scrubbed form, the
 // same text the snapshots that use it hold.
 // What it made is kept in the raw folder's .scrub-made.json, so the build's leak scans know those values.
-const MADE = { made: new Set() }; let madeSaved = 0;
+// The record so far is known: a value it holds was made by a scrub, so it's left as it is when it comes again.
+const MADE = { made: new Set(), known: new Set((() => { try { const v = JSON.parse(readFileSync(join(RAW, MADE_FILE), 'utf8')); return Array.isArray(v) ? v : []; } catch (e) { return []; } })()) }; let madeSaved = 0;
 // Counted as saved only once written: a write that fails is tried again with the next.
 const clean = s => {
   const t = scrubSecrets(String(s), MADE);

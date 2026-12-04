@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { scrubSecrets, scrubValue, recordMade, MADE_FILE } from './scrub-secrets.mjs';
+import { scrubSecrets, scrubValue, recordMade, wholeAt, MADE_FILE } from './scrub-secrets.mjs';
 import { scan } from '@stuntdouble/checks/secrets.mjs';
 
 // Planted secrets, put together here so this file holds none.
@@ -52,12 +52,21 @@ test('the secret scan finds the planted credentials before and nothing after', t
   assert.deepEqual(scan([dir]), []);
 });
 
-test('the same input always gives the same text, and a second pass changes nothing', () => {
-  const once = scrubSecrets(frame);
+test('the same input always gives the same text, and a second pass that knows what the first made changes nothing', () => {
+  const first = {};
+  const once = scrubSecrets(frame, first);
   assert.equal(scrubSecrets(frame), once);
-  const stats = {};
-  assert.equal(scrubSecrets(once, stats), once);
-  assert.equal(stats.count || 0, 0);
+  const again = { known: first.made };
+  assert.equal(scrubSecrets(once, again), once);
+  assert.equal(again.count || 0, 0);
+});
+
+test('a value that only looks neutral is changed: it is left only when a scrub made it', () => {
+  const st = {};
+  const made = JSON.parse(scrubSecrets(JSON.stringify({ password: P.password }), st)).password;
+  const looks = JSON.stringify({ password: made });
+  assert.notEqual(scrubSecrets(looks), looks, 'no record: changed');
+  assert.equal(scrubSecrets(looks, { known: new Set([made]) }), looks, 'in the record: left');
 });
 
 test('ordinary text and placeholders stay as they are', () => {
@@ -78,7 +87,8 @@ test('a value written with escaped slashes, or as JSON in an HTML attribute, is 
   assert.match(JSON.parse(out).api_key, /^\S{10}\/\S{12}$/);
   const short = `{"api_key":"${head}\\/ab"}`;
   assert.match(JSON.parse(scrubSecrets(short)).api_key, /^\S{10}\/\S{2}$/);
-  assert.equal(scrubSecrets(scrubSecrets(short)), scrubSecrets(short));
+  const st = {}; const once = scrubSecrets(short, st);
+  assert.equal(scrubSecrets(once, { known: st.made }), once);
   const attr = `<div data-props="{&quot;apiKey&quot;:&quot;${P.mcpKey}&quot;}">`;
   const html = scrubSecrets(attr);
   assert.ok(!html.includes(P.mcpKey.slice(-10)));
@@ -123,14 +133,26 @@ test('no byte of a value written as %HH is left, and no value is emptied', () =>
   assert.match(out, /^https:\/\/jessica:\S{25}@db\.example\.com\/$/);
 });
 
-test('a password is a credential unless it is a plain word, and the parts the build reads are recorded', () => {
+test('a password is a credential unless it is a plain word, and only whole values are recorded', () => {
   assert.notEqual(scrubSecrets('{"password":"hunter-two-again"}'), '{"password":"hunter-two-again"}');
   assert.equal(scrubSecrets('{"password":"Passwort"}'), '{"password":"Passwort"}');
   const st = {};
   const out = scrubSecrets(JSON.stringify({ password: 'Summer' + '2024!Rain', auth: 'Bearer ' + r(26) + '==' }), st);
   const pw = JSON.parse(out).password;
-  assert.ok(st.made.has(pw) && st.made.has(pw.split('!')[0]));
-  assert.ok([...st.made].some(v => v.endsWith('==')) && [...st.made].some(v => !v.endsWith('=') && v.length >= 26));
+  assert.ok(st.made.has(pw), 'the whole password');
+  assert.ok(![...st.made].some(v => v !== pw && pw.startsWith(v)), 'never a part of it');
+  assert.ok([...st.made].some(v => v.endsWith('==')) && ![...st.made].some(v => !v.endsWith('=') && v.length >= 26));
+});
+
+test('a whole value ends where the build reads it ending, the same in quotes, after an escaped slash and in a URL', () => {
+  assert.equal(wholeAt(`{"password":"Qx'Wplm8472"}`, 13), "Qx'Wplm8472");
+  assert.equal(wholeAt(`{"api_key":"xY\\/4Rt8Bn1V"}`, 12), 'xY\\/4Rt8Bn1V');
+  assert.equal(wholeAt(`{\\"password\\":\\"Ab3\\"x`, 16), 'Ab3');
+  assert.equal(wholeAt('?token=Ab3Xk9Qz7Lm&sv=1', 7), 'Ab3Xk9Qz7Lm');
+  assert.equal(wholeAt("title='Bearer Ab3Xk9!Qz'", 14), 'Ab3Xk9!Qz');
+  // A different credential that starts with a value made reads as itself, not as the value made.
+  const st = {}; const out = scrubSecrets(JSON.stringify({ password: P.password }), st); const made = JSON.parse(out).password;
+  assert.ok(!st.made.has(wholeAt(`password=${made}Zz99`, 9)));
 });
 
 test('a key wrapped in short lines, a punctuation-only URL password and a token after an escaped line break are scrubbed too', () => {

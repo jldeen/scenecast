@@ -171,12 +171,15 @@ const SECRET_PARAMS = /([?&;](?:access_token|id_token|token|sig|signature|code|s
 // value that merely looks neutral.
 let SECRET_VALUES = 0;
 const MADE_VALUES = new Set();
-const neutralOr = v => { if (v) SECRET_VALUES++; const n = neutral(v); if (!isNeutral(n)) return ''; if (n !== v) MADE_VALUES.add(n); return n; };
+// What a scrub here may leave as it is (scrub-secrets.mjs stats.known): the capture's record and what this build made.
+const KNOWN = new Set((() => { try { const v = JSON.parse(readFileSync(join(RAW, MADE_FILE), 'utf8')); return Array.isArray(v) ? v : []; } catch (e) { return []; } })());
+const neutralOr = v => { if (v) SECRET_VALUES++; const n = neutral(v); if (!isNeutral(n)) return ''; if (n !== v) { MADE_VALUES.add(n); KNOWN.add(n); } return n; };
 // A parameter's value: the part a later scan reads as the value (letters, digits, %._~+/=-) known again by its check,
 // the rest (a value that runs on past it) neutral too.
-const neutralValue = v => { const head = /^[A-Za-z0-9%._~+/=-]*/.exec(v)[0]; return neutralOr(head) + (v.length > head.length ? neutral(v.slice(head.length)) : ''); };
+// Recorded whole too: a scan reads the value to its end (scrub-secrets.mjs wholeAt).
+const neutralValue = v => { const head = /^[A-Za-z0-9%._~+/=-]*/.exec(v)[0]; const n = neutralOr(head) + (v.length > head.length ? neutral(v.slice(head.length)) : ''); if (n && n !== v) { MADE_VALUES.add(n); KNOWN.add(n); } return n; };
 // Then the credentials any recorder may have left (a raw folder from before capture scrubbed them, another recorder's).
-const SCRUBBED = {};
+const SCRUBBED = { known: KNOWN };
 const scrub = s => scrubSecrets(scrubSignedValues(s), SCRUBBED);
 const scrubSignedValues = s => s.replace(JWT, m => neutralOr(m)).replace(SECRET_PARAMS, (m, k) => k + (m.length > k.length ? neutralValue(m.slice(k.length)) : '')).replace(/(Bearer\s+)([A-Za-z0-9._~+/-]{20,})/g, (m, b, v) => b + neutralOr(v));
 
@@ -944,7 +947,7 @@ if (process.env.SCENECAST_RUST_PUBLISH !== '1') {
 }
 // Nothing secret may be left: no JWTs, no signed-URL parameters with values, no bearer tokens.
 // A bearer value a scrub made (this build's, or the capture's: the raw folder's .scrub-made.json) isn't a token.
-const RAW_MADE = (() => { try { return JSON.parse(readFileSync(join(RAW, MADE_FILE), 'utf8')); } catch (e) { return []; } })();
+const RAW_MADE = [...KNOWN];
 const madeHere = v => [...MADE_VALUES, ...(SCRUBBED.made || []), ...RAW_MADE].some(x => x === v || x.startsWith(v));
 const leaks = [];
 const STATE_IDS = readdirSync(join(DATA, 'snaps')).filter(f => f.endsWith('.html')).map(f => f.replace(/(\.f\d+)?\.html$/, '')).sort((a, b) => b.length - a.length);

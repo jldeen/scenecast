@@ -6,11 +6,13 @@
 // Text in, text out: a JSON document stays valid (only letters and digits change), at the escaping depths real recordings have.
 // It never logs; `stats` (optional) collects how many values it changed and the text it made. recordMade() keeps the
 // text made in a tree's .scrub-made.json, the build's record (stuntdouble-build scrub.rs MADE_FILE): the leak scans pass
-// over a credential-shaped value only when a scrub recorded making it.
-import { readFileSync, writeFileSync } from 'node:fs';
+// over a credential-shaped value only when its whole value (wholeAt()) is one a scrub recorded making, never a part of one.
+// A value already neutral is left only when this scrub made it or `stats.known` (a tree's record) says a scrub did:
+// looking neutral proves nothing.
+import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { neutral, isNeutral } from './redact.mjs';
+import { neutral } from './redact.mjs';
 
 // The last part of a field's name: OPENAI_API_KEY, x-api-key, clientSecret, GITHUB_TOKEN, Authorization.
 const FIELD = String.raw`[A-Za-z0-9_.-]{0,64}?(?:authorization|api[-_]?key|access[-_]?key|secret[-_]?key|private[-_]?key|client[-_]?secret|secret|password|passwd|token|credentials?)`;
@@ -54,30 +56,37 @@ const credential = (head, v) => /^basic/i.test(head) ? /^[\x20-\x7e]+:[\x20-\x7e
   : /^bearer/i.test(head) ? /[0-9._~+/=-]/.test(v) : true;
 
 const HEX = '0123456789ABCDEF';
-// The parts of a value made that the build's scans read as the value (stuntdouble-build scrub.rs): unescaped (a JSON
-// string is decoded first), and cut where their rule's characters end (a bearer stops at "=", a credential at "!").
-// Recorded with it, 8 characters or more, so the scans find the value they read in the record exactly.
-function fragments(v) {
-  const out = new Set();
-  for (const s of [v, v.replace(/\\+\//g, '/')]) {
-    out.add(s);
-    out.add((/^[A-Za-z0-9%._~+/=-]*/.exec(s) || [''])[0]);
-    out.add((/^[A-Za-z0-9._~+/-]*/.exec(s) || [''])[0]);
+// The whole value that starts at `i`, as the build's scans read it (stuntdouble-build scrub.rs whole_at, the same
+// rule): in quotes, up to the closing quote; otherwise also up to a quote, `&`, `,`, `;` or a closing bracket. Never
+// past a space, `<`, `>`, `&quot;` or a backslash, except an escaped slash (`\/`, `\\/`), which is part of it.
+export function wholeAt(text, i) {
+  const quoted = text[i - 1] === '"' || text.slice(Math.max(0, i - 6), i) === '&quot;';
+  let j = i;
+  while (j < text.length) {
+    const c = text[j];
+    if (c === '\\') { const m = /^\\{1,8}\//.exec(text.slice(j, j + 10)); if (!m) break; j += m[0].length; continue; }
+    if (/\s/.test(c) || c === '"' || c === '<' || c === '>' || text.startsWith('&quot;', j)) break;
+    if (!quoted && ",;)]}'&".includes(c)) break;
+    j++;
   }
-  out.delete(v);
-  return [...out].filter(f => f.length >= 8);
+  return text.slice(i, j);
 }
+// A value at each level of decoding its escaped slashes: a JSON decode halves a run of backslashes before a slash
+// (\\\\/ → \\/ → /). stuntdouble-build scrub.rs slash_levels is the same.
+const slashLevels = v => { const out = [v]; while (/\\\//.test(v)) { v = v.replace(/(\\+)\//g, (m, b) => '\\'.repeat(b.length >> 1) + '/'); out.push(v); } return out; };
 
 export function scrubSecrets(text, stats) {
   if (typeof text !== 'string' || !text) return text;
+  const outs = new Set();
   const swap = v => {
-    if (!v || isNeutral(v)) return v;
+    if (!v || (stats && ((stats.made && stats.made.has(v)) || (stats.known && stats.known.has(v))))) return v;
     // neutral() keeps %HH as it is: the bytes a value encodes that way are swapped first, so none of them is left.
     const h = createHash('sha256').update('scrub-secrets-pct\0' + v).digest(); let i = 0;
     let out = neutral(v.replace(/%[0-9A-Fa-f]{2}/g, () => '%' + HEX[h[i % 32] >> 4] + HEX[h[i++ % 32] & 15]));
     // Nothing in it neutral() changes (punctuation only): letters of the same length in its place.
     if (out === v) out = neutral([...v].map((c, k) => 'abcdefghijklmnopqrstuvwxyz'[h[k % 32] % 26]).join(''));
-    if (stats) { stats.count = (stats.count || 0) + 1; const made = (stats.made ||= new Set()); made.add(out); for (const f of fragments(out)) made.add(f); }
+    if (stats) stats.count = (stats.count || 0) + 1;
+    outs.add(out);
     return out;
   };
   // A key's base64, run by run: a short one (a 4-character line) is changed too, by letters and digits of its own.
@@ -88,6 +97,10 @@ export function scrubSecrets(text, stats) {
   for (const re of FORMATS) t = t.replace(re, swap);
   for (const re of SCHEME) t = t.replace(re, (m, head, v) => head + (credential(head, v) ? swap(v) : v));
   t = t.replace(FIELDS, (m, head, name, scheme, v) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v) : v));
+  // Each value made is recorded as made (and at each level of its escaped slashes decoded, as a JSON string reads): the build's scans
+  // pass over a credential only when its whole value (wholeAt) is one of these, so nothing a scrub didn't change is ever
+  // vouched for, and a value that runs on past one made is reported.
+  if (stats && outs.size) { const made = (stats.made ||= new Set()); for (const o of outs) for (const v of slashLevels(o)) made.add(v); }
   return t;
 }
 
@@ -108,5 +121,6 @@ export function recordMade(dir, stats) {
   const f = join(dir, MADE_FILE);
   let had = []; try { had = JSON.parse(readFileSync(f, 'utf8')); } catch (e) {}
   const all = [...new Set([...(Array.isArray(had) ? had : []), ...made])].sort();
-  if (all.length !== had.length) writeFileSync(f, JSON.stringify(all, null, 2) + '\n');
+  // Written beside it and moved into place: a write cut short never leaves a broken record (older captures need it).
+  if (all.length !== had.length) { const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(all, null, 2) + '\n'); renameSync(tmp, f); }
 }

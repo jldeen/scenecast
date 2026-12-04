@@ -530,7 +530,10 @@ fn scrub_json_strings(
                 .map(|key| format!("{key}="))
                 .unwrap_or_default();
             let input = format!("{prefix}{text}");
+            let at = (!prefix.is_empty()).then_some(prefix.len());
+            JSON_VALUE_AT.with(|a| a.set(at));
             let (output, mut found) = scrub_text(&input, allowlist);
+            JSON_VALUE_AT.with(|a| a.set(None));
             for finding in &mut found {
                 finding.line = 0;
             }
@@ -705,12 +708,7 @@ fn not_a_secret(text: &str, end: usize, value: &str) -> bool {
     // The scheme of a value that follows: a placeholder in a code sample, or a value a scrub made (the bearer rule
     // reads the value itself).
     (v == "bearer" || v == "basic" || v == "token")
-        && (next.starts_with(['$', '<', '{', '%'])
-            || made(
-                next.split(|c: char| !(c.is_ascii_alphanumeric() || "%._~+/-=".contains(c)))
-                    .next()
-                    .unwrap_or(""),
-            ))
+        && (next.starts_with(['$', '<', '{', '%']) || made(whole_at(next, 0)))
 }
 
 /// Finds sensitive text: credentials are replaced (neutral text of the same shape), personal data is only reported and
@@ -854,17 +852,14 @@ fn record_of(bytes: &[u8]) -> std::sync::Arc<HashSet<String>> {
         .clone()
 }
 
-/// Exactly a value recorded: a recorder's scrub (scrub-secrets.mjs) records with a value the parts these rules read
-/// of it (no `=` padding for a bearer, up to a password's `!`); `full` is the whole value the match is part of.
-fn made_in(value: &str, full: &str) -> bool {
+/// A whole value recorded (`whole`): this tree's record, what this scan of the file made, and (for built output) what
+/// this process's scrubs made. Never a part of one: a different credential that starts like a value made is reported.
+fn made(full: &str) -> bool {
     SCOPE.with(|s| {
         let s = s.borrow();
-        let in_record = s.as_ref().is_some_and(|s| {
-            s.record.contains(value)
-                || s.record.contains(full)
-                || s.mine.borrow().contains(value)
-                || s.mine.borrow().contains(full)
-        });
+        let in_record = s
+            .as_ref()
+            .is_some_and(|s| s.record.contains(full) || s.mine.borrow().contains(full));
         let own = s.as_ref().is_none_or(|s| s.own);
         let hit = in_record
             || (own
@@ -872,25 +867,60 @@ fn made_in(value: &str, full: &str) -> bool {
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .is_some_and(|m| m.contains(value) || m.contains(full)));
+                    .is_some_and(|m| m.contains(full)));
         if hit && let Some(s) = s.as_ref() {
             s.hits.set(s.hits.get() + 1);
         }
         hit
     })
 }
-fn made(value: &str) -> bool {
-    made_in(value, value)
+
+thread_local! {
+    /// Where a JSON string's own value starts in the text being scanned (after `key=`): it runs to the end.
+    static JSON_VALUE_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-/// The whole value a match starts: up to the quote, space or markup that ends it (a password's `!`, a bearer's `=`
-/// padding are in it).
-fn full_value(text: &str, start: usize) -> &str {
-    let rest = &text[start..];
-    let end = rest
-        .find(|c: char| c.is_whitespace() || "\"'<>,;)]}&\\".contains(c))
-        .unwrap_or(rest.len());
-    &rest[..end]
+/// The whole value that starts at `start`, the same rule as scrub-secrets.mjs `wholeAt`: in quotes, up to the closing
+/// quote; otherwise also up to a quote, `&`, `,`, `;` or a closing bracket. Never past a space, `<`, `>`, `&quot;` or a
+/// backslash, except an escaped slash (`\/`, up to eight backslashes), which is part of it.
+pub fn whole_at(text: &str, start: usize) -> &str {
+    let before = &text[..start];
+    let quoted = before.ends_with('"') || before.ends_with("&quot;");
+    let b = text.as_bytes();
+    let mut j = start;
+    while j < b.len() {
+        let c = b[j];
+        if c == b'\\' {
+            let n = b[j..].iter().take(9).take_while(|&&x| x == b'\\').count();
+            if n <= 8 && b.get(j + n) == Some(&b'/') {
+                j += n + 1;
+                continue;
+            }
+            break;
+        }
+        if c.is_ascii_whitespace()
+            || c == b'"'
+            || c == b'<'
+            || c == b'>'
+            || text[j..].starts_with("&quot;")
+        {
+            break;
+        }
+        if !quoted && b",;)]}'&".contains(&c) {
+            break;
+        }
+        j += 1;
+    }
+    &text[start..j]
+}
+
+/// The whole value at `start` of the text being scanned: a JSON string's value is the whole string.
+fn whole(text: &str, start: usize) -> &str {
+    if JSON_VALUE_AT.with(|a| a.get()) == Some(start) {
+        &text[start..]
+    } else {
+        whole_at(text, start)
+    }
 }
 
 fn scrub_text_with(
@@ -940,8 +970,7 @@ fn scrub_text_with(
                 }
             };
             let value = value_of(m.as_str());
-            let full = full_value(&current, m.end() - value.len());
-            if rule.credential && made_in(&value, full) {
+            if rule.credential && made(whole(&current, m.end() - value.len())) {
                 continue;
             }
             next.push_str(&current[start..m.start()]);
@@ -964,7 +993,9 @@ fn scrub_text_with(
                 };
                 next.push_str(&value[..keep]);
                 let n = crate::redact::neutral(&value[keep..]);
-                remember_made(&value[keep..], &n);
+                for v in slash_levels(&n) {
+                    remember_made(&value[keep..], &v);
+                }
                 next.push_str(&n);
             }
             start = m.end();
@@ -983,6 +1014,31 @@ fn scrub_text_with(
         output = next;
     }
     (output, findings)
+}
+
+/// A value at each level of decoding its escaped slashes: a JSON decode halves a run of backslashes before a slash
+/// (`\\\\/` → `\\/` → `/`). scrub-secrets.mjs `slashLevels` is the same.
+fn slash_levels(v: &str) -> Vec<String> {
+    let mut out = vec![v.to_owned()];
+    let mut cur = v.to_owned();
+    while cur.contains("\\/") {
+        let mut next = String::with_capacity(cur.len());
+        let mut run = 0;
+        for c in cur.chars() {
+            if c == '\\' {
+                run += 1;
+                continue;
+            }
+            let keep = if c == '/' { run / 2 } else { run };
+            next.extend(std::iter::repeat_n('\\', keep));
+            run = 0;
+            next.push(c);
+        }
+        next.extend(std::iter::repeat_n('\\', run));
+        cur = next;
+        out.push(cur.clone());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1146,6 +1202,52 @@ mod tests {
         let mut ra = ScrubReport::default();
         scrub_tree(&a, "raw", &[], false, &mut ra).unwrap();
         assert!(ra.has_credentials());
+    }
+
+    #[test]
+    fn a_recorded_value_excuses_only_itself_read_whole() {
+        // The record holds whole values made; a credential that runs on past one (a different password that starts
+        // with it, unquoted or past a backslash in a JSON string) is reported, and a quoted value with an apostrophe
+        // in it is read to its closing quote.
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("raw");
+        fs::create_dir_all(raw.join("snaps")).unwrap();
+        let w = crate::redact::neutral("Summer2024Rain7x");
+        let q = crate::redact::neutral("Qx'Wplm8472abcd");
+        // Written with an escaped slash two levels deep: recorded at each level, as scrub-secrets.mjs records it.
+        let e = crate::redact::neutral(r"Ab3Xk9Qz7L\\/Zk4Wq8Ny2");
+        let mut record = vec![w.clone(), q.clone()];
+        record.extend(slash_levels(&e));
+        fs::write(raw.join(MADE_FILE), serde_json::to_string(&record).unwrap()).unwrap();
+        let scan = |name: &str, body: String| {
+            let f = raw.join("snaps").join(name);
+            fs::write(&f, body).unwrap();
+            settled(&f);
+            let mut r = ScrubReport::default();
+            scrub_tree(&raw, "raw", &[], false, &mut r).unwrap();
+            fs::remove_file(&f).unwrap();
+            r.has_credentials()
+        };
+        assert!(
+            !scan("a.json", format!(r#"{{"password":"{w}"}}"#)),
+            "the value made passes"
+        );
+        assert!(
+            !scan("b.json", format!(r#"{{"password":"{q}"}}"#)),
+            "read to its closing quote"
+        );
+        assert!(
+            !scan("e.json", format!(r#"{{"api_key":"{e}"}}"#)),
+            "an escaped slash, decoded or not"
+        );
+        assert!(
+            scan("c.html", format!("<p>password = {w}!q7Zp9Kk</p>")),
+            "runs on past it"
+        );
+        assert!(
+            scan("d.json", format!(r#"{{"password":"{w}\\q7Zp9Kk"}}"#)),
+            "past a backslash"
+        );
     }
 
     #[test]
