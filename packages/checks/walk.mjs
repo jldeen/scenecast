@@ -101,7 +101,7 @@ async function withPage(fn) {
     page.noise = [];
     page.on('pageerror', e => page.noise.push('pageerror: ' + e.message.slice(0, 160)));
     page.on('console', m => { if (m.type() === 'error') page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
-    page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
+    page.on('request', r => { if (!/^(http:\/\/(127\.0\.0\.1|localhost)[:/]|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
     await page.goto(URL);
     await page.waitForFunction(() => window.d1 && window.d1.state.active);
     await idle(page);

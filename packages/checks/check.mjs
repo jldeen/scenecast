@@ -40,7 +40,7 @@ async function oneRun(n) {
   page.on('pageerror', e => noise.push('pageerror: ' + e.message.slice(0, 200)));
   page.on('requestfailed', r => noise.push('failed: ' + r.url().slice(0, 120) + (r.failure() ? ` (${r.failure().errorText})` : '')));
   page.on('response', r => { if (r.status() >= 400) noise.push(r.status() + ' ' + r.url().slice(0, 120)); });
-  page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) noise.push('offsite request: ' + r.url().slice(0, 120)); });
+  page.on('request', r => { if (!/^(http:\/\/(127\.0\.0\.1|localhost)[:/]|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) noise.push('offsite request: ' + r.url().slice(0, 120)); });
   const shots = {}; const timings = {}; const visible = [];
   let k = 0; const t0 = Date.now(); let last = t0;
   await page.goto(URL);
