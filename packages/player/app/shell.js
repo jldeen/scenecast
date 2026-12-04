@@ -1797,11 +1797,14 @@ function fitResizeGroups(doc) {
   }
 }
 function applyLayout(app) {
-  if (app.tg && Object.keys(app.tg).length && app.tgGen !== app.morphGen) { tgReapply(app); app.tgGen = app.morphGen; }
-  for (const h of hvState(app).on) hvPlace(h);
-  for (const r of clkState(app).open) hvPlace(r.place);
+  // Each step on its own: one that throws (a popup placed against a control a morph took away) mustn't keep the
+  // screen's band, fits and pins from being applied.
+  const step = f => { try { f(); } catch (e) { note(e); } };
+  step(() => { if (app.tg && Object.keys(app.tg).length && app.tgGen !== app.morphGen) { app.tgGen = app.morphGen; tgReapply(app); } });
+  for (const h of hvState(app).on) step(() => hvPlace(h));
+  for (const r of clkState(app).open) step(() => hvPlace(r.place));
   if (!app.state || S[app.state]?.fallback) return;
-  floatCaptured(app);
+  step(() => floatCaptured(app));
   const L = layoutOf(app.id) || {};
   const doc = app.iframe.contentDocument;
   if (!doc || !doc.body) return;
@@ -2104,7 +2107,8 @@ async function goTo(app, stateId, { scroll = 'target', keep } = {}) {
   applyLayout(app);
   await afterFonts(app, docs => { for (const d of docs) post(d, scroll, []); applyLayout(app); });
   // Its captures (zoom bands) load after the step: laid out again once they're in.
-  if (prev !== stateId) prepareLayout(app).then(() => { if (app.state === stateId) queueLayout(app); }).catch(note);
+  // d1.idle waits for them (app.preparing): until their widths are in, the band is picked by threshold.
+  if (prev !== stateId) { app.preparing = (app.preparing || 0) + 1; prepareLayout(app).then(() => { if (app.state === stateId) queueLayout(app); }).catch(note).finally(() => { app.preparing--; }); }
   if (app.id === active) { syncChrome(); if (!kept.some(k => k.focused)) autofocus(app); escFocus(app); }
   prefetch(app);
   hvRehover(app);
@@ -2559,7 +2563,7 @@ window.d1 = {
   // Settled: nothing playing and no hover waiting to show or hide.
   // Settled: no move under way, fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
   // a cold start's first visit to a screen of icons, such as Copilot's Plugins, drew them a moment late).
-  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
+  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || a.preparing || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
   // Which captured hovers apply at a point, and whether their in-place changes fit (for tests/hover-check.mjs).
   hoverAt(x, y, id) {
     const app = apps[id || active];
