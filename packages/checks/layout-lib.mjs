@@ -57,7 +57,19 @@ export function scanLayout(app, clipVerdict) {
       }
       const v = clipVerdict({ over, side, constrained, overflowX: cs.overflowX, overflowY: cs.overflowY, style: e.getAttribute('style') || '', lineClamp: cs.webkitLineClamp, ellipsis: cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap', hidden: cs.visibility === 'hidden' || +cs.opacity < 0.05 });
       if (!v) continue;
-      const { hy, hx, spills } = v;
+      const { hx, spills } = v;
+      let { hy } = v;
+      // A spill only loses something when what's past the box runs into what's drawn after it (each card over the
+      // next message); into a page or pane that goes on, she scrolls to it.
+      if (spills) {
+        const bottom = e.getBoundingClientRect().top + e.scrollHeight - 4;
+        let next = e.nextElementSibling;
+        while (next && !next.getBoundingClientRect().height) next = next.nextElementSibling;
+        if (!next || next.getBoundingClientRect().top >= bottom) hy = false;
+        if (!hy && !(hx && side > 4)) continue;
+      }
+      // A carousel (a region of cards side by side) shows what fits and hides the rest on purpose.
+      if (hx && !(hy && over > 4) && (e.getAttribute('role') === 'region' || /carousel/i.test((e.getAttribute('aria-roledescription') || '') + ' ' + String(e.className)))) continue;
       // Its height from the capture: written on it, or on a parent it fills (a virtualized row the app had measured).
       let frozen = v.frozen;
       for (let a = e.parentElement, k = 0; !frozen && a && k < 3; a = a.parentElement, k++) frozen = /(^|;)\s*(height|max-height)\s*:\s*[\d.]+px/.test(a.getAttribute('style') || '') && Math.abs(a.clientHeight - ch) <= 2;
