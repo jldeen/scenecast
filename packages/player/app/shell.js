@@ -2374,10 +2374,13 @@ function noteLate(app) {
   lateTimer = setTimeout(fire, s.ms || 800);
 }
 // A switch to the app the path goes to next: the path follows it, and a late change right after it plays.
+// (activate() may have moved the place onto the switch already: its screen is the app's.)
 function noteSwitch(id) {
-  const p = flow.path || [], s = p[pathAt + 1], app = apps[id];
-  if (!s || !app || s.app !== id || s.checkpoint !== app.state) return;
-  pathAt++; noteLate(app);
+  const p = flow.path || [], app = apps[id], is = s => s && s.app === id && s.checkpoint === app.state;
+  if (!app) return;
+  if (is(p[pathAt + 1])) pathAt++;
+  else if (!is(p[pathAt])) return;
+  noteLate(app);
 }
 function pathNext(app) {
   const p = flow.path || [], i = pathIndex(app.state, pathAt);
