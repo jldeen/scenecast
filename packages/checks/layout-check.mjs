@@ -108,9 +108,24 @@ const ARRIVE = !args.includes('--no-arrive');
 // another screen's band. A part from another screen at the recorded width (a drawer kept by a step) is the app's own.
 const bandOf = snap => (/^(v\d+)-/.exec(snap || '') || [, 'recorded'])[1];
 const bandOff = (shown, want) => bandOf(shown) !== bandOf(want) || (bandOf(shown) !== 'recorded' && shown !== want);
-const liveIds = () => Object.keys(demo.cfg.liveApps || {});
+// How much of two screenshots differs (0..1), compared in a blank page at a quarter scale; a channel off by more
+// than 48 counts. Small (a focus line, a chart's tick spacing) stays under PIXEL_MAX; a picture drawn wrong doesn't.
+const PIXEL_MAX = +arg(args, '--pixel-max', 0.02);
+let cmpPage = null;
+async function pixelDiff(shotA, shotB) {
+  if (!cmpPage) cmpPage = await (await b.newContext()).newPage();
+  return cmpPage.evaluate(async ([x, y]) => {
+    const load = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = 'data:image/png;base64,' + src; });
+    const [A, B] = await Promise.all([load(x), load(y)]);
+    const w = Math.max(1, Math.round(A.width / 4)), h = Math.max(1, Math.round(A.height / 4));
+    const px = img => { const c = new OffscreenCanvas(w, h), g = c.getContext('2d'); g.drawImage(img, 0, 0, w, h); return g.getImageData(0, 0, w, h).data; };
+    const p = px(A), q = px(B); let off = 0;
+    for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) > 48 || Math.abs(p[i + 1] - q[i + 1]) > 48 || Math.abs(p[i + 2] - q[i + 2]) > 48) off++;
+    return off / (w * h);
+  }, [shotA.toString('base64'), shotB.toString('base64')]);
+}
 async function arrivePass(size, row, direct) {
-  const page = await openAt(size);
+  const page = await openAt(size), dpage = await openAt(size);
   try {
     await page.keyboard.press(MOD + 'Digit0'); await settle(page);
     const key = async () => { const st = await page.evaluate(() => ({ s: window.d1.state, l: window.d1.live || {} })); const a = st.s.active; return { a, id: st.s.states[a], live: st.l[a] }; };
@@ -135,11 +150,20 @@ async function arrivePass(size, row, direct) {
       const { probs } = await problemsOn(page, k.id, baseScans[k.id]);
       const shown = now.shown;
       if (k.id in direct && bandOff(shown, direct[k.id])) probs.push({ kind: 'arrival', what: `reached by ⌥N it shows ${shown}; opened directly at this size it shows ${direct[k.id]}` });
+      // And it looks the same: the screen she arrived at, against the same screen opened directly, both settled.
+      await page.mouse.move(2, 2); await page.waitForTimeout(1500); await settle(page);
+      await arrive(dpage, k.id); await dpage.mouse.move(2, 2); await dpage.waitForTimeout(1500); await settle(dpage);
+      const diff = await pixelDiff(await page.screenshot({ scale: 'css' }), await dpage.screenshot({ scale: 'css' }));
+      if (diff > PIXEL_MAX) {
+        const dir = join(OUT, 'arrival', specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
+        await page.screenshot({ path: join(dir, `${k.id}-arrived.png`), scale: 'css' }); await dpage.screenshot({ path: join(dir, `${k.id}-direct.png`), scale: 'css' });
+        probs.push({ kind: 'arrival', what: `reached by ⌥N it looks ${Math.round(diff * 100)}% different from opening it directly (arrival/${specOf(size)}/${k.id}-*.png)` });
+      }
       for (const p of probs) row.problems.push({ state: k.id, when: '⌥N arrival', ...p });
     }
     row.arrived = seen.size;
   } catch (e) { errors.push(`${size.label} ⌥N arrival: ${e.message.split('\n')[0]}`); }
-  finally { await page.context().close(); }
+  finally { await page.context().close(); await dpage.context().close(); }
 }
 async function shotsAt(page, size) {
   for (const sh of SHOTS) {
