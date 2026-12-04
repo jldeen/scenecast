@@ -5,7 +5,7 @@
 //   app → player: { d1live: 'ready' } on load, { d1live: 'key', code, key, altKey, ctrlKey, metaKey, shiftKey }
 // A step is one of { click: "text" | { text, nth, role, name, sel } }, { type: "text", ms }, { press: "Enter" },
 // { wait: ms }, { scrollTo: <click target> }, { set: <click target>, value } (a slider or field's value, with its input
-// event). A click waits for its control (up to step.timeout, 10 s), so steps can follow page loads.
+// event), { hover: <click target> } (the pointer comes to rest on it: a submenu opens, nothing is chosen). A click waits for its control (up to step.timeout, 10 s), so steps can follow page loads.
 // A step with frame: true is done in the app's visible frame that has this agent too (an extension canvas, say): the
 // agent there does it and answers here; ⌥ keys pressed in it come up through here to the player.
 (() => {
@@ -145,6 +145,15 @@
       return;
     }
     if (s.wait !== undefined) { const my = stops; for (let t = fast ? 0 : s.wait; t > 0; t -= 50) { stopped(my); await sleep(Math.min(50, t)); } return; }
+    if (s.hover !== undefined) {
+      // Enter, then move, with no leave: what a resting pointer sends, so a menu item opens its submenu.
+      const el = await waitFor(s.hover, timeout), r = el.getBoundingClientRect(), at = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      const P = o => new PointerEvent(o.t, { ...at, bubbles: o.b, pointerId: 1, pointerType: 'mouse', isPrimary: true }), M = o => new MouseEvent(o.t.replace('pointer', 'mouse'), { ...at, bubbles: o.b });
+      el.dispatchEvent(P({ t: 'pointerover', b: true })); el.dispatchEvent(M({ t: 'pointerover', b: true }));
+      for (let n = el; n && n.nodeType === 1; n = n.parentElement) { n.dispatchEvent(P({ t: 'pointerenter', b: false })); n.dispatchEvent(M({ t: 'pointerenter', b: false })); }
+      el.dispatchEvent(P({ t: 'pointermove', b: true })); el.dispatchEvent(M({ t: 'pointermove', b: true }));
+      return sleep(fast ? 50 : 300);
+    }
     if (s.click !== undefined) { rested = null; return click(await waitFor(s.click, timeout)); }
     if (s.type !== undefined) return type(s.type, fast ? 0 : (s.ms ?? 28), s.into);
     if (s.press !== undefined) return press(s.press);
