@@ -69,6 +69,9 @@ export async function resizePage(page, s) {
   if (!cdp) { cdp = await page.context().newCDPSession(page); cdps.set(page, cdp); }
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: s.width, height: s.height, deviceScaleFactor: s.dpr, mobile: false, screenWidth: (s.screen || s).width, screenHeight: (s.screen || s).height });
   await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [s.width, s.height], { timeout: 5000 }).catch(() => {});
+  // Two frames drawn at the new size: the pages' own resize handlers have run, and what they queued for the next
+  // frame (the replica lays out again then), so a check right after doesn't read the layout of the size before.
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {});
 }
 
 // Runs a check once per size: each run its own process with --size and its own output folder (REPLICA_OUT), side by
