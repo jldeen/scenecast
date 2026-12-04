@@ -4,7 +4,10 @@
 //   player → app: { d1live: 'step', id, step, fast }      app → player: { d1live: 'done', id, ok, error }
 //   app → player: { d1live: 'ready' } on load, { d1live: 'key', code, key, altKey, ctrlKey, metaKey, shiftKey }
 // A step is one of { click: "text" | { text, nth, role, name, sel } }, { type: "text", ms }, { press: "Enter" },
-// { wait: ms }. A click waits for its control (up to step.timeout, 10 s), so steps can follow page loads.
+// { wait: ms }, { scrollTo: <click target> }, { set: <click target>, value } (a slider or field's value, with its input
+// event). A click waits for its control (up to step.timeout, 10 s), so steps can follow page loads.
+// A step with frame: true is done in the app's visible frame that has this agent too (an extension canvas, say): the
+// agent there does it and answers here; ⌥ keys pressed in it come up through here to the player.
 (() => {
   if (window.parent === window || window.__d1live) return;
   window.__d1live = true;
@@ -55,7 +58,8 @@
   }
   // A real click's events, at the control's centre, on what's on top there (as the pointer would be).
   function click(el) {
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    // Scrolled to only when its centre is off the screen: a list that's still settling isn't moved for nothing.
+    { const q = el.getBoundingClientRect(), cx = q.left + q.width / 2, cy = q.top + q.height / 2; if (cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
     const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
     const top = document.elementFromPoint(x, y);
     const t = top && el.contains(top) ? top : el;
@@ -66,6 +70,9 @@
     const f = t.closest('button,a,input,textarea,select,[tabindex],[contenteditable="true"]'); if (f) f.focus({ preventScroll: true });
     t.dispatchEvent(new PointerEvent('pointerup', p)); t.dispatchEvent(new MouseEvent('mouseup', o));
     t.dispatchEvent(new MouseEvent('click', o));
+    // No pointer stays behind (⌥N has none): leave, so a hover tooltip on the control doesn't stay on screen.
+    t.dispatchEvent(new PointerEvent('pointerout', p)); t.dispatchEvent(new MouseEvent('mouseout', o));
+    for (let e = t; e && e !== document.body; e = e.parentElement) { e.dispatchEvent(new PointerEvent('pointerleave', { ...p, bubbles: false })); e.dispatchEvent(new MouseEvent('mouseleave', { ...o, bubbles: false })); }
   }
   function editable() {
     const a = document.activeElement;
@@ -98,8 +105,29 @@
     if (down && key.length === 1) t.dispatchEvent(new KeyboardEvent('keypress', o));
     t.dispatchEvent(new KeyboardEvent('keyup', o));
   }
+  // Frames inside the app that run this agent too, and their steps in flight.
+  const readyKids = new Set(), kidWaits = new Map(); let kidSeq = 0;
+  const visibleFrame = () => [...document.querySelectorAll('iframe')].filter(f => f.contentWindow && readyKids.has(f.contentWindow) && visible(f))
+    .sort((a, b) => { const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(); return rb.width * rb.height - ra.width * ra.height; })[0] || null;
+  async function inFrame(s, fast, timeout) {
+    const t0 = Date.now(); let f;
+    while (!(f = visibleFrame())) { if (Date.now() - t0 > timeout) throw new Error('no frame for ' + JSON.stringify(s)); await sleep(50); }
+    const id = ++kidSeq, { frame, ...inner } = s;
+    const done = new Promise((res, rej) => { kidWaits.set(id, { win: f.contentWindow, res, rej }); setTimeout(() => { if (kidWaits.delete(id)) rej(new Error('frame step timed out')); }, timeout + 5000); });
+    f.contentWindow.postMessage({ d1live: 'step', id, step: inner, fast }, '*');
+    return done;
+  }
   async function step(s, fast) {
     const timeout = s.timeout || 10000;
+    if (s.frame) return inFrame(s, fast, timeout);
+    if (s.scrollTo !== undefined) { const el = await waitFor(s.scrollTo, timeout); el.scrollIntoView({ block: 'start', behavior: fast ? 'auto' : 'smooth' }); return sleep(fast ? 50 : 700); }
+    if (s.set !== undefined) {
+      const el = await waitFor(s.set, timeout);
+      const proto = Object.getPrototypeOf(el), d = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (d && d.set) d.set.call(el, String(s.value)); else el.value = String(s.value);
+      el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
     if (s.wait !== undefined) return sleep(fast ? 0 : s.wait);
     if (s.click !== undefined) return click(await waitFor(s.click, timeout));
     if (s.type !== undefined) return type(s.type, fast ? 0 : (s.ms ?? 28), s.into);
@@ -117,7 +145,14 @@
   });
   let chain = Promise.resolve();
   addEventListener('message', e => {
-    if (e.source !== parent || !e.data || !e.data.d1live) return;
+    if (!e.data || !e.data.d1live) return;
+    if (e.source !== parent) {
+      const m = e.data;
+      if (m.d1live === 'ready') readyKids.add(e.source);
+      else if (m.d1live === 'key') send(m);
+      else if (m.d1live === 'done') { const w = kidWaits.get(m.id); if (w && w.win === e.source) { kidWaits.delete(m.id); m.ok ? w.res() : w.rej(new Error(m.error)); } }
+      return;
+    }
     const m = e.data;
     if (m.d1live === 'step') chain = chain.then(async () => { await step(m.step, m.fast); if (m.fast) await quiet(); }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
