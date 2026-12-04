@@ -118,3 +118,20 @@ test('a window switched in place refits the map, also after a morph puts the cap
   pz.resize(app, m.doc);
   assert.equal(m.el.style.transform, 'translate(0px, 0px) scale(1)');
 });
+
+test('a step that lands before the captured window size is known leaves the map alone, then fits it once it is', () => {
+  const m = mapPage(), pane = m.doc.querySelector(m.PANE);
+  const flow = { panZoom: [{ app: 'w', pane: m.PANE, sel: m.SEL, rules: [] }] };
+  // Captured in a 1000×500 pane; shown in an 800 wide one (1080p at 2x). The size arrives after the step lands.
+  let known = null;
+  const pz = createPanZoom({ flow, frameKeyOf: () => null, recorded: () => known });
+  const app = { id: 'w', state: 's1', morphGen: 1 };
+  pane.clientWidth = 800;
+  pz.land(app, m.doc);
+  // Not read yet: the captured view isn't taken as made for this pane, and nothing marks it so.
+  assert.equal(m.el.style.transform, 'translate(0px, 0px) scale(1)');
+  assert.equal(m.el.__d1pz, undefined);
+  known = { w: 1000, h: 500 };
+  pz.resize(app, m.doc);
+  assert.equal(m.el.style.transform, 'translate(0px, 50px) scale(0.8)');
+});

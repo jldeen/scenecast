@@ -65,8 +65,12 @@ const note = e => { errors.push(String(e && e.stack || e)); };
 // Captured maps that pan and zoom (flow.panZoom, pan-zoom.js).
 // A map's captured view is for the pane at the window the screen was captured in: measured with the app's frame laid
 // out at that size for a moment (set and put back before anything is drawn).
+// Until that size is known (a step can land before it loads) the map isn't read: null, and it's read again, fitted, once
+// the size is in (taking the pane as it is now would keep the captured view as if it were made for this window).
 const pz = createPanZoom({ flow, frameKeyOf, note, recorded: (app, doc, measure) => {
-  const vp = snapVps.get((S[app.state] || {}).snap), f = app.iframe;
+  const snap = (S[app.state] || {}).snap;
+  if (snap && (!snapVps.has(snap) || snapPending.has(snap))) { const st = app.state; snapViewport(snap).then(() => { if (app.state === st) queueLayout(app); }); return null; }
+  const vp = snapVps.get(snap), f = app.iframe;
   if (!vp || !f || (Math.abs(f.clientWidth - vp[0]) < 1 && Math.abs(f.clientHeight - vp[1]) < 1)) return measure();
   const w = f.style.width, h = f.style.height, mw = f.style.maxWidth, mh = f.style.maxHeight;
   f.style.width = vp[0] + 'px'; f.style.height = vp[1] + 'px'; f.style.maxWidth = 'none'; f.style.maxHeight = 'none';
@@ -1600,11 +1604,15 @@ function restackRows(d) {
 // right) and the real page's script moves the popup with it. Here: where each popup was against its control is
 // measured once, with the page laid out at the capture's size for a moment (nothing is drawn in between), and kept on
 // every layout: the same side, gap and alignment (hvPlace).
-const snapVps = new Map();
-async function snapViewport(snap) {
-  if (!snap || snapVps.has(snap)) return;
+const snapVps = new Map(), snapPending = new Map();
+function snapViewport(snap) {
+  if (!snap) return Promise.resolve();
+  if (snapPending.has(snap)) return snapPending.get(snap);
+  if (snapVps.has(snap)) return Promise.resolve();
   snapVps.set(snap, null);
-  try { const m = await getJson(snapUrl(snap).replace(/\.html(?=$|\?)/, '.json')); if (m && m.viewport && m.viewport.w) snapVps.set(snap, [m.viewport.w, m.viewport.h]); } catch (e) {}
+  const p = getJson(snapUrl(snap).replace(/\.html(?=$|\?)/, '.json')).then(m => { if (m && m.viewport && m.viewport.w) snapVps.set(snap, [m.viewport.w, m.viewport.h]); }, () => {}).finally(() => snapPending.delete(snap));
+  snapPending.set(snap, p);
+  return p;
 }
 // Where the real page had a popup's control, from the popup itself: Base UI's positioner keeps the control's size
 // (--anchor-width, --anchor-height) and where the control is from the popup (--transform-origin: the gap on the side
@@ -1729,8 +1737,11 @@ function fitWidths(doc, gen) {
   doc.__d1fit = key;
   const els = [...doc.querySelectorAll('[style*="width"]')].filter(e => /(^|;)\s*width\s*:\s*[\d.]+px/.test(e.getAttribute('style') || ''));
   for (const e of els) if (e.__d1mw !== undefined) { e.style.maxWidth = e.__d1mw; delete e.__d1mw; }
+  // A part drawn through a transform (a pan-zoom map's canvas and what's on it) is as wide on screen as its scale makes
+  // it, not as its width says: capping that width squashes it. The map fits itself (pan-zoom.js).
+  const scaled = e => { for (let x = e; x && x !== doc.body; x = x.parentElement) if (W.getComputedStyle(x).transform !== 'none') return true; return false; };
   for (const e of els) {
-    const p = e.parentElement; if (!p || e === doc.body) continue;
+    const p = e.parentElement; if (!p || e === doc.body || scaled(e)) continue;
     const r = e.getBoundingClientRect(), pr = p.getBoundingClientRect(), pcs = W.getComputedStyle(p);
     if (r.width < 40 || /auto|scroll/.test(pcs.overflowX)) continue;
     const room = Math.min(pr.right - parseFloat(pcs.paddingRight || 0), W.innerWidth) - r.left;
@@ -2563,7 +2574,7 @@ window.d1 = {
   // Settled: nothing playing and no hover waiting to show or hide.
   // Settled: no move under way, fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
   // a cold start's first visit to a screen of icons, such as Copilot's Plugins, drew them a moment late).
-  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || a.preparing || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
+  idle: async () => { const t0 = Date.now(); while (busy || fontWaits.size || snapPending.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || a.preparing || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
   // Which captured hovers apply at a point, and whether their in-place changes fit (for tests/hover-check.mjs).
   hoverAt(x, y, id) {
     const app = apps[id || active];

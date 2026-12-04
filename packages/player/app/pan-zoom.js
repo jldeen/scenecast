@@ -127,6 +127,7 @@ export function createPanZoom({ flow, frameKeyOf, note = () => {}, recorded = (a
     // (Or the pane size the transform was last made for, here: a screen read again after a morph.)
     const mine = el.__d1pz && el.__d1pz.tr === (svg ? el.getAttribute('transform') : el.style.transform) ? el.__d1pz.size : null;
     const rec = mine || recorded(app, doc, () => ({ w: pane.clientWidth, h: pane.clientHeight }));
+    if (!rec) return null; // the captured window's size isn't known yet: read again once it is
     const fit0 = fitScale(e, rec, content), view1 = refit(view, rec, size), fit = fit0 * (view1.k / view.k);
     st = { el, pane, svg, view: view1, initial: { ...view1 }, fit, content, size, base: { view, size: rec, fit: fit0 }, refitted: view1 !== view, held: (e.rules || []).map(r => !!(r.hold && doc.querySelector(r.hold))), engaged: false };
     // Already right for this pane: what its transform is for, so a resize can refit it from here.
