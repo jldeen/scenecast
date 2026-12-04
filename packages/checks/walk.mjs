@@ -344,10 +344,16 @@ async function reachAll() {
 
 // ---- 4. composer: each field the path sends from, by every way in.
 const composer = { tried: 0, passed: 0, skipped: 0, tries: [] };
+// The path's typing on a screen: the field's first typing can be on another one (New can land on a later screen,
+// with its own script and its own place to send to).
+const typingOn = (app, st) => composerFields(flow, { all: true }).find(x => x.app === app && x.from === st);
 async function composerTry(f, entry, how, input = 'type') {
   await withPage(async page => {
     const row = { field: `${f.app} "${matcherName(f.field).slice(0, 60)}"`, entry, send: how, input };
     composer.tries.push(row);
+    // Send only where the recording has a Send for this field (a search box sends with Enter alone).
+    if (how === 'Send' && !f.button) { row.skipped = 'no Send button for this field'; composer.skipped++; return; }
+    let want = f;
     const k = keyOf(f.app);
     const stop = what => { row.what = what; fail('composer', row.arrived || f.app, `${entry}, ${input}, ${how}`, what); };
     if (!k) return stop(`${f.app} has no presenter key`);
@@ -375,6 +381,7 @@ async function composerTry(f, entry, how, input = 'type') {
       if (other) { await page.keyboard.press(MOD + 'Key' + other.key.toUpperCase()); await settle(page); await page.keyboard.press(MOD + 'Key' + k.toUpperCase()); await settle(page); await park(page); }
     }
     row.arrived = await page.evaluate(a => window.d1.state.states[a], f.app);
+    want = typingOn(f.app, row.arrived) || f;
     composer.tried++;
     const from = await errorsAt(page);
     const r = await reveal(page, f.field, f.app, 10);
@@ -386,17 +393,17 @@ async function composerTry(f, entry, how, input = 'type') {
     await page.waitForFunction(() => !Object.values(window.d1.state.filling || {}).some(Boolean) && !window.d1.filling, null, { timeout: 60000 }).catch(() => {}); await settle(page);
     const got = norm(await fieldText(page, f.field, f.app));
     row.typed = await page.evaluate(a => window.d1.state.states[a], f.app);
-    if (got !== norm(f.text)) return stop(`typed the script on ${row.arrived}; the box holds ${JSON.stringify(got.slice(0, 60))}${got.length > 60 ? '…' : ''}, not the script (replica on ${row.typed})`);
+    if (got !== norm(want.text)) return stop(`typed the script on ${row.arrived}; the box holds ${JSON.stringify(got.slice(0, 60))}${got.length > 60 ? '…' : ''}, not the script (replica on ${row.typed})`);
     if (how === 'Send') {
-      let b = f.button ? await reveal(page, f.button, f.app, 5) : null;
+      let b = want.button ? await reveal(page, want.button, f.app, 5) : null;
       if (!b) { const raw = await page.evaluate(scanControls, [f.app, CONTROL_SEL]); const c = raw.find(x => /^send\b/i.test(x.name) && !x.covered); b = c && { x: c.x, y: c.y }; }
       if (!b) return stop(`no Send button on ${row.typed}`);
       await clickAt(page, b.x, b.y);
     } else { await page.keyboard.press('Enter'); await settle(page); }
-    const ok = await onState(page, f.app, f.sent, SPEED > 1 ? 5000 : 60000);
+    const ok = await onState(page, f.app, want.sent, SPEED > 1 ? 5000 : 60000);
     const errs = await errorsSince(page, from);
     row.on = await page.evaluate(a => window.d1.state.states[a], f.app);
-    if (!ok) return stop(`${how} after typing on ${row.arrived} left the replica on ${row.on}, not ${f.sent}`);
+    if (!ok) return stop(`${how} after typing on ${row.arrived} left the replica on ${row.on}, not ${want.sent}`);
     if (errs.length) return stop(`errors: ${errs.slice(0, 2).join(' | ')}`);
     row.ok = true; composer.passed++;
   });

@@ -55,7 +55,7 @@ test('failScope: the path\'s screens and the ones its recorded clicks reach', ()
 });
 
 test('composerFields: fields the path sends from, not a result the typed text picks', () => {
-  assert.deepEqual(composerFields(flow), [{ app: 'a', field: { sel: '#q' }, text: 'hi there', typed: 's2t', sent: 'sent', button: { sel: 'button[aria-label="Send"]' }, step: 2 }]);
+  assert.deepEqual(composerFields(flow), [{ app: 'a', field: { sel: '#q' }, text: 'hi there', typed: 's2t', sent: 'sent', button: { sel: 'button[aria-label="Send"]' }, step: 2, from: 's2' }]);
 });
 
 test('isOpened and exitsFor: what was opened, and the ways out to try', () => {

@@ -175,13 +175,16 @@ export function exitsFor(kind, controls, outside) {
 
 // The fields she types in and sends from, per app: the first { type, text } on the path whose typed screen can be
 // sent (Enter or a send button), with its text, the screen typing reaches and the one sending reaches.
-export function composerFields(flow) {
+// all: every typing on the path (not one per field), each with the screen it's typed on (from).
+export function composerFields(flow, { all = false } = {}) {
   const S = flow.states || {}, out = [];
   const path = flow.path || [];
   const to = t => t.stream ? ((flow.streams || {})[t.stream] || {}).to : t.to;
   const seen = new Set();
+  let from = null;
   for (let i = 0; i < path.length; i++) {
-    const s = path[i];
+    const s = path[i], at = from;
+    if (s.checkpoint) from = s.checkpoint;
     if (!s.type || !s.text) continue;
     const typed = s.checkpoint, st = S[typed];
     if (!st) continue;
@@ -190,9 +193,9 @@ export function composerFields(flow) {
     const send = (st.on || []).filter(t => to(t) && (t.enter || (t.click && t.typedFrom && sends(t))));
     if (!send.length) continue;
     const key = st.app + '|' + JSON.stringify(s.type);
-    if (seen.has(key)) continue;
+    if (seen.has(key) && !all) continue;
     seen.add(key);
-    out.push({ app: st.app, field: s.type, text: s.text, typed, sent: to(send[0]), button: (send.find(t => t.click) || {}).click || null, step: i });
+    out.push({ app: st.app, field: s.type, text: s.text, typed, sent: to(send[0]), button: (send.find(t => t.click) || {}).click || null, step: i, from: at });
   }
   return out;
 }

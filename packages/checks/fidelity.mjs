@@ -682,7 +682,10 @@ try {
     const r = await node('checks/walk.mjs', [...a, ...MX]);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'walk', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('walk', 'Presenter walk (real mouse and keyboard)', 'fail', r.out.slice(-1500));
-    add('walk', 'Presenter walk (real mouse and keyboard)', rep.pass ? 'pass' : 'fail', `${rep.summary} (walk/report.md)` + (rep.pass ? '' : '\n' + rep.failures.slice(0, 60).map(f => f.line).join('\n') + (rep.failures.length > 60 ? `\n… ${rep.failures.length - 60} more in walk/report.md` : '')));
+    // Dead controls (reach) are listed for the presenter (a capture can't do what the live page did there), not a
+    // failure: a step, an exit or a composer path that doesn't work is.
+    const hard = rep.failures.filter(f => f.part !== 'reach');
+    add('walk', 'Presenter walk (real mouse and keyboard)', hard.length ? 'fail' : rep.pass ? 'pass' : 'warn', `${rep.summary} (walk/report.md)` + (rep.pass ? '' : '\n' + [...hard, ...rep.failures.filter(f => f.part === 'reach')].slice(0, 60).map(f => f.line).join('\n') + (rep.failures.length > 60 ? `\n… ${rep.failures.length - 60} more in walk/report.md` : '')));
   } });
 
   tasks.push({ id: 'focus', deps: [], run: async () => {
