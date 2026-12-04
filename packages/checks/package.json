@@ -1,7 +1,7 @@
 {
   "name": "@stuntdouble/checks",
   "version": "0.5.8",
-  "description": "StuntDouble's checks: the fidelity checklist (two runs, cold starts, clicks, hovers, drags, zoom, focus points, secret scan, contact sheets), real vs replica, and the fixer (fixer/: pluggable diagnosers and per-demo patches).",
+  "description": "StuntDouble's checks: the fidelity checklist (two runs, cold starts, the presenter walk, clicks, hovers, drags, zoom, focus points, secret scan, contact sheets), real vs replica, and the fixer (fixer/: pluggable diagnosers and per-demo patches).",
   "type": "module",
   "license": "MIT",
   "repository": {

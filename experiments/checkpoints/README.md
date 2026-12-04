@@ -23,7 +23,7 @@ The production version is `"recorder": "checkpoints"` ([docs/recorder.md](../../
 
 ```bash
 node experiments/checkpoints/to-raw.mjs <replica dir> <the demo it was recorded from> <new demo dir>
-scenecast build --demo <new demo dir> && node packages/checks/walk.mjs --demo <new demo dir>
+scenecast build --demo <new demo dir> && node packages/checks/readiness.mjs --demo <new demo dir>
 ```
 
 - **Other tools:**

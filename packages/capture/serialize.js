@@ -182,7 +182,9 @@ async (opts) => {
     if (isInput) {
       const t = (el.type || '').toLowerCase();
       if (t === 'checkbox' || t === 'radio') { if (el.checked) s += ' checked=""'; if (el.indeterminate) s += ' data-d1-indeterminate=""'; }
-      else if (t !== 'password' && t !== 'file' && el.value) s += ' value="' + escAttr(el.value) + '"';
+      // A hidden input shows nothing; its value is the page's form state (SharePoint's Word host keeps an access token
+      // and download codes there), never kept.
+      else if (t !== 'password' && t !== 'file' && t !== 'hidden' && el.value) s += ' value="' + escAttr(el.value) + '"';
     }
     if (tag === 'option' && el.selected) s += ' selected=""';
     if (el.scrollTop || el.scrollLeft) s += ' data-d1-scroll="' + Math.round(el.scrollTop) + ',' + Math.round(el.scrollLeft) + '"';
@@ -317,6 +319,9 @@ async (opts) => {
       // The same faces with their parts apart (a family can end in a number, and a weight can be a range).
       fontFaces: [...document.fonts].filter(f => f.status === 'loaded').map(f => ({ family: f.family, weight: f.weight, style: f.style })),
       fontFiles,
+      // The room a scrollbar takes on this page: 0 for overlay ones (drawn over the page, gone at rest), 15 or so for
+      // classic ones (a mouse on a Mac, Windows), or the page's own width. The replica keeps it (capture/bars.mjs).
+      scrollbar: opts.body ? undefined : (() => { const d = doc.createElement('div'); d.style.cssText = 'position:absolute;top:-999px;width:100px;height:100px;overflow:scroll'; (doc.body || html).appendChild(d); const w = d.offsetWidth - d.clientWidth; d.remove(); return w; })(),
       at: new Date().toISOString(),
     },
   };

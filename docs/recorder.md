@@ -73,6 +73,10 @@ answer streaming in). Every side path also says how much of its time was fixed w
 - **Every font file the page loaded**, including ones loaded by script through the FontFace API (no @font-face rule
   in any stylesheet): listed with the capture (`meta.fontFiles`) and fetched, so `scenecast fidelity` can match the
   replica's fonts to the real files.
+- **Each frame's scrollbars**: the room they took on the live page (`meta.scrollbar`: 0 for overlay ones) and whether
+  the clean picture hid them (`meta.shotBars`). The replica shows them the way the picture did, in any browser: none
+  for a Mac capture (scrolling kept), classic ones at the captured width where the browser's own differ. Captures
+  from before December 2026 have neither and get the Mac's look: none.
 
 ### Speed: waiting for a quiet screen
 
@@ -165,7 +169,7 @@ any recording. Only checkpoint takes join, and an app is in one take only.
 
 Hovers that show a card only by script aren't recorded yet; CSS hovers work as they do live. Controls she never used
 do nothing in the replica. The build, edits, presenter swap and player are the usual ones. `scenecast check` walks
-a checkpoint replica as she presents it (`walk`, [checklist](engine/checklist.md); `--only walk` for the walk alone).
+a checkpoint replica as she presents it (`ready`, [checklist](engine/checklist.md); `--only ready` for that alone).
 
 ## The capture browser (opt-in)
 

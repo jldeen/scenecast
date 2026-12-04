@@ -358,8 +358,20 @@ fn export_into(bundle: &Path, output: &Path, manifest: &BundleManifest) -> Resul
             include_bytes!("../../../packages/player/app/presenter-swap.js").as_slice(),
         ),
         (
+            "app/pan-zoom.js",
+            include_bytes!("../../../packages/player/app/pan-zoom.js").as_slice(),
+        ),
+        (
             "app/presenter-key.js",
             include_bytes!("../../../packages/player/app/presenter-key.js").as_slice(),
+        ),
+        (
+            "app/bands.js",
+            include_bytes!("../../../packages/player/app/bands.js").as_slice(),
+        ),
+        (
+            "app/nav.js",
+            include_bytes!("../../../packages/player/app/nav.js").as_slice(),
         ),
         (
             "app/focus-module.js",

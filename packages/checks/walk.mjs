@@ -1,337 +1,472 @@
-// The readiness walk: a replica as she presents it, first pass, no repairs. In the installed Chrome in a real window
-// off the screen (as its pictures were taken: headless draws text differently), at her window size (default 1454×674
-// at 110 %: 1322×613 at a pixel ratio of 2.2) and the stage's (1920×1080 at 1× and 2×). One Chrome per pixel ratio,
-// drawing at it for real (--force-device-scale-factor): an emulated ratio doesn't reach a frame from another site
-// (Dec 3's rehearsal). Only the size is emulated (on Windows a window can't be bigger than the display). Seven parts:
-//   next      ⌥N alone, from a cold load: every press lands on the recorded path's next screen, in order, in every app
-//   mouse     the recorded path with real input, from a cold load: each click a mouse click on its control where it
-//             is, each typed text typed, each Enter and Escape pressed, each app switch its ⌥ key; each lands where
-//             the recording did
-//   arrival   each screen reached by ⌥N looks like the same screen opened directly (a pixel compare, at most 2 % apart,
-//             both settled, the mouse parked off every control at the window's right edge), and no tooltip is up
-//   sizes     on each screen of the path, a live switch to the stage sizes and back, no reload: nothing runs off the
-//             side, every overlay stays by its control, the page and its frames take each size, and the screen comes
-//             back as it was (2 %)
-//   stage     each screen of the path in a Chrome of its own at each stage size: it fits, its overlays are by their
-//             controls, and no tooltip is up
-//   density   every page walked, and each of its frames, draws at the size and pixel ratio under test
-//   offline   nothing the replica does leaves this machine
-// Writes .out/walk/walk.json and walk.md (failing pairs of pictures under .out/walk/), exits 1 on any failure.
-//   node checks/walk.mjs --demo <dir> [--url …] [--size 1322x613x2.2] [--pixel-max 0.02] [--only next,mouse,…]
-import { at as __at } from '@stuntdouble/core/lib/at.mjs';
-import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+// The presenter walk: the replica used the way a presenter uses it, with the real mouse and keyboard only (Playwright
+// mouse clicks at a control's middle, typing, Enter, the presenter keys). The other checks drive the recorded
+// transitions; this one finds what they can't: a New button or a composer that does nothing on a screen the path
+// never typed on, a row that goes nowhere, a Send that doesn't send, a trace she can't get out of.
+//   node checks/walk.mjs --demo <dir> [--url http://127.0.0.1:<port>/] [--speed 10] [--jobs N] [--out dir]
+//                        [--parts walk,reach,exits,composer] [--all] [--states id,id] [--cap 30 | --no-cap]
+// Four parts, side by side in --jobs pages of headless Chrome at the demo's viewport, on the replica's ?speed= clock:
+//   walk      From a cold load, the whole talk track (flow.path) as she does it: the app's ⌥ key to switch apps, a
+//             click on the step's control, the scripted text typed (⌥P where the path uses it), Enter. After each
+//             step the replica must be on the step's checkpoint, with no errors. After a miss, a beat key that puts
+//             the app back on the expected screen (⌥0–9) is pressed, as she would; with none, the app's next steps
+//             are counted as skipped until one lands again.
+//   reach     Every visible control (links, buttons, tabs, tree and menu items, list rows, nav items) on each screen,
+//             clicked with the mouse from a fresh arrival there. Each must go to a recorded screen, open or close a
+//             recorded menu or pane, or change the page; anything else is a dead click. A menu or popup a click opens
+//             must sit against the control, on screen, on the side it says (walk-lib popupOff). The player draws nothing
+//             for a click it has no recording of (on stage anything drawn would give it away), so a silent click
+//             is dead; a player that counts them (window.d1.misses) is believed, and so is its dry run (d1.clickAt):
+//             a control for the screen already showing, a zoom button or a disabled control is inert, not dead.
+//             Dead clicks fail on the path's screens and the ones its recorded clicks reach; on others (--all) they're listed. Disabled, inert,
+//             covered and window title-bar controls are skipped; --cap clicks at most N per screen (the rest are
+//             reported as capped).
+//   exits     Every screen she opened (a menu, dialog, drawer, a screen with its own Escape, a detail page with a
+//             breadcrumb a click leads to), from a fresh arrival: Escape, a click outside (menus), each close and
+//             back control, the breadcrumb. One must work, and every close and back must. The player has no
+//             browser history, so there's no browser back to try.
+//   composer  Each field the path types into and sends from, reached each way she can reach it: its app key from a
+//             cold start, the New control there, and coming back from another app after the path's steps up to the
+//             typing. The scripted text typed, the box holding exactly it, then Send clicked (or Enter): the replica
+//             must reach the screen the path's send reached.
+// Screens are reached for reach and exits with d1.go (a fresh arrival, the same every time); every action checked
+// is real input. d1 is otherwise only read.
+// --states limits reach and exits to those screens; --all takes every screen. Writes <out>/report.json and report.md
+// (out: .out/walk, or $REPLICA_OUT/walk). Exits 1 on any failure.
+import { chromium } from 'playwright-core';
+import { fileURLToPath } from 'node:url';
+import { perSizeMain, sizeOf, contextFor } from './matrix.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { cpus } from 'node:os';
 import { loadDemo, bundleFlow, arg } from '@stuntdouble/core/lib/demo.mjs';
-import { openCaptureBrowser } from '@stuntdouble/capture/browser.mjs';
+import { MOD, idle, locate } from './drive.mjs';
+import { CONTROL_SEL, scanControls, scanOpen, scanPopups, popupOff, pickControls, classify, failScope, isOpened, exitsFor, composerFields, likelyDead, label, matcherName } from './walk-lib.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const MOD = process.platform === 'win32' ? 'Control+Alt+' : 'Alt+';
-const PIXEL_MAX = +arg(args, '--pixel-max', 0.02);
-const only = new Set((arg(args, '--only', '') || '').split(',').filter(Boolean));
-const want = id => !only.size || only.has(id);
-const [hw, hh, hd] = (arg(args, '--size', '1322x613x2.2')).split('x').map(Number);
-const HER = { name: 'her', width: hw, height: hh, dpr: hd };
-const STAGE = [{ name: 'stage-1080p', width: 1920, height: 1080, dpr: 1 }, { name: 'stage-4k', width: 1920, height: 1080, dpr: 2 }];
-const OUT = join(demo.out, 'walk');
-rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
-
-// The replica server: started here if it isn't running (as fidelity does), never on the demo's own port.
-let URL = arg(args, '--url', null), server = null;
-const up = async u => { try { return (await fetch(new globalThis.URL('__replica/status', u))).ok; } catch (e) { return false; } };
-// One asked for (--url: a static export has no status page) is walked as it is, never swapped for the demo's.
-if (!URL) {
-  const port = await new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
-  URL = `http://127.0.0.1:${port}/`;
-  server = spawn(process.execPath, [__at('player/serve.mjs'), '--demo', demo.dir, '--port', String(port)], { stdio: 'ignore', env: { ...process.env, REPLICA_NO_OPEN: '1', REPLICA_EXIT_WITH_PARENT: '1' } });
-  for (let i = 0; i < 150 && !(await up(URL)); i++) await sleep(100);
-  if (!(await up(URL))) { console.log(`FAIL walk: the replica server didn't start (${URL})`); process.exit(2); }
-}
-const flow = await bundleFlow(URL).catch(e => { console.log(`FAIL walk: no replica at ${URL} (${e.message.split('\n')[0].slice(0, 120)})`); process.exit(2); });
+// --sizes, --zooms, --matrix: the walk once per window size (matrix.mjs); --size: this run's.
+await perSizeMain(fileURLToPath(import.meta.url), args, demo, 'walk');
+const URL0 = arg(args, '--url', demo.url);
+const SPEED = +arg(args, '--speed', 10);
+const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
+const CAP = args.includes('--no-cap') ? 0 : +arg(args, '--cap', 30);
+const PARTS = new Set(String(arg(args, '--parts', 'walk,clicker,reach,exits,composer')).split(','));
+const OUT = arg(args, '--out', join(demo.out, 'walk'));
+const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
+const VP = sizeOf(args, demo.cfg.viewport), SIZED = args.includes('--size');
+const fileBase = new globalThis.URL(URL0).protocol === 'file:' ? new globalThis.URL('.', URL0).href : null;
+const URL = (u => { if (SPEED > 1) u.searchParams.set('speed', String(SPEED)); return u.href; })(new globalThis.URL(URL0));
+const flow = await bundleFlow(URL0);
 const S = flow.states;
-const keyOf = Object.fromEntries((flow.apps || []).filter(a => a.key).map(a => [a.id, a.key.toUpperCase()]));
+const T0 = Date.now();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// A rest on the control before the click (its hover showing, as when she clicks), and one after it.
+const REST = SPEED > 1 ? 40 : 600, AFTER = SPEED > 1 ? 60 : 400;
+const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
+const keyOf = app => (flow.apps.find(a => a.id === app) || {}).key;
+const failures = [], listed = [], exempt = [];
+// Exempt dead clicks (listed in the report, never failed): a row of a list the scripted path doesn't click (run rows,
+// evaluation lists: the talk track never opens them), unless demo.json walk.exemptRows is false; plus demo.json
+// walk.exempt [{ role?, name?, nameStarts?, state?, reason }]. Nav, tabs, buttons and the path's own clicks still gate.
+const WALKCFG = (demo.cfg && demo.cfg.walk) || {};
+const pathNames = new Set((flow.path || []).filter(s => s.click).map(s => norm(s.click.text || s.click.textStarts || matcherName(s.click)).toLowerCase()));
+const onPath = c => { const n = norm(c.name || '').toLowerCase(); return n && [...pathNames].some(p => p && (n === p || n.startsWith(p) || p.startsWith(n))); };
+function exemptWhy(d) {
+  for (const e of WALKCFG.exempt || []) {
+    if (e.state && e.state !== d.state) continue;
+    if (e.role && e.role !== d.c.role) continue;
+    if (e.name && norm(d.c.name || '') !== e.name) continue;
+    if (e.nameStarts && !norm(d.c.name || '').startsWith(e.nameStarts)) continue;
+    return e.reason || 'listed in demo.json walk.exempt';
+  }
+  if (WALKCFG.exemptRows !== false && d.likely === 'a row of a list' && !onPath(d.c)) return 'a list row the talk track never clicks';
+  return null;
+}
+const fail = (part, state, control, what) => failures.push({ part, state, control, what });
 
-// The path as she walks it: each step with its app and the screen it lands on.
-const steps = [];
-{ let app = (flow.beats && flow.beats[0] && flow.beats[0].active) || (flow.apps[0] || {}).id;
-  for (const [i, s] of (flow.path || []).entries()) {
-    if (s.app) app = s.app;
-    const st = s.checkpoint && S[s.checkpoint] ? s.checkpoint : null;
-    if (st && S[st].app) app = S[st].app;
-    steps.push({ i, app, to: st, step: s });
-  } }
-
-const chromes = new Map();
-async function chromeFor(dpr) {
-  if (!chromes.has(dpr)) chromes.set(dpr, openCaptureBrowser({ flags: [`--force-device-scale-factor=${dpr}`], light: true, log: () => {} }));
-  const c = await chromes.get(dpr);
-  if (!c) { console.log('FAIL walk: no Chrome to walk the replica in'); process.exit(2); }
-  return c;
+// ---- pages: at most JOBS at once, each its own context with its errors and off-site requests collected.
+const browser = await chromium.launch({ channel: process.env.REPLICA_CHROME_CHANNEL || 'chrome', headless: true });
+let slots = JOBS; const waiting = [];
+const acquire = () => slots > 0 ? (slots--, Promise.resolve()) : new Promise(r => waiting.push(r));
+const release = () => { const w = waiting.shift(); if (w) w(); else slots++; };
+async function withPage(fn) {
+  await acquire();
+  // The demo's viewport; at 1x (clicks land in CSS pixels the same at any density, and 2x draws four times the pixels).
+  // At a given --size, its density and zoom, as Chrome has them.
+  const ctx = await browser.newContext(SIZED ? contextFor(VP) : { viewport: { width: VP.width, height: VP.height }, deviceScaleFactor: 1 });
+  try {
+    const page = await ctx.newPage();
+    page.noise = [];
+    page.on('pageerror', e => page.noise.push('pageerror: ' + e.message.slice(0, 160)));
+    page.on('console', m => { if (m.type() === 'error') page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
+    page.on('request', r => { if (!/^(http:\/\/(127\.0\.0\.1|localhost)[:/]|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
+    await page.goto(URL);
+    await page.waitForFunction(() => window.d1 && window.d1.state.active);
+    await idle(page);
+    return await fn(page);
+  } finally { await ctx.close().catch(() => {}); release(); }
 }
-const cb = await chromeFor(HER.dpr);
-const outside = new Set();
-const errors = [];
-const parts = {};
-const fail = (part, what) => (parts[part].problems.push(what), console.log(`FAIL ${part}: ${what}`));
-const begin = id => (parts[id] = { problems: [], t0: Date.now() });
-begin('density');
-// The page at the size under test, and each of its frames at its pixel ratio: what isn't is said.
-async function densityOf(page, z) {
-  const bad = [];
-  for (const f of page.frames()) {
-    const r = await f.evaluate(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, url: location.href.slice(0, 80) })).catch(() => null);
-    if (!r) continue;
-    const top = f === page.mainFrame();
-    if (Math.abs(r.dpr - z.dpr) > 0.01) bad.push(`${top ? 'the page' : `a frame (${r.url})`} draws at ${Math.round(r.dpr * 100) / 100}×, not ${z.dpr}×`);
-    if (top && (Math.abs(r.w - z.width) > 1 || Math.abs(r.h - z.height) > 1)) bad.push(`the page is ${r.w}×${r.h}, not ${z.width}×${z.height}`);
-  }
-  return bad;
-}
-async function open(vp = HER) {
-  // The size emulated, the ratio left as the browser draws (0: not overridden).
-  const page = await (await chromeFor(vp.dpr)).open('about:blank', { viewport: { width: vp.width, height: vp.height, dpr: 0 } });
-  page.on('request', r => { const u = r.url(); if (!u.startsWith(URL) && !/^(data|blob|about|chrome-extension):/.test(u)) outside.add(u.slice(0, 160)); });
-  page.on('pageerror', e => errors.push(e.message.slice(0, 200)));
-  await page.goto(URL);
-  await page.waitForFunction(() => window.d1 && window.d1.state && window.d1.state.active, null, { timeout: 60000 });
-  await settle(page);
-  for (const b of await densityOf(page, vp)) fail('density', `${vp.name} (${vp.width}×${vp.height} at ${vp.dpr}×): ${b}`);
-  return page;
-}
-// The mouse off every control: at the window's right edge, half way down.
-async function park(page) {
-  const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
-  await page.mouse.move(w - 2, Math.round(h / 2));
-}
-// Tooltips up with nothing hovered (the mouse parked), in the page and its frames: their words.
-const strayTips = page => page.evaluate(() => {
-  const docs = [document], out = new Set();
-  for (let i = 0; i < docs.length; i++) for (const f of docs[i].querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} }
-  for (const d of docs) for (const el of d.querySelectorAll('[role=tooltip], .tooltip, [class*="tooltip__content" i], [class*="tooltip-content" i], [class*="tooltipcontent" i]')) {
-    const r = el.getBoundingClientRect(), cs = d.defaultView.getComputedStyle(el), v = d.defaultView;
-    if (r.width < 4 || r.height < 4 || cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity < 0.05 || el.closest('[aria-hidden="true"]')) continue;
-    if (r.right <= 0 || r.bottom <= 0 || r.left >= v.innerWidth || r.top >= v.innerHeight) continue;
-    const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-    if (t) out.add(t);
-  }
-  return [...out];
-});
-// What doesn't fit on an app's screen: how far it runs off the side, and overlays away from their controls.
-const layoutOf = (page, app) => page.evaluate(app => {
-  const d = window.d1.doc(app), de = d.documentElement, out = { over: Math.max(0, de.scrollWidth - de.clientWidth), off: [] };
-  for (const el of d.querySelectorAll('[data-sd-anchor]')) {
-    const [trig] = el.getAttribute('data-sd-anchor').split(' ');
-    const t = d.querySelector(`[data-sdn="${trig}"]`);
-    if (!t) continue;
-    const p = el.getBoundingClientRect(), c = t.getBoundingClientRect();
-    if (!p.width || !c.width) continue;
-    const gap = Math.max(0, p.top - c.bottom, c.top - p.bottom, p.left - c.right, c.left - p.right);
-    const inView = p.left >= -1 && p.top >= -1 && p.right <= d.defaultView.innerWidth + 1 && p.bottom <= d.defaultView.innerHeight + 1;
-    if (gap > 24 || !inView) out.off.push(`${el.getAttribute('role') || el.localName} ${Math.round(gap)} px from its control${inView ? '' : ', past the window\'s edge'}`);
-  }
-  return out;
+// The pointer off to the side, where path.js parks it, so no hover is showing.
+const park = page => page.mouse.move(VP.width - 6, Math.round(VP.height * 0.6));
+const settle = async page => { await sleep(SPEED > 1 ? 30 : 200); await idle(page); };
+// The errors the replica and the page reported since `from` (counts from errorsAt).
+const errorsAt = page => page.evaluate(() => window.d1.errors.length).then(n => ({ d1: n, noise: page.noise.length }));
+const errorsSince = async (page, from) => [...(await page.evaluate(n => window.d1.errors.slice(n).map(String), from.d1)), ...page.noise.slice(from.noise)].map(e => String(e).slice(0, 200));
+// What the page says, to tell what a click did (walk-lib classify): states, the app's open recorded clicks, flags,
+// step groups, the player's count of clicks it had nothing for (if it keeps one), and the page's markup in short.
+const snap = (page, app) => page.evaluate(app => {
+  const d = window.d1, st = d.state, top = d.doc(app), docs = [top];
+  for (const f of top.querySelectorAll('iframe')) { try { if (f.contentDocument && f.contentDocument.body) docs.push(f.contentDocument); } catch (e) { /* another origin */ } }
+  const sig = docs.map(x => x.body ? x.body.innerHTML.replace(/\sstyle="[^"]*anchor-name[^"]*"/g, '').replace(/\sstyle="([^"]*)"/g, (m, v) => ` style="${v.replace(/\s+/g, '')}"`).length + ':' + x.body.querySelectorAll('*').length + ':' + x.body.innerText.length : '').join('|');
+  const m = d.misses;
+  return { active: st.active, states: st.states, clicks: d.clicks(app).map(c => c.id), flags: JSON.stringify(d.flags(app)), groups: JSON.stringify(d.groups(app).open), misses: typeof m === 'number' ? m : Array.isArray(m) ? m.length : null, sig };
 }, app);
-const settle = async page => { await page.evaluate(() => window.d1.idle()).catch(() => {}); await sleep(250); await page.evaluate(() => window.d1.idle()).catch(() => {}); };
-const where = page => page.evaluate(() => { const s = window.d1.state; return { app: s.active, state: s.states[s.active] }; });
-const go = async (page, app, state) => { await page.evaluate(([a, s]) => window.d1.go(a, s), [app, state]); await settle(page); };
-let cmpPage = null;
-// How much of two pictures differs (0..1), at a quarter scale, a channel off by more than 48 counting (layout-check's).
-async function pixelDiff(a, b) {
-  if (!cmpPage) cmpPage = await cb.open('about:blank', { viewport: { width: 400, height: 300, dpr: 1 } });
-  return cmpPage.evaluate(async ([x, y]) => {
-    const load = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = 'data:image/png;base64,' + src; });
-    const [A, B] = await Promise.all([load(x), load(y)]);
-    const w = Math.max(1, Math.round(A.width / 4)), h = Math.max(1, Math.round(A.height / 4));
-    const px = img => { const c = new OffscreenCanvas(w, h), g = c.getContext('2d'); g.drawImage(img, 0, 0, w, h); return g.getImageData(0, 0, w, h).data; };
-    const p = px(A), q = px(B); let off = 0;
-    for (let i = 0; i < p.length; i += 4) if (Math.abs(p[i] - q[i]) > 48 || Math.abs(p[i + 1] - q[i + 1]) > 48 || Math.abs(p[i + 2] - q[i + 2]) > 48) off++;
-    return off / (w * h);
-  }, [a.toString('base64'), b.toString('base64')]);
+// A fresh arrival on a screen: loaded as the replica loads it, its app in front, nothing hovered.
+async function arrive(page, id) {
+  await page.evaluate(([a, s]) => window.d1.go(a, s), [S[id].app, id]);
+  await page.evaluate(a => window.d1.activate(a), S[id].app);
+  await settle(page); await park(page); await settle(page);
 }
-const shot = async page => { await park(page); await sleep(300); await settle(page); return page.screenshot(); };
-
-// 1 · ⌥N alone.
-const reached = [];
-if (want('next') || want('arrival')) {
-  begin('next');
-  const page = await open();
-  let at = await where(page);
-  const seen = [at];
-  for (let n = 0; n < steps.length + 2; n++) {
-    await page.keyboard.press(MOD + 'KeyN'); await settle(page);
-    const now = await where(page);
-    if (now.app === at.app && now.state === at.state) {
-      // A step that only switches apps or fills a field without leaving the screen: one more press is the same step.
-      await page.keyboard.press(MOD + 'KeyN'); await settle(page);
-      const again = await where(page);
-      if (again.app === at.app && again.state === at.state) break;
-      at = again;
-    } else at = now;
-    seen.push(at);
+const clickAt = async (page, x, y) => { await page.mouse.move(x, y, { steps: 2 }); await sleep(REST); await page.mouse.click(x, y); await sleep(AFTER); await idle(page); await park(page); await idle(page); };
+// The matcher's element brought on screen with the wheel, as she would, then where it is (or null).
+async function reveal(page, m, app, tries = 20) {
+  let r = null, last = null;
+  for (let i = 0; i < tries && !(r && r.w); i++) { r = await locate(page, m, app); if (!(r && r.w)) await sleep(100); }
+  for (let i = 0; r && r.w && i < 10; i++) {
+    if ((r.y >= 4 && r.y <= VP.height - 4) || (last && Math.abs(last.y - r.y) < 1)) break;
+    last = r;
+    await page.mouse.move(Math.min(Math.max(r.x, 200), VP.width - 200), Math.round(VP.height / 2));
+    await page.mouse.wheel(0, Math.max(-700, Math.min(700, r.y - VP.height / 2))); await sleep(SPEED > 1 ? 150 : 350);
+    r = await locate(page, m, app);
   }
-  // A screen that changes by itself a moment after it's reached (the path's next step is late) isn't one ⌥N stops on.
-  const wantSeq = []; steps.forEach((s, i) => { if (s.to && !(steps[i + 1] && steps[i + 1].step.late) && !(wantSeq.length && wantSeq[wantSeq.length - 1].state === s.to && wantSeq[wantSeq.length - 1].app === s.app)) wantSeq.push({ app: s.app, state: s.to }); });
-  const got = []; for (const s of seen) if (!(got.length && got[got.length - 1].state === s.state && got[got.length - 1].app === s.app)) got.push(s);
-  let k = 0; while (k < wantSeq.length && got[k] && got[k].app === wantSeq[k].app && got[k].state === wantSeq[k].state) k++;
-  parts.next.inOrder = k; parts.next.of = wantSeq.length;
-  if (k < wantSeq.length) fail('next', `⌥N went ${got.slice(Math.max(0, k - 1), k + 2).map(s => s.app + ':' + s.state).join(' → ')}; the path goes ${wantSeq.slice(Math.max(0, k - 1), k + 2).map(s => s.app + ':' + s.state).join(' → ')} (${k} of ${wantSeq.length} in order)`);
-  for (const s of got.slice(0, k)) reached.push(s);
-  console.log(`next: ${k}/${wantSeq.length} screens in order by ⌥N alone`);
-  await page.close();
+  return r && r.w ? r : null;
+}
+const fieldText = (page, m, app) => page.evaluate(([m, a]) => window.d1.text(m, a), [m, app]);
+// A step of the path, done with the real mouse and keyboard. Throws with what went wrong.
+async function doStep(page, s, app, tries) {
+  if (s.app) {
+    const k = keyOf(s.app);
+    if (!k) throw new Error(`${s.app} has no presenter key`);
+    await page.keyboard.press(MOD + 'Key' + k.toUpperCase()); await settle(page);
+    if ((await page.evaluate(() => window.d1.state.active)) !== s.app) throw new Error(`⌥${k} didn't bring ${s.app} up`);
+  } else if (s.click) {
+    const r = await reveal(page, s.click, app, tries);
+    if (!r) throw new Error(`"${matcherName(s.click).slice(0, 70)}" isn't on ${await page.evaluate(a => window.d1.state.states[a], app)}`);
+    await clickAt(page, r.x, r.y);
+  } else if (s.type || s.clear) {
+    const m = s.type || s.clear;
+    if (!(await page.evaluate(([m, a]) => window.d1.focused(m, a), [m, app]))) {
+      const r = await reveal(page, m, app, tries);
+      if (!r) throw new Error(`the field "${matcherName(m).slice(0, 70)}" isn't on ${await page.evaluate(a => window.d1.state.states[a], app)}`);
+      await page.mouse.click(r.x, r.y); await settle(page);
+    }
+    if (norm(await fieldText(page, m, app))) { await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.press('Backspace'); await settle(page); }
+    if (s.type) await page.keyboard.type(s.text, { delay: SPEED > 1 ? 2 : 12 });
+    await settle(page);
+  } else if (s.enter) { await page.keyboard.press('Enter'); await settle(page); await park(page); }
+  else if (s.key) { await page.keyboard.press(String(s.key).replace(/^(Alt|Option)\+/i, MOD)); await settle(page); }
+}
+const stepName = s => s.app ? `⌥${keyOf(s.app) || '?'} (${s.app})` : s.click ? `click "${matcherName(s.click).slice(0, 60)}"` : s.type ? `type into "${matcherName(s.type).slice(0, 50)}"` : s.clear ? 'clear a field' : s.enter ? 'Enter' : s.key ? `key ${s.key}` : JSON.stringify(s).slice(0, 60);
+// Waits (a moment, at most) for an app to be on a screen.
+const onState = (page, app, id, ms) => page.waitForFunction(([a, s]) => window.d1.state.states[a] === s, [app, id], { timeout: ms, polling: 50 }).then(() => true, () => false);
+
+// ---- 1. the walk: the path, step by step, from a cold load.
+const walk = { walked: 0, passed: 0, failed: 0, skipped: 0, steps: [] };
+async function walkPath() {
+  await withPage(async page => {
+    let app = (await page.evaluate(() => window.d1.state)).active;
+    await page.keyboard.press(MOD + 'Digit0'); await settle(page); await park(page);
+    const derailed = {}, prev = {};
+    const beatFor = (a, id) => (flow.beats || []).findIndex((x, k) => k < 10 && x.active === a && x.states[a] === id);
+    for (const s of flow.path || []) {
+      if (s.app) app = s.app;
+      const want = s.checkpoint, wapp = (S[want] || {}).app || app;
+      // Off track: back on as she would, with the first beat key that puts this app where the step starts from.
+      let rejoined = null;
+      if (derailed[wapp] && prev[wapp] && beatFor(wapp, prev[wapp]) >= 0) {
+        const b = beatFor(wapp, prev[wapp]);
+        await page.keyboard.press(MOD + 'Digit' + b); await settle(page); await park(page);
+        delete derailed[wapp]; rejoined = `⌥${b}`;
+      }
+      if (want) prev[wapp] = want;
+      const from = await errorsAt(page);
+      let err = null;
+      try { await doStep(page, s, app, derailed[wapp] ? 5 : 20); } catch (e) { err = String(e.message || e); }
+      if (!want) continue;
+      walk.walked++;
+      if (!err) await onState(page, wapp, want, SPEED > 1 ? 1500 : 5000);
+      const st = await page.evaluate(() => window.d1.state);
+      const errs = await errorsSince(page, from);
+      const on = st.states[wapp];
+      const what = err || (on !== want ? `the replica is on ${on}` : st.active !== wapp ? `${st.active} is in front` : errs.length ? errs.slice(0, 3).join(' | ') : null);
+      const row = { step: stepName(s), checkpoint: want, on, ok: !what, rejoined: rejoined || undefined };
+      walk.steps.push(row);
+      if (!what) { walk.passed++; delete derailed[wapp]; continue; }
+      if (derailed[wapp] && on !== want) { walk.skipped++; row.skipped = `after ${derailed[wapp]}`; continue; }
+      walk.failed++; row.what = what;
+      fail('walk', want, stepName(s), what);
+      if (on === want) continue;
+      // Back on track: a beat key that puts this app on the screen the step should have reached.
+      const b = beatFor(wapp, want);
+      if (b >= 0) { await page.keyboard.press(MOD + 'Digit' + b); await settle(page); await park(page); row.recovered = `⌥${b}`; }
+      else derailed[wapp] = want;
+    }
+  });
 }
 
-// 2 · The path with real input.
-if (want('mouse')) {
-  begin('mouse');
-  const page = await open();
-  let ok = 0, tried = 0;
-  for (const s of steps.slice(1)) {
-    const st = s.step;
-    // The screen changing by itself (late content): it has, by the time the replica is settled.
-    if (st.late) {
-      tried++; await settle(page);
-      const now = await where(page);
-      if (now.app === s.app && now.state === s.to) ok++;
-      else { fail('mouse', `step ${s.i} (late): stayed on ${now.app}:${now.state}, the recording went on to ${s.app}:${s.to}`); await go(page, s.app, s.to); }
-      continue;
-    }
-    if (!st.click && !st.type && !st.enter && !st.key && !st.app && !st.clear) continue;
-    tried++;
-    try {
-      if (st.app && !st.click && !st.type && !st.enter && !st.key) {
-        if (keyOf[st.app]) await page.keyboard.press(MOD + 'Key' + keyOf[st.app]);
-        else await page.evaluate(a => window.d1.activate(a), st.app);
-      }
-      const m = st.click || st.type || st.enter || st.clear;
-      if (m && (st.click || st.type)) {
-        let r = await page.evaluate(([m, a]) => window.d1.reveal(m, a) && window.d1.locate(m, a, { visible: true }), [m, s.app]);
-        if (!r || !r.w) throw new Error(`no ${JSON.stringify(m).slice(0, 120)} on ${(await where(page)).state}`);
-        if (r.covered) throw new Error(`${JSON.stringify(m).slice(0, 120)} is covered everywhere on ${(await where(page)).state}`);
-        await page.mouse.move(r.x, r.y, { steps: 4 }); await sleep(60);
-        await page.mouse.click(r.x, r.y);
-      }
-      if (st.type) { await settle(page); await page.keyboard.type(st.text || '', { delay: 15 }); }
-      // Text she erased: the field's text selected and deleted, as she would.
-      if (st.clear) {
-        const r = await page.evaluate(([m, a]) => window.d1.reveal(m, a) && window.d1.locate(m, a, { visible: true }), [st.clear, s.app]);
-        if (!r || !r.w || r.covered) throw new Error(`no field ${JSON.stringify(st.clear).slice(0, 120)} on ${(await where(page)).state}`);
-        await page.mouse.click(r.x, r.y);
-        await page.keyboard.press((process.platform === 'darwin' ? 'Meta' : 'Control') + '+KeyA'); await page.keyboard.press('Backspace');
-      }
-      if (st.enter) await page.keyboard.press('Enter');
-      if (st.key) await page.keyboard.press(st.key);
+// ---- 1b. the clicker: the whole path from a cold load with ⌥N alone, as she presents. Each press must bring up the
+// path's next screen (its app in front); a press that lands elsewhere (a loop back) or does nothing fails the step.
+const clicker = { pressed: 0, reached: 0, of: 0, stuck: null, steps: [] };
+async function walkClicker() {
+  await withPage(async page => {
+    await page.keyboard.press(MOD + 'Digit0'); await settle(page); await park(page);
+    const want = (flow.path || []).filter(s => s.checkpoint).map(s => ({ id: s.checkpoint, app: (S[s.checkpoint] || {}).app }));
+    clicker.of = want.length;
+    const now = async () => { const st = await page.evaluate(() => window.d1.state); return { app: st.active, id: st.states[st.active] }; };
+    let k = 0;
+    { const h = await now(); if (want[0] && h.id === want[0].id && h.app === want[0].app) { k = 1; clicker.reached = 1; } }
+    while (k < want.length) {
+      const before = await now();
+      await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++;
       await settle(page);
-      const now = await where(page);
-      // Or already the screen it changes to by itself (the path's next step is late), as the recording did.
-      const nx = steps[s.i + 1], movedOn = nx && nx.step.late && now.app === nx.app && now.state === nx.to;
-      if (!s.to || (now.app === s.app && now.state === s.to) || movedOn) ok++;
-      else {
-        fail('mouse', `step ${s.i} (${Object.keys(st).filter(k => k !== 'checkpoint').join(' ')}): landed on ${now.app}:${now.state}, the recording on ${s.app}:${s.to}`);
-        await go(page, s.app, s.to); await page.evaluate(a => window.d1.activate(a), s.app);
+      const w = want[k];
+      await page.waitForFunction(([a, s]) => window.d1.state.active === a && window.d1.state.states[a] === s, [w.app, w.id], { timeout: SPEED > 1 ? 4000 : 15000, polling: 50 }).catch(() => {});
+      await settle(page);
+      const h = await now();
+      const ok = h.app === w.app && h.id === w.id;
+      clicker.steps.push({ press: clicker.pressed, from: before.id, want: w.id, on: h.id, ok });
+      if (!ok) {
+        clicker.stuck = { from: before.id, want: w.id, on: `${h.app}: ${h.id}`, what: h.id === before.id && h.app === before.app ? 'nothing happened' : 'it went somewhere else' };
+        fail('clicker', w.id, `⌥N from ${before.id}`, `${clicker.stuck.what}: on ${clicker.stuck.on}`);
+        break;
       }
-    } catch (e) {
-      fail('mouse', `step ${s.i}: ${e.message.split('\n')[0].slice(0, 200)}`);
-      if (s.to) { await go(page, s.app, s.to).catch(() => {}); await page.evaluate(a => window.d1.activate(a), s.app).catch(() => {}); }
+      k++; clicker.reached++;
     }
-  }
-  parts.mouse.passed = ok; parts.mouse.of = tried;
-  console.log(`mouse: ${ok}/${tried} steps land where the recording did`);
-  await page.close();
+  });
 }
 
-// 3 · Arrival: reached by ⌥N, and opened directly.
-if (want('arrival') && reached.length) {
-  begin('arrival');
-  const page = await open(), direct = await open();
-  const done = new Set([`${reached[0].app}:${reached[0].state}`]);
-  for (const r of reached.slice(1)) {
-    await page.keyboard.press(MOD + 'KeyN'); await settle(page);
-    const now = await where(page);
-    const k = `${now.app}:${now.state}`;
-    if (done.has(k)) continue;
-    done.add(k);
-    await go(direct, now.app, now.state); await direct.evaluate(a => window.d1.activate(a), now.app); await settle(direct);
-    const a = await shot(page), b = await shot(direct);
-    for (const [pg, how] of [[page, 'reached by ⌥N'], [direct, 'opened directly']]) for (const t of await strayTips(pg)) fail('arrival', `${k} ${how}: a tooltip is up with nothing hovered ("${t}")`);
-    const d = await pixelDiff(a, b);
-    if (d > PIXEL_MAX) {
-      writeFileSync(join(OUT, `${now.state}-arrived.png`), a); writeFileSync(join(OUT, `${now.state}-direct.png`), b);
-      fail('arrival', `${k}: reached by ⌥N it looks ${(d * 100).toFixed(1)} % different from opening it directly (${now.state}-*.png)`);
+// ---- 2 and 3. reach and exits, screen by screen, in parallel pages.
+const { path: pathStates, scope } = failScope(flow);
+const entered = new Set();
+for (const st of Object.values(S)) for (const t of st.on || []) if (t.click) entered.add(t.stream ? (flow.streams[t.stream] || {}).to : t.to);
+for (const a of flow.apps) for (const t of a.on || []) if (t.click) entered.add(t.to);
+const visit = (STATES.length ? STATES : Object.keys(S).filter(id => process.argv.includes('--all') || scope.has(id))).filter(id => S[id]);
+const deadClicks = [], works = [];
+const reach = { states: 0, tried: 0, live: 0, inert: 0, dead: 0, deadListed: 0, moved: 0, skipped: {}, perState: {} };
+const exits = { opened: 0, tried: 0, trapped: 0, broken: 0, perState: {} };
+const geometry = { checked: 0, off: 0 };
+async function reachState(page, id) {
+  const app = S[id].app;
+  await arrive(page, id);
+  const raw = await page.evaluate(scanControls, [app, CONTROL_SEL]);
+  const open = await page.evaluate(scanOpen, app);
+  const out = { tried: [], skipped: [], kind: null, exits: [] };
+  if (PARTS.has('reach')) {
+    const { tried, skipped } = pickControls(raw, { cap: CAP });
+    out.skipped = skipped.map(c => ({ control: label(c), why: c.why }));
+    for (const c of skipped) reach.skipped[c.why] = (reach.skipped[c.why] || 0) + 1;
+    let base = await snap(page, app), dirty = false;
+    for (const c of tried) {
+      if (dirty) {
+        await arrive(page, id); base = await snap(page, app); dirty = false;
+        const now = await page.evaluate(scanControls, [app, CONTROL_SEL]);
+        if (!now.some(n => n.role === c.role && n.name === c.name && Math.abs(n.x - c.x) < 3 && Math.abs(n.y - c.y) < 3)) { reach.moved++; out.tried.push({ control: label(c), outcome: 'moved' }); continue; }
+      }
+      const from = await errorsAt(page);
+      const dry = await page.evaluate(([x, y, a]) => window.d1.clickAt ? window.d1.clickAt(x, y, a) : null, [c.x, c.y, app]).catch(() => null);
+      // The player's miss count now (earlier dead clicks on this screen left it higher than at arrival).
+      base.misses = (await snap(page, app)).misses;
+      const pops0 = await page.evaluate(scanPopups, app);
+      await clickAt(page, c.x, c.y);
+      const r = classify(base, await snap(page, app), dry);
+      // A menu or popup the click opened sits against the control, as the app's positioner puts it.
+      if (r.outcome === 'state' || r.outcome === 'overlay' || r.outcome === 'changed') {
+        const had = new Set(pops0.map(p => p.text));
+        for (const p of (await page.evaluate(scanPopups, app)).filter(p => !had.has(p.text))) {
+          geometry.checked++;
+          const off = popupOff({ x: c.x - c.w / 2, y: c.y - c.h / 2, w: c.w, h: c.h }, p, VP.width, VP.height);
+          if (off) { geometry.off++; fail('reach', id, label(c), `its popup "${p.text}" opens ${off}`); }
+        }
+      }
+      const errs = await errorsSince(page, from);
+      reach.tried++;
+      out.tried.push({ control: label(c), ...r, errors: errs.length ? errs : undefined });
+      if (errs.length) fail('reach', id, label(c), `the click errored: ${errs.slice(0, 2).join(' | ')}`);
+      if (r.outcome === 'dead') { deadClicks.push({ app, state: id, c }); if (scope.has(id)) reach.dead++; else reach.deadListed++; }
+      else if (r.outcome === 'inert') reach.inert++;
+      else { reach.live++; works.push({ app, c }); }
+      if (r.outcome !== 'dead' || errs.length) dirty = true;
     }
-    void r;
+    reach.states++;
   }
-  parts.arrival.screens = done.size;
-  console.log(`arrival: ${done.size} screens compared`);
-  await page.close(); await direct.close();
+  if (PARTS.has('exits')) {
+    const kind = isOpened(S[id], open, entered.has(id));
+    out.kind = kind;
+    if (kind) {
+      exits.opened++;
+      let works = 0;
+      for (const x of exitsFor(kind, raw, open.outside)) {
+        await arrive(page, id);
+        const before = await snap(page, app), o0 = await page.evaluate(scanOpen, app);
+        const from = await errorsAt(page);
+        if (x.how === 'Escape') { await page.keyboard.press('Escape'); await settle(page); }
+        else { const at = x.at || x.control; await clickAt(page, at.x, at.y); }
+        const after = await snap(page, app), o1 = await page.evaluate(scanOpen, app);
+        const errs = await errorsSince(page, from);
+        const left = after.active !== app || after.states[app] !== id;
+        const ok = !errs.length && (left || after.clicks.join() !== before.clicks.join() || o1.dialogs + o1.menus < o0.dialogs + o0.menus);
+        const name = x.control ? `${x.how}: ${label(x.control)}` : x.how;
+        exits.tried++;
+        out.exits.push({ exit: name, ok, to: left ? (after.active !== app ? after.active : after.states[app]) : undefined, errors: errs.length ? errs : undefined });
+        if (ok) works++;
+        else if (x.must) { exits.broken++; fail('exits', id, name, errs.length ? `errored: ${errs[0]}` : `does nothing on this ${kind}`); }
+      }
+      if (!works) { exits.trapped++; fail('exits', id, `${kind} (tried ${out.exits.map(e => e.exit.split(':')[0]).join(', ')})`, `trap: no way out of this ${kind}`); }
+    }
+  }
+  reach.perState[id] = out;
+}
+async function reachAll() {
+  // Each app's screens in order, spread over the pages; a page keeps to one app's screens where it can.
+  const n = Math.max(1, Math.min(JOBS, visit.length));
+  const parts = Array.from({ length: n }, () => []);
+  visit.forEach((id, i) => parts[i % n].push(id));
+  await Promise.all(parts.map(list => withPage(async page => { for (const id of list) await reachState(page, id); })));
+  // Dead clicks, the ones she'll hit first ahead of the rest: failures on the path's screens, listed elsewhere.
+  const why = likelyDead(deadClicks, works);
+  deadClicks.map((d, i) => ({ ...d, likely: why[i] })).sort((a, b) => !a.likely - !b.likely).forEach(d => {
+    const f = { part: 'reach', state: d.state, control: label(d.c), what: 'dead click: nothing happens' + (d.likely ? ` (${d.likely})` : ''), likely: d.likely || undefined };
+    const ex = exemptWhy(d);
+    if (ex) exempt.push({ ...f, what: f.what + `, exempt: ${ex}` });
+    else if (scope.has(d.state)) failures.push(f); else listed.push({ ...f, what: f.what + ', off the path' });
+  });
 }
 
-// 4 · Stage sizes, switched live and back (emulated, as a display change gives a page; the window stays hers).
-const screens = [...new Map(steps.filter(s => s.to).map(s => [`${s.app}:${s.to}`, s])).values()];
-if (want('sizes')) {
-  begin('sizes');
-  const page = await open();
-  const cdp = await cb.ctx.newCDPSession(page);
-  // Her size again is her window's: its size, the ratio the browser draws at.
-  const set = z => cdp.send('Emulation.setDeviceMetricsOverride', { width: z.width, height: z.height, deviceScaleFactor: z === HER ? 0 : z.dpr, mobile: false });
-  // A picture through the session that set the size (one through another puts that one's size back).
-  const pic = async () => Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })).data, 'base64');
-  let checked = 0;
-  for (const s of screens) {
-    await go(page, s.app, s.to); await page.evaluate(a => window.d1.activate(a), s.app); await settle(page);
-    const before = await shot(page);
-    for (const z of [...STAGE, HER]) {
-      await set(z); await sleep(350); await settle(page);
-      const r = await layoutOf(page, s.app);
-      checked++;
-      for (const b of await densityOf(page, z)) fail('sizes', `${s.app}:${s.to} at ${z.name}: ${b}`);
-      if (r.over > 2) fail('sizes', `${s.app}:${s.to} at ${z.name}: runs ${r.over} px off the side`);
-      for (const o of r.off) fail('sizes', `${s.app}:${s.to} at ${z.name}: ${o}`);
-      if (r.over > 2 || r.off.length) writeFileSync(join(OUT, `${s.to}-${z.name}.png`), await pic());
+// ---- 4. composer: each field the path sends from, by every way in.
+const composer = { tried: 0, passed: 0, skipped: 0, tries: [] };
+async function composerTry(f, entry, how, input = 'type') {
+  await withPage(async page => {
+    const row = { field: `${f.app} "${matcherName(f.field).slice(0, 60)}"`, entry, send: how, input };
+    composer.tries.push(row);
+    const k = keyOf(f.app);
+    const stop = what => { row.what = what; fail('composer', row.arrived || f.app, `${entry}, ${input}, ${how}`, what); };
+    if (!k) return stop(`${f.app} has no presenter key`);
+    await page.keyboard.press(MOD + 'Key' + k.toUpperCase()); await settle(page); await park(page);
+    if (entry === 'New') {
+      const raw = await page.evaluate(scanControls, [f.app, CONTROL_SEL]);
+      const nw = raw.find(c => !c.disabled && !c.covered && !c.inPopup && /^new( chat| session| conversation| task)?$/i.test(c.name));
+      if (!nw) { row.skipped = `no New control on ${await page.evaluate(a => window.d1.state.states[a], f.app)}`; composer.skipped++; return; }
+      await clickAt(page, nw.x, nw.y);
+    } else if (entry === 'back from another app') {
+      // The path's steps in this app up to the typing, then away to another app and back with the keys. From the
+      // last beat on the way, if one is (⌥0–9, as she'd skip ahead), else from the app's first step.
+      let app = null, from = 0;
+      for (let j = f.step - 1; j >= 0 && !from; j--) {
+        const cp = flow.path[j].checkpoint, b = (flow.beats || []).findIndex((x, k) => k < 10 && x.active === f.app && cp && x.states[f.app] === cp);
+        if (b >= 0) { await page.keyboard.press(MOD + 'Digit' + b); await settle(page); await park(page); from = j + 1; app = f.app; row.beat = `⌥${b}`; }
+      }
+      for (const s of flow.path.slice(from, f.step)) {
+        if (s.app) app = s.app;
+        if (app !== f.app || s.app) continue;
+        try { await doStep(page, s, app, 20); } catch (e) { return stop(`the path's step "${stepName(s)}" failed on the way: ${e.message}`); }
+        await settle(page);
+      }
+      const other = flow.apps.find(a => a.id !== f.app && a.key);
+      if (other) { await page.keyboard.press(MOD + 'Key' + other.key.toUpperCase()); await settle(page); await page.keyboard.press(MOD + 'Key' + k.toUpperCase()); await settle(page); await park(page); }
     }
-    const after = await shot(page);
-    const d = await pixelDiff(before, after);
-    if (d > PIXEL_MAX) { writeFileSync(join(OUT, `${s.to}-before.png`), before); writeFileSync(join(OUT, `${s.to}-after.png`), after); fail('sizes', `${s.app}:${s.to}: after the stage sizes and back it looks ${(d * 100).toFixed(1)} % different (${s.to}-before/after.png)`); }
-  }
-  parts.sizes.checked = checked;
-  console.log(`sizes: ${checked} live switches on ${screens.length} screens`);
-  await page.close();
+    row.arrived = await page.evaluate(a => window.d1.state.states[a], f.app);
+    composer.tried++;
+    const from = await errorsAt(page);
+    const r = await reveal(page, f.field, f.app, 10);
+    if (!r) return stop(`no field "${matcherName(f.field).slice(0, 60)}" on ${row.arrived}`);
+    await page.mouse.move(r.x, r.y, { steps: 3 }); await page.mouse.click(r.x, r.y); await settle(page);
+    if (norm(await fieldText(page, f.field, f.app))) { await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.press('Backspace'); await settle(page); }
+    // How she puts the prompt in: types it (any keys: the replica types the script), or ⌥P.
+    if (input === 'P') await page.keyboard.press(MOD + 'KeyP'); else await page.keyboard.type(f.text, { delay: SPEED > 1 ? 2 : 12 });
+    await page.waitForFunction(() => !Object.values(window.d1.state.filling || {}).some(Boolean) && !window.d1.filling, null, { timeout: 60000 }).catch(() => {}); await settle(page);
+    const got = norm(await fieldText(page, f.field, f.app));
+    row.typed = await page.evaluate(a => window.d1.state.states[a], f.app);
+    if (got !== norm(f.text)) return stop(`typed the script on ${row.arrived}; the box holds ${JSON.stringify(got.slice(0, 60))}${got.length > 60 ? '…' : ''}, not the script (replica on ${row.typed})`);
+    if (how === 'Send') {
+      let b = f.button ? await reveal(page, f.button, f.app, 5) : null;
+      if (!b) { const raw = await page.evaluate(scanControls, [f.app, CONTROL_SEL]); const c = raw.find(x => /^send\b/i.test(x.name) && !x.covered); b = c && { x: c.x, y: c.y }; }
+      if (!b) return stop(`no Send button on ${row.typed}`);
+      await clickAt(page, b.x, b.y);
+    } else { await page.keyboard.press('Enter'); await settle(page); }
+    const ok = await onState(page, f.app, f.sent, SPEED > 1 ? 5000 : 60000);
+    const errs = await errorsSince(page, from);
+    row.on = await page.evaluate(a => window.d1.state.states[a], f.app);
+    if (!ok) return stop(`${how} after typing on ${row.arrived} left the replica on ${row.on}, not ${f.sent}`);
+    if (errs.length) return stop(`errors: ${errs.slice(0, 2).join(' | ')}`);
+    row.ok = true; composer.passed++;
+  });
 }
+const fields = composerFields(flow);
 
-// 5 · Each stage size in a Chrome of its own, drawing at its pixel ratio for real (frames too).
-if (want('stage')) {
-  begin('stage');
-  let checked = 0;
-  for (const z of STAGE) {
-    const page = await open(z);
-    for (const s of screens) {
-      await go(page, s.app, s.to); await page.evaluate(a => window.d1.activate(a), s.app); await park(page); await settle(page);
-      const r = await layoutOf(page, s.app);
-      checked++;
-      if (r.over > 2) fail('stage', `${s.app}:${s.to} at ${z.name}: runs ${r.over} px off the side`);
-      for (const o of r.off) fail('stage', `${s.app}:${s.to} at ${z.name}: ${o}`);
-      for (const t of await strayTips(page)) fail('stage', `${s.app}:${s.to} at ${z.name}: a tooltip is up with nothing hovered ("${t}")`);
-      if (r.over > 2 || r.off.length) writeFileSync(join(OUT, `${s.to}-${z.name}-own.png`), await page.screenshot());
-    }
-    await page.close();
-  }
-  parts.stage.checked = checked;
-  console.log(`stage: ${checked} screens at ${STAGE.length} sizes, each in its own Chrome`);
-}
-console.log(`density: ${parts.density.problems.length ? parts.density.problems.length + ' pages off' : 'every page and frame at the size and ratio under test'}`);
+// ---- run: everything side by side, as many pages at once as --jobs allows.
+const partSecs = {};
+const timed = (name, fn) => { const t = Date.now(); return fn().then(() => { partSecs[name] = Math.round((Date.now() - t) / 1000); }); };
+try {
+  await Promise.all([
+    PARTS.has('walk') && timed('walk', walkPath),
+    PARTS.has('clicker') && timed('clicker', walkClicker),
+    (PARTS.has('reach') || PARTS.has('exits')) && timed('reach+exits', reachAll),
+    PARTS.has('composer') && timed('composer', () => Promise.all(fields.flatMap(f => ['app key from cold', 'New', 'back from another app'].flatMap(e => ['Send', 'Enter'].flatMap(h => ['type', 'P'].map(i => composerTry(f, e, h, i))))))),
+  ].filter(Boolean));
+} finally { await browser.close().catch(() => {}); }
 
-// 6 · Offline.
-begin('offline');
-for (const u of outside) fail('offline', `a request left this machine: ${u}`);
-
-const pass = Object.values(parts).every(p => !p.problems.length);
-const report = { demo: demo.name, at: new Date().toISOString(), url: URL, size: HER, stage: STAGE, pass, parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, { ...v, secs: Math.round((Date.now() - v.t0) / 100) / 10, t0: undefined }])), pageErrors: errors.slice(0, 20) };
-writeFileSync(join(OUT, 'walk.json'), JSON.stringify(report, null, 1));
-writeFileSync(join(OUT, 'walk.md'), `# ${demo.cfg.title || demo.name} · walk\n\n${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${pass ? 'passes' : 'fails'} · her window ${HER.width}×${HER.height} at ${HER.dpr}, then 1920×1080 at 1× and 2×\n\n` +
-  Object.entries(report.parts).map(([k, v]) => `## ${k}: ${v.problems.length ? 'fails' : 'passes'}\n\n${v.problems.map(p => `- ${p}`).join('\n') || '- nothing wrong'}\n`).join('\n'));
-console.log(pass ? 'walk: passes' : `walk: ${Object.values(parts).reduce((n, p) => n + p.problems.length, 0)} problems (.out/walk/walk.md)`);
-for (const c of chromes.values()) { const b = await c; if (b) await b.close(); }
-if (server) server.kill();
-process.exit(pass ? 0 : 1);
+// ---- report
+const secs = Math.round((Date.now() - T0) / 1000);
+const counts = {
+  steps: { walked: walk.walked, passed: walk.passed, failed: walk.failed, skipped: walk.skipped },
+  clicker: { reached: clicker.reached, of: clicker.of, pressed: clicker.pressed, stuck: clicker.stuck },
+  controls: { states: reach.states, tried: reach.tried, live: reach.live, inert: reach.inert, dead: reach.dead, deadLikely: failures.filter(f => f.likely).length, deadOffPath: reach.deadListed, moved: reach.moved, skipped: reach.skipped, cap: CAP || null, popups: geometry },
+  overlays: { opened: exits.opened, exitsTried: exits.tried, trapped: exits.trapped, brokenExits: exits.broken },
+  composer: { tried: composer.tried, passed: composer.passed, skipped: composer.skipped },
+};
+const summary = [
+  PARTS.has('walk') && `walk ${walk.passed}/${walk.walked} steps${walk.skipped ? ` (${walk.skipped} skipped after a miss)` : ''}`,
+  PARTS.has('clicker') && `⌥N alone ${clicker.reached}/${clicker.of} screens${clicker.stuck ? ` (stuck after ${clicker.stuck.from})` : ''}`,
+  PARTS.has('reach') && `${reach.tried} controls on ${reach.states} screens, ${reach.dead} dead${reach.deadListed ? ` (+${reach.deadListed} off the path)` : ''}, ${geometry.checked} popups opened, ${geometry.off} away from their control`,
+  PARTS.has('exits') && `${exits.opened} opened screens, ${exits.trapped} traps, ${exits.broken} broken exits`,
+  PARTS.has('composer') && `composer ${composer.passed}/${composer.tried}`,
+].filter(Boolean).join('; ');
+const line = f => `${f.part} · ${f.state} · ${f.control}: ${f.what}`;
+const ORDER = f => ({ clicker: 0, walk: 0, exits: 1, composer: 2 })[f.part] ?? (f.likely ? 3 : f.what.startsWith('dead') ? 5 : 4);
+failures.sort((a, b) => ORDER(a) - ORDER(b));
+const report = { demo: demo.name, url: URL, speed: SPEED, secs, partSecs, pass: !failures.length, summary, counts, failures: failures.map(f => ({ ...f, line: line(f) })), listed, exempt, walk: walk.steps, clicker: clicker.steps, states: reach.perState, composer: composer.tries, pathStates: [...pathStates], visited: visit };
+mkdirSync(OUT, { recursive: true });
+writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 1));
+// The Markdown: counts, then each part's failures; dead clicks grouped by control, so one dead in every screen of an
+// app reads as one line.
+const esc = s => String(s).replace(/\|/g, '\\|');
+const byPart = p => failures.filter(f => f.part === p);
+const dead = byPart('reach').filter(f => f.what.startsWith('dead') && !f.likely), first = byPart('reach').filter(f => f.likely);
+// One line per control (role and name, with why it's one she'll hit), listing the screens it's dead on.
+const group = list => { const m = new Map(); for (const f of list) { const k = f.control.replace(/ at \d+,\d+$/, '') + (f.likely ? ` (${f.likely})` : ''); m.set(k, [...new Set([...(m.get(k) || []), f.state])]); } const r = k => ['works on another screen', 'New or Send', 'a row of a list', 'navigation'].findIndex(x => k.endsWith(`(${x})`)); return [...m].sort((a, b) => r(a[0]) - r(b[0]) || b[1].length - a[1].length); };
+const md = [
+  `# ${demo.cfg.title || demo.name} · presenter walk`, '',
+  `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${secs} s · ${failures.length ? `**${failures.length} failing**` : 'all pass'} · ?speed=${SPEED}`, '',
+  '| | Tried | Passed / live | Failed | Skipped |', '|---|---|---|---|---|',
+  `| Walk (steps) | ${walk.walked} | ${walk.passed} | ${walk.failed} | ${walk.skipped} |`,
+  `| ⌥N alone (path screens) | ${clicker.of} | ${clicker.reached} | ${clicker.stuck ? 1 : 0} | ${clicker.of - clicker.reached - (clicker.stuck ? 1 : 0)} |`,
+  `| Reach (controls, ${reach.states} screens) | ${reach.tried} | ${reach.live}${reach.inert ? ` (+${reach.inert} inert)` : ''} | ${reach.dead} dead (${first.length} she'll hit first)${reach.deadListed ? ` (+${reach.deadListed} listed off the path)` : ''} | ${Object.entries(reach.skipped).map(([k, v]) => `${v} ${k}`).join(', ') || 0}${reach.moved ? `, ${reach.moved} moved` : ''} |`,
+  `| Exits (opened screens) | ${exits.opened} (${exits.tried} exits) | ${exits.opened - exits.trapped} | ${exits.trapped} traps, ${exits.broken} broken | |`,
+  `| Composer (paths) | ${composer.tried} | ${composer.passed} | ${composer.tried - composer.passed} | ${composer.skipped} |`, '',
+  byPart('clicker').length && ['## ⌥N alone', '', ...byPart('clicker').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
+  byPart('walk').length && ['## Walk', '', ...byPart('walk').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
+  first.length && ['## Dead clicks she\'ll hit first', '', ...group(first).map(([c, sts]) => `- ${esc(c)} · ${sts.length} screen${sts.length > 1 ? 's' : ''}: ${sts.join(', ')}`), ''].join('\n'),
+  dead.length && ['## Other dead clicks', '', ...group(dead).map(([c, sts]) => `- ${esc(c)} · ${sts.length} screen${sts.length > 1 ? 's' : ''}: ${sts.join(', ')}`), ''].join('\n'),
+  byPart('reach').filter(f => !f.what.startsWith('dead')).length && ['## Clicks that errored', '', ...byPart('reach').filter(f => !f.what.startsWith('dead')).map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
+  byPart('exits').length && ['## Traps and broken exits', '', ...byPart('exits').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
+  byPart('composer').length && ['## Composer', '', ...byPart('composer').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
+  exempt.length && ['## Exempt dead clicks (listed, not failed)', '', ...group(exempt).map(([c, sts]) => `- ${esc(c)} · ${sts.length} screen${sts.length > 1 ? 's' : ''}: ${sts.join(', ')}`), ''].join('\n'),
+  listed.length && ['## Dead clicks off the path (listed, not failed)', '', ...listed.map(f => `- ${f.state} · ${esc(f.control)}`), ''].join('\n'),
+  Object.values(reach.perState).some(s => s.skipped.some(x => x.why === 'capped')) && ['## Not clicked (over the cap; --no-cap clicks them)', '', ...Object.entries(reach.perState).filter(([, s]) => s.skipped.some(x => x.why === 'capped')).map(([id, s]) => `- ${id}: ${s.skipped.filter(x => x.why === 'capped').length} (${esc(s.skipped.filter(x => x.why === 'capped').slice(0, 4).map(x => x.control.replace(/ at \d+,\d+$/, '')).join('; '))}…)`), ''].join('\n'),
+].filter(x => typeof x === 'string').join('\n');
+writeFileSync(join(OUT, 'report.md'), md + '\n');
+console.log(`${report.pass ? 'PASS' : 'FAIL'} presenter walk in ${secs} s: ${summary}`);
+for (const f of failures.slice(0, 40)) console.log('  ' + line(f));
+if (failures.length > 40) console.log(`  … ${failures.length - 40} more in ${join(OUT, 'report.md')}`);
+console.log(`→ ${join(OUT, 'report.md')}`);
+process.exit(report.pass ? 0 : 1);

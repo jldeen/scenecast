@@ -98,6 +98,8 @@ function where(d) {
   if (!s.recorded && !s.built) return { gate: 'record', word: 'Record', note: 'not recorded yet' };
   const when = (what, at) => at ? `${what} ${ago(at)}` : what;
   if (!s.built || !s.fidelity?.pass) return { gate: 'review', word: 'Review', note: when('recorded', s.recordedAt) };
+  // Ready means walked: the replica used with the real mouse and keyboard, every click on the path answered.
+  if (s.checks?.walk !== true) return { gate: 'present', word: 'Walk it', ready: false, note: s.checks?.walk === false ? 'the walk found problems' : 'not walked yet' };
   if (s.rehearsedAt) return { gate: 'present', word: 'Ready', note: when('rehearsed', s.rehearsedAt) };
   return { gate: 'present', word: 'Present', note: when('checked', s.lastChecked) };
 }
@@ -375,7 +377,7 @@ function renderLibrary() {
       return `<tr data-test="row-${esc(d.id)}">
         <td class="title-cell"><button class="link" data-open="${esc(d.id)}">${esc(d.title)}</button>
           <div class="app-cell small muted" style="margin-top:6px">${d.apps.map(tile).join('')}<span>${esc(listWords(d.apps.map(appLabel)))}</span></div></td>
-        <td><span class="state ${w.gate === 'present' ? 'ok' : 'idle'}">${esc(w.word)}</span>
+        <td><span class="state ${w.gate === 'present' && w.ready !== false ? 'ok' : 'idle'}">${esc(w.word)}</span>
           <div class="small muted">${s.recorded ? `${plural(s.screens, 'screen')}${matchWords(s) ? ` · ${esc(matchWords(s))}` : ''}` : 'Not recorded yet'}</div></td>
         <td>${s.lastChecked ? esc(ago(s.lastChecked)) : '<span class="muted">Not yet</span>'}</td>
         <td><div class="row" style="justify-content:flex-end">
@@ -1844,6 +1846,9 @@ function readyRows(d, p) {
   rows.push(g && !g.missingPictures ? row('ok', 'Presenter guide', 'Talk track, clicks and pictures for each beat', ready, 'ready-guide')
     : g ? row('hold', 'Presenter guide', `${plural(g.missingPictures, 'picture')} not made yet`, '<button class="alink" data-goto="script">Make them</button>', 'ready-guide')
       : row('todo', 'No presenter guide yet', 'Add your talk track on Review, and Scenecast makes it.', '<button class="alink" data-goto="script">Add the talk track</button>', 'ready-guide'));
+  const w = d.status.checks?.walk;
+  rows.push(w === true ? row('ok', 'Walked with the mouse and keyboard', 'Every click on the path answers, every screen she opens has a way out', ready, 'ready-walk')
+    : row(w === false ? 'hold' : 'todo', w === false ? 'The walk found problems' : 'Not walked yet', w === false ? 'A click that does nothing, a screen with no way out, or a box that sends nothing' : 'The walk uses the replica the way you will: every control, every way out, the message box', `<button class="alink" data-action="walk-check" data-test="walk-check" ${running('checks', d.id) ? 'disabled' : ''}>${w === false ? 'Walk it again' : 'Walk it'}</button>`, 'ready-walk'));
   const pl = placement(p.disp);
   rows.push(pl.stage ? row('ok', 'Projector found', `${esc(pl.stage.name)}: the stage goes there. Your guide opens on ${esc(pl.guide.name)}.`, S.servers.present[d.id] ? ready : '<button class="alink" data-action="swap-displays" data-test="swap-displays">Swap them</button>', 'ready-screens')
     : row('todo', 'One screen', 'Connect the projector and Scenecast puts the stage there. On one screen, the stage opens full screen.', '<span class="state idle">Optional</span>', 'ready-screens'));
@@ -2301,6 +2306,8 @@ const ACTIONS = {
     if (o?.ok) await quickChecks();
   },
   'checks-quick': () => quickChecks(),
+  // The whole checklist, the presenter walk with it.
+  'walk-check': () => S.demos.find(x => x.id === S.id)?.status.built && step('checks', 'run_checks', { quick: false, id: S.id }),
   'fidelity-check': () => step('fidelity', 'fidelity_run', { fix: false }),
   'fidelity-fix': () => step('fidelity', 'fidelity_run', { fix: true }),
   'script-open': async () => {

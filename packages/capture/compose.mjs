@@ -133,6 +133,32 @@ export function unscrollCells(html) {
   if (!html.includes('data-d1-scroll')) return html;
   return html.replace(CELL_TAG, t => t.includes('data-d1-scroll') ? t.replace(/\sdata-d1-scroll="[^"]*"/, '') : t);
 }
+// Fela (Teams' older Stardust components) names its atomic classes in the order a page first uses them: `.dg` is
+// `position: relative` in one page load and `display: inline-block` in another. A hover or click part, its CSS and
+// the replica's screen each come from a load of their own, so the part's Fela classes and their rules get the
+// part's prefix: added to the screen, the click audit's `.dg` restyled every `.dg` on it (Teams' composer fell
+// apart on "Attach files"). A name some other stylesheet also uses (`ck`, CKEditor's) stays on the element too.
+const selectors = css => [...css.matchAll(/([^{}]*)\{/g)].map(m => m[1]).join('\n');
+const FELA_STYLE = /(<style[^>]*\sdata-fela-type="[^"]*"[^>]*>)([\s\S]*?)(<\/style>)/g;
+export function felaNames(sourceHtml) {
+  const fela = new Set(), other = new Set();
+  const names = css => [...css.matchAll(/\.((?:[A-Za-z0-9_-]|\\.)+)/g)].map(m => m[1].replace(/\\(.)/g, '$1'));
+  // Its own names are a few lowercase letters; a component's class in its rules (`.he .ui-icon__filled`) isn't one.
+  for (const m of sourceHtml.matchAll(/(<style[^>]*>)([\s\S]*?)<\/style>/g)) for (const n of names(selectors(m[2]))) (/\sdata-fela-type="/.test(m[1]) && /^[a-z]{1,4}$/.test(n) ? fela : other).add(n);
+  return { fela, other };
+}
+export function isolateFelaValue(value, names, prefix) {
+  if (value == null || !names.fela.size) return value;
+  return value.split(/(\s+)/).map(t => names.fela.has(t) ? (names.other.has(t) ? t + ' ' : '') + prefix + t : t).join('');
+}
+export function isolateFela(html, names, prefix) {
+  if (!names.fela.size) return html;
+  return html.replace(/class="([^"]*)"/g, (m, v) => 'class="' + isolateFelaValue(v, names, prefix) + '"');
+}
+export function isolateFelaCss(sourceHtml, names, prefix) {
+  if (!names.fela.size) return sourceHtml;
+  return sourceHtml.replace(FELA_STYLE, (m, a, css, b) => a + css.replace(/([^{}]*)\{/g, (s, sel) => sel.replace(/\.((?:[A-Za-z0-9_-]|\\.)+)/g, (x, n) => names.fela.has(n.replace(/\\(.)/g, '$1')) ? '.' + prefix + n : x) + '{') + b);
+}
 
 // A side state's folder after another take: this take wrote its records over the first ones, numbered from 0000, and
 // any the last take had past them are still there (a screen that took a menu or two fewer), from that take's page

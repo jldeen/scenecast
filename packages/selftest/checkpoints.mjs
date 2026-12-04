@@ -3,7 +3,7 @@
 // while it's open, a pane closed and opened, a page, a search, a row's details, Escape, a second prompt sent with the
 // send arrow, a control that appears after its screen was saved, and a part of a saved screen drawn again before she
 // clicks in it); the replica is built the usual way and walked
-// as she presents it (checks/walk.mjs: ⌥N alone, real mouse and keys, arrival, stage sizes live and in a Chrome of
+// as she presents it (checks/readiness.mjs: ⌥N alone, real mouse and keys, arrival, stage sizes live and in a Chrome of
 // their own, real pixel ratios, offline).
 //   node packages/selftest/checkpoints.mjs [--keep]
 import './reap.mjs';
@@ -152,16 +152,16 @@ try {
   console.log(`TIME build ${times.build} s`);
   const snaps = readdirSync(join(DEMO, 'data', 'snaps')).filter(f => f.endsWith('.html'));
   // A replica asked for by its address is the one walked: one that isn't there fails, never swapped for the demo's.
-  r = await run([join(KIT, 'checks', 'walk.mjs'), '--demo', DEMO, '--url', 'http://127.0.0.1:9/', '--only', 'offline'], { node: true, limitS: 60 });
-  check('the walk walks the replica at the address it\'s given, or fails', r.code === 2 && /no replica at http:\/\/127\.0\.0\.1:9\//.test(r.out), r.out.slice(-400));
+  r = await run([join(KIT, 'checks', 'readiness.mjs'), '--demo', DEMO, '--url', 'http://127.0.0.1:9/', '--only', 'offline'], { node: true, limitS: 60 });
+  check('the readiness check takes the replica at the address it\'s given, or fails', r.code === 2 && /no replica at http:\/\/127\.0\.0\.1:9\//.test(r.out), r.out.slice(-400));
   check('the built screens keep their node ids', snaps.length > 0 && snaps.every(f => readFileSync(join(DEMO, 'data', 'snaps', f), 'utf8').includes(' data-sdn="')), snaps.join(' '));
 
   // 3 · Walked as she presents it.
   const tw = Date.now();
-  r = await run([join(KIT, 'checks', 'walk.mjs'), '--demo', DEMO], { node: true, limitS: 1200, echo: true });
+  r = await run([join(KIT, 'checks', 'readiness.mjs'), '--demo', DEMO], { node: true, limitS: 1200, echo: true });
   times.walk = Math.round((Date.now() - tw) / 1000);
-  const walk = existsSync(join(DEMO, '.out', 'walk', 'walk.json')) ? JSON.parse(readFileSync(join(DEMO, '.out', 'walk', 'walk.json'), 'utf8')) : null;
-  for (const part of ['next', 'mouse', 'arrival', 'sizes', 'stage', 'density', 'offline']) check(`walk: ${part}`, !!walk && walk.parts[part] && !walk.parts[part].problems.length, walk ? JSON.stringify(walk.parts[part]).slice(0, 1200) : r.out.slice(-1200));
+  const walk = existsSync(join(DEMO, '.out', 'ready', 'ready.json')) ? JSON.parse(readFileSync(join(DEMO, '.out', 'ready', 'ready.json'), 'utf8')) : null;
+  for (const part of ['next', 'mouse', 'arrival', 'sizes', 'stage', 'density', 'offline']) check(`ready: ${part}`, !!walk && walk.parts[part] && !walk.parts[part].problems.length, walk ? JSON.stringify(walk.parts[part]).slice(0, 1200) : r.out.slice(-1200));
   console.log(`TIME walk ${times.walk} s`);
 } catch (e) {
   check('ran to the end', false, e.stack || e);

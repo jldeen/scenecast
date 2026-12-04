@@ -145,4 +145,10 @@ test('a renamed control is clicked by its new name, in the path and in each stat
   const dropped = { edits: [{ dropRow: 'Expert' }], states: { s: { snap: 's', on: [{ click: { text: 'Expert' } }] } }, path: [] };
   targetsAfterEdits(dropped);
   assert.equal(dropped.states.s.on[0].click.text, 'Expert', 'a dropRow leaves a target\'s words');
+  // A shared control holds its screen's own matcher: a new name that holds the old one is applied once.
+  const m = { text: 'New' }, other = { text: 'New' };
+  const shared = { edits: [{ replace: ['New', 'New chat'] }], states: { pr: { snap: 'pr', on: [{ click: m }] }, q: { snap: 'q', on: [{ click: other }] } },
+    apps: [{ shared: [{ click: m, alt: [other], from: 'pr' }] }], path: [] };
+  targetsAfterEdits(shared);
+  assert.deepEqual([m.text, other.text], ['New chat', 'New chat']);
 });

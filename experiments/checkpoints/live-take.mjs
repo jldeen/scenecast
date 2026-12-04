@@ -153,8 +153,8 @@ try {
   const b = await run(['build', '--demo', DEMO], 1800);
   report.build = { code: b.code, tail: b.out.split('\n').slice(-4) };
   if (b.code !== 0) throw new Error('the build stopped: ' + b.out.slice(-600));
-  const w = spawnSync(process.execPath, [join(ROOT, 'packages', 'checks', 'walk.mjs'), '--demo', DEMO], { encoding: 'utf8', timeout: 3600000 });
-  report.walk = w.stdout.split('\n').filter(l => /^(next|mouse|arrival|sizes|stage|density|walk|FAIL)/.test(l));
+  const w = spawnSync(process.execPath, [join(ROOT, 'packages', 'checks', 'readiness.mjs'), '--demo', DEMO], { encoding: 'utf8', timeout: 3600000 });
+  report.walk = w.stdout.split('\n').filter(l => /^(next|mouse|arrival|sizes|stage|density|ready|FAIL)/.test(l));
   say(report.walk.join('\n'));
 } catch (e) {
   report.error = e.message.split('\n')[0];

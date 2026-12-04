@@ -16,7 +16,7 @@ const DRAG = 450, SETTLE = 250;
 const MARGIN = 0.09, NUDGE = 1.1, MAXZ = 8, HOLD = 450;
 const SVG = 'http://www.w3.org/2000/svg';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const frame = () => new Promise(r => requestAnimationFrame(r));
+const frame = () => new Promise(r => { const t = setTimeout(r, 50); requestAnimationFrame(() => { clearTimeout(t); r(); }); });
 const N = s => s.replace(/[\u2019\u2018]/g, "'").replace(/[\u2011\u2010]/g, '-').replace(/\u00a0/g, ' ');
 
 export function createFocus({ stage, points, current, docsOf, openGroup, groupButton, go = null, options = {}, speed = 1 }) {
