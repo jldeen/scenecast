@@ -2,7 +2,7 @@
 // the kit itself). Text files only; images and fonts are skipped, node_modules and .git too.
 //   node checks/secrets.mjs <dir> [<dir> …] [--json]
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, extname } from 'node:path';
+import { join, relative, extname, dirname, basename } from 'node:path';
 import { isNeutral } from '@stuntdouble/core/lib/redact.mjs';
 
 const RULES = [
@@ -24,8 +24,9 @@ const BINARY = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico
 
 export function scan(dirs) {
   const findings = [];
-  const walk = (root, dir) => {
-    for (const f of readdirSync(dir)) {
+  // `only`: one file of the folder (a file given in dirs is scanned alone, not its whole folder).
+  const walk = (root, dir, only) => {
+    for (const f of only ? [only] : readdirSync(dir)) {
       const p = join(dir, f);
       let st; try { st = statSync(p); } catch (e) { continue; }
       if (st.isDirectory()) { if (!SKIP_DIRS.has(f)) walk(root, p); continue; }
@@ -49,7 +50,7 @@ export function scan(dirs) {
       if (/(^|\/)data\/(snaps|streams)\//.test(rel) && /\.(html|json)$/.test(rel) && /<script[\s>]/i.test(text)) findings.push({ file: rel, line: 0, rule: 'script in a capture', preview: '<script' });
     }
   };
-  for (const d of dirs) walk(d, d);
+  for (const d of dirs) { let st = null; try { st = statSync(d); } catch (e) {} if (st && st.isFile()) walk(dirname(d), dirname(d), basename(d)); else walk(d, d); }
   return findings;
 }
 

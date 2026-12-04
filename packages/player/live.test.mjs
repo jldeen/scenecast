@@ -44,3 +44,15 @@ test("a live app whose data holds a token isn't started, and the log names where
   for (const arg of ['--recording={dir}/rec/rec.jsonl', '{dir}'])
     assert.ok(liveSecrets({ command: ['{port}', arg], port: 47699 }, dir).some(f => f.file === 'rec/rec.jsonl'), arg);
 });
+
+test("the steps file is checked alone, not its whole folder, so the shell's ⌥P stays quick", async t => {
+  const { liveSecrets } = await import('./live.mjs');
+  const dir = mkdtempSync(join(process.cwd(), '.live-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'steps.json'), JSON.stringify({ steps: [{ click: 'New' }] }));
+  // A demo folder's other files (captures, recordings): large, and none of the steps file's business.
+  writeFileSync(join(dir, 'big.json'), 'x'.repeat(40 * 1024 * 1024));
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i++) assert.deepEqual(liveSecrets({ steps: 'steps.json' }, dir), []);
+  assert.ok(Date.now() - t0 < 300, `three checks took ${Date.now() - t0} ms`);
+});
