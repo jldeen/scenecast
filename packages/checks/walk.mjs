@@ -243,9 +243,10 @@ async function walkClicker() {
       if (want[k].live) {
         const app = want[k].app, rec = clicker.live[app] = { steps: 0, done: 0 };
         const idle = t => page.waitForFunction(a => { const l = (window.d1.live || {})[a]; return window.d1.state.active === a && l && !l.busy; }, app, { timeout: t, polling: 100 }).then(() => true, () => false);
-        await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++; await settle(page);
+        // A demo that opens on the live app is already there: a press now would be its first step.
+        if ((await now()).app !== app) { await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++; await settle(page); }
         if (!await idle(30000)) { clicker.stuck = { from: before.id, want: app, on: (await now()).app, what: `${app} (live) didn't come up` }; fail('clicker', app, `⌥N from ${before.id}`, clicker.stuck.what); break; }
-        let L = (await liveNow())[app]; rec.steps = L.steps;
+        let L = (await liveNow())[app]; rec.steps = L.steps; rec.done = L.index;
         while (L.index < L.steps) {
           const at = L.index;
           await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++;
