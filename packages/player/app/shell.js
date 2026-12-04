@@ -2503,12 +2503,18 @@ async function liveBack(app) {
   if (L.busy) return;
   // A ⌥N kept from before this ⌥P is dropped: ⌥P is the newer word.
   L.queued = false;
-  // Re-read the steps, so an edit to the steps file shows without reloading the replica.
-  const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
-  if (info && info[app.id]) L.steps = info[app.id].steps;
-  const n = Math.max(0, Math.min(L.index, L.steps.length) - 1), gen = L.gen;
-  // Once more if it didn't go through (and nothing newer started); the screen she sees stays meanwhile.
-  if (!(await liveLoad(app, n)) && L.gen === gen + 1) await liveLoad(app, n);
+  // Busy from the first moment (the steps' fetch included), so a ⌥N pressed now waits for the rebuild, and a step
+  // still running on screen lands before the index is read.
+  L.busy++;
+  try {
+    while (L.stepping) await sleep(30);
+    // Re-read the steps, so an edit to the steps file shows without reloading the replica.
+    const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+    if (info && info[app.id]) L.steps = info[app.id].steps;
+    const n = Math.max(0, Math.min(L.index, L.steps.length) - 1), gen = L.gen;
+    // Once more if it didn't go through (and nothing newer started); the screen she sees stays meanwhile.
+    if (!(await liveLoad(app, n)) && L.gen === gen + 1) await liveLoad(app, n);
+  } finally { L.busy--; }
   liveDrain(app);
 }
 
