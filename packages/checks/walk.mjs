@@ -44,8 +44,6 @@ import { CONTROL_SEL, scanControls, scanOpen, scanPopups, popupOff, pickControls
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 // --sizes, --zooms, --matrix: the walk once per window size (matrix.mjs); --size: this run's.
 await perSizeMain(fileURLToPath(import.meta.url), args, demo, 'walk');
 const URL0 = arg(args, '--url', demo.url);
@@ -113,10 +111,7 @@ const park = page => page.mouse.move(VP.width - 6, Math.round(VP.height * 0.6));
 const settle = async page => { await sleep(SPEED > 1 ? 30 : 200); await idle(page); };
 // The errors the replica and the page reported since `from` (counts from errorsAt).
 const errorsAt = page => page.evaluate(() => window.d1.errors.length).then(n => ({ d1: n, noise: page.noise.length }));
-// A live app's own notices it logs on every start (demo.json liveApps.<id>.knownErrors: substrings, each a harmless
-// message of the real app's) aren't the replica's errors; anything else from it still fails.
-const KNOWN = Object.values(demo.cfg.liveApps || {}).flatMap(c => c.knownErrors || []);
-const errorsSince = async (page, from) => [...(await page.evaluate(n => window.d1.errors.slice(n).map(String), from.d1)), ...page.noise.slice(from.noise)].filter(e => !KNOWN.some(k => String(e).includes(k))).map(e => String(e).slice(0, 200));
+const errorsSince = async (page, from) => [...(await page.evaluate(n => window.d1.errors.slice(n).map(String), from.d1)), ...page.noise.slice(from.noise)].map(e => String(e).slice(0, 200));
 // What the page says, to tell what a click did (walk-lib classify): states, the app's open recorded clicks, flags,
 // step groups, the player's count of clicks it had nothing for (if it keeps one), and the page's markup in short.
 const snap = (page, app) => page.evaluate(app => {
@@ -186,8 +181,6 @@ async function walkPath() {
     for (const s of flow.path || []) {
       if (s.app) app = s.app;
       const want = s.checkpoint, wapp = (S[want] || {}).app || app;
-      // A live app's part is its own steps (the clicker steps through them), not the recorded clicks.
-      if (LIVE.has(wapp)) { walk.liveSkipped = (walk.liveSkipped || 0) + 1; continue; }
       // Off track: back on as she would, with the first beat key that puts this app where the step starts from.
       let rejoined = null;
       if (derailed[wapp] && prev[wapp] && beatFor(wapp, prev[wapp]) >= 0) {
@@ -223,40 +216,17 @@ async function walkPath() {
 
 // ---- 1b. the clicker: the whole path from a cold load with ⌥N alone, as she presents. Each press must bring up the
 // path's next screen (its app in front); a press that lands elsewhere (a loop back) or does nothing fails the step.
-// A live app (demo.json liveApps) has no screens: its part of the path is its own steps, each pressed and waited out
-// (an answer streams), and the press after its last step must bring up the path's next app.
-const clicker = { pressed: 0, reached: 0, of: 0, stuck: null, steps: [], live: {} };
+const clicker = { pressed: 0, reached: 0, of: 0, stuck: null, steps: [] };
 async function walkClicker() {
   await withPage(async page => {
     await page.keyboard.press(MOD + 'Digit0'); await settle(page); await park(page);
-    const liveNow = () => page.evaluate(() => window.d1.live || {});
-    const liveIds = Object.keys(await liveNow());
-    const want = (flow.path || []).filter(s => s.checkpoint).map(s => ({ id: s.checkpoint, app: (S[s.checkpoint] || {}).app }))
-      .filter((w, i, a) => !liveIds.includes(w.app) || !(i && a[i - 1].app === w.app)).map(w => liveIds.includes(w.app) ? { app: w.app, live: true } : w);
-    clicker.of = want.filter(w => !w.live).length;
+    const want = (flow.path || []).filter(s => s.checkpoint).map(s => ({ id: s.checkpoint, app: (S[s.checkpoint] || {}).app }));
+    clicker.of = want.length;
     const now = async () => { const st = await page.evaluate(() => window.d1.state); return { app: st.active, id: st.states[st.active] }; };
     let k = 0;
     { const h = await now(); if (want[0] && h.id === want[0].id && h.app === want[0].app) { k = 1; clicker.reached = 1; } }
     while (k < want.length) {
       const before = await now();
-      if (want[k].live) {
-        const app = want[k].app, rec = clicker.live[app] = { steps: 0, done: 0 };
-        const idle = t => page.waitForFunction(a => { const l = (window.d1.live || {})[a]; return window.d1.state.active === a && l && !l.busy; }, app, { timeout: t, polling: 100 }).then(() => true, () => false);
-        await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++; await settle(page);
-        if (!await idle(30000)) { clicker.stuck = { from: before.id, want: app, on: (await now()).app, what: `${app} (live) didn't come up` }; fail('clicker', app, `⌥N from ${before.id}`, clicker.stuck.what); break; }
-        let L = (await liveNow())[app]; rec.steps = L.steps;
-        while (L.index < L.steps) {
-          const at = L.index;
-          await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++;
-          const ok = await page.waitForFunction(([a, i]) => { const l = (window.d1.live || {})[a]; return l && l.index > i && !l.busy; }, [app, at], { timeout: 180000, polling: 200 }).then(() => true, () => false);
-          L = (await liveNow())[app];
-          clicker.steps.push({ press: clicker.pressed, from: `${app} live step ${at}`, want: `${app} live step ${at + 1}`, on: `${app} live step ${L.index}`, ok });
-          if (!ok) break;
-          rec.done = L.index;
-        }
-        if (rec.done < rec.steps) { clicker.stuck = { from: `${app} live step ${rec.done}`, want: `step ${rec.done + 1}`, on: app, what: 'the live step never finished' }; fail('clicker', app, `⌥N at live step ${rec.done}`, clicker.stuck.what); break; }
-        k++; continue;
-      }
       await page.keyboard.press(MOD + 'KeyN'); clicker.pressed++;
       await settle(page);
       const w = want[k];
@@ -280,7 +250,7 @@ const { path: pathStates, scope } = failScope(flow);
 const entered = new Set();
 for (const st of Object.values(S)) for (const t of st.on || []) if (t.click) entered.add(t.stream ? (flow.streams[t.stream] || {}).to : t.to);
 for (const a of flow.apps) for (const t of a.on || []) if (t.click) entered.add(t.to);
-const visit = (STATES.length ? STATES : Object.keys(S).filter(id => process.argv.includes('--all') || scope.has(id))).filter(id => S[id] && !LIVE.has(S[id].app));
+const visit = (STATES.length ? STATES : Object.keys(S).filter(id => process.argv.includes('--all') || scope.has(id))).filter(id => S[id]);
 const deadClicks = [], works = [];
 const reach = { states: 0, tried: 0, live: 0, inert: 0, dead: 0, deadListed: 0, moved: 0, skipped: {}, perState: {} };
 const exits = { opened: 0, tried: 0, trapped: 0, broken: 0, perState: {} };
@@ -431,7 +401,7 @@ async function composerTry(f, entry, how, input = 'type') {
     row.ok = true; composer.passed++;
   });
 }
-const fields = composerFields(flow).filter(f => !LIVE.has(f.app));
+const fields = composerFields(flow);
 
 // ---- run: everything side by side, as many pages at once as --jobs allows.
 const partSecs = {};
@@ -449,14 +419,14 @@ try {
 const secs = Math.round((Date.now() - T0) / 1000);
 const counts = {
   steps: { walked: walk.walked, passed: walk.passed, failed: walk.failed, skipped: walk.skipped },
-  clicker: { reached: clicker.reached, of: clicker.of, pressed: clicker.pressed, stuck: clicker.stuck, live: clicker.live },
+  clicker: { reached: clicker.reached, of: clicker.of, pressed: clicker.pressed, stuck: clicker.stuck },
   controls: { states: reach.states, tried: reach.tried, live: reach.live, inert: reach.inert, dead: reach.dead, deadLikely: failures.filter(f => f.likely).length, deadOffPath: reach.deadListed, moved: reach.moved, skipped: reach.skipped, cap: CAP || null, popups: geometry },
   overlays: { opened: exits.opened, exitsTried: exits.tried, trapped: exits.trapped, brokenExits: exits.broken },
   composer: { tried: composer.tried, passed: composer.passed, skipped: composer.skipped },
 };
 const summary = [
-  PARTS.has('walk') && `walk ${walk.passed}/${walk.walked} steps${walk.skipped ? ` (${walk.skipped} skipped after a miss)` : ''}${walk.liveSkipped ? ` (${walk.liveSkipped} live-app steps left to the clicker)` : ''}`,
-  PARTS.has('clicker') && `⌥N alone ${clicker.reached}/${clicker.of} screens${Object.entries(clicker.live).map(([a, l]) => ` + ${a} live ${l.done}/${l.steps} steps`).join('')}${clicker.stuck ? ` (stuck after ${clicker.stuck.from})` : ''}`,
+  PARTS.has('walk') && `walk ${walk.passed}/${walk.walked} steps${walk.skipped ? ` (${walk.skipped} skipped after a miss)` : ''}`,
+  PARTS.has('clicker') && `⌥N alone ${clicker.reached}/${clicker.of} screens${clicker.stuck ? ` (stuck after ${clicker.stuck.from})` : ''}`,
   PARTS.has('reach') && `${reach.tried} controls on ${reach.states} screens, ${reach.dead} dead${reach.deadListed ? ` (+${reach.deadListed} off the path)` : ''}, ${geometry.checked} popups opened, ${geometry.off} away from their control`,
   PARTS.has('exits') && `${exits.opened} opened screens, ${exits.trapped} traps, ${exits.broken} broken exits`,
   PARTS.has('composer') && `composer ${composer.passed}/${composer.tried}`,

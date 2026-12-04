@@ -16,7 +16,6 @@ import { createReadStream, existsSync, statSync, readFileSync, readdirSync, real
 import { join, normalize, extname, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openApp } from './launch.mjs';
-import { startLive } from './live.mjs';
 import { diffFlow, flowFromBundle, applyFlowOverrides, withEngineModule } from './app/bundle-flow.js';
 import { presenterSwap, presenterCookie } from './app/presenter-swap.js';
 import { readFocusJson, readEditorOverrides, checkFocusJson, checkEditorOverrides, writeJsonAtomic, FOCUS_JSON, EDITOR_JSON } from '@stuntdouble/core/lib/overrides.mjs';
@@ -55,10 +54,6 @@ if (ENGINE) MAP.push(['/demo/', join(demo.dir, ENGINE.dir || 'app')]);
 // Playwright trace viewer): any file type, byte ranges, and its service worker allowed at the prefix.
 const STATIC = Object.entries(demo.cfg.static || {}).map(([pre, dir]) => [pre, join(demo.dir, dir)]);
 for (const m of STATIC) MAP.push(m);
-// demo.json liveApps: apps shown live, their real frontend against a backend the demo brings (live.mjs). Never for a
-// demo someone shared (import marks it shared): its backend is a program from their file, so it plays its captures.
-if (demo.cfg.liveApps && demo.cfg.shared) console.log('live apps: not started for a shared demo; its captures play instead');
-const LIVE = demo.cfg.liveApps && !demo.cfg.shared ? startLive(demo) : null;
 
 // ---- the live flow and the edits not built in yet --------------------------------------------------------------
 const RELEASE = args.includes('--release');
@@ -287,11 +282,6 @@ createServer(async (req, res) => {
       res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
       return res.end('Could not load bundle manifest');
     }
-  }
-  if (path === '/__replica/live') {
-    let body = '{}';
-    try { body = JSON.stringify(LIVE ? await LIVE.info() : {}); } catch (e) { console.error(`live apps: ${e.message}`); }
-    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-cache' }); return res.end(body);
   }
   if (path === '/__replica/status') {
     await refresh();

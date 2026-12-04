@@ -2126,7 +2126,6 @@ async function goTo(app, stateId, { scroll = 'target', keep } = {}) {
 }
 // Screens whose real app puts the cursor in a field when they open (Copilot's message box, the IQ picker search).
 function autofocus(app) {
-  if (app.live) return;
   const m = (S[app.state] || {}).focus;
   if (!m) return;
   const el = findEl(app.iframe.contentDocument, m);
@@ -2247,7 +2246,6 @@ function activate(id) {
 function switchApp(d) { activate(order[(order.indexOf(active) + d + order.length) % order.length]); }
 
 async function loadApp(app, stateId) {
-  if (app.live) { app.state = stateId; return liveLoad(app, 0); }
   hvClear(app); clkClear(app);
   // A fresh start (⌥0, a beat jump): panes, sections, flags and sizes as captured.
   clkState(app).sticky.clear(); grpState(app).open.clear(); app.flags = {}; app.tg = {}; app.sizes = {}; app.playing = null;
@@ -2280,7 +2278,6 @@ async function jump(n) {
 
 // ⌥P types the scripted text (fill[].value) into the field she's in, or the screen's first field, at a steady pace.
 async function fill(app, given) {
-  if (app && app.live) return liveBack(app);
   if (busy) return;
   const st = S[app.state] || {};
   const doc = app.iframe.contentDocument;
@@ -2361,21 +2358,7 @@ function pathNext(app) {
 }
 // ⌥N presses while a step is still under way wait their turn (at most 3), instead of being dropped.
 let nextQueued = 0, nextTimer = null;
-// After a live app's last step, ⌥N goes on to the app the recorded path goes to after that app's part.
-function pathAfterLive(app) {
-  const p = flow.path || [], ap = s => s.app || (S[s.checkpoint] || {}).app;
-  let i = Math.max(0, pathAt);
-  while (i < p.length && ap(p[i]) !== app.id) i++;
-  while (i < p.length && ap(p[i]) === app.id) i++;
-  return i < p.length ? ap(p[i]) : null;
-}
 async function next(app) {
-  if (app && app.live) {
-    if (app.live.index < app.live.steps.length) return liveNext(app);
-    if (app.live.busy || app.live.stepping) return;
-    const to = pathAfterLive(app);
-    return to ? activate(to) : undefined;
-  }
   if (busy) {
     nextQueued = Math.min(3, nextQueued + 1);
     if (!nextTimer) nextTimer = setInterval(() => { if (busy) return; if (!nextQueued) { clearInterval(nextTimer); nextTimer = null; return; } nextQueued--; next(apps[active]); }, 60);
@@ -2404,101 +2387,12 @@ async function next(app) {
   if (n.enter) { const el = findEl(doc, n.enter); if (!el) return; if (!textOf(el)) await fill(app); el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true })); }
 }
 
-// ---- live apps (demo.json liveApps; ../live.mjs) ------------------------------------------------------------------
-// The app's real frontend, served by its own backend on another port, in the app's frame. Its step agent
-// (live-agent.js) does ⌥N's steps with real events and sends back the ⌥ keys pressed in it. ⌥P goes back a step by
-// loading the app cold again and doing the steps before it quickly, behind the frame she sees, then swapping.
-const liveInfo = offline || new URLSearchParams(location.search).get('live') === '0' ? {} : await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
-let liveSeq = 0;
-const liveWaits = new Map();
-function appFrame(id) {
-  const f = document.createElement('iframe');
-  f.setAttribute('data-app', id);
-  f.setAttribute('allow', 'clipboard-read; clipboard-write');
-  return f;
-}
-const liveWait = (win, key, ms) => new Promise((res, rej) => {
-  const end = () => { clearTimeout(t); if (liveWaits.get(key) === w) liveWaits.delete(key); };
-  const t = setTimeout(() => { end(); rej(new Error('live app: no answer to ' + key)); }, ms);
-  const w = { win, done: m => { end(); res(m); }, fail: e => { end(); rej(e); } };
-  liveWaits.set(key, w);
-});
-// A frame taken away: whatever waits on it fails now, not at its timeout (which would hold ⌥N/⌥P that long).
-const liveDrop = win => { for (const w of [...liveWaits.values()]) if (w.win === win) w.fail(new Error('live app: frame replaced')); };
-// last: false for a fast step with more to follow: focus is released after the last one only (a key step can need it).
-function liveStep(win, step, fast, last) {
-  const id = ++liveSeq;
-  const p = liveWait(win, 'done' + id, (step.timeout || 10000) + 15000 + (fast ? 0 : (step.wait || 0) + (step.type ? step.type.length * (step.ms ?? 28) * 4 : 0)));
-  win.postMessage({ d1live: 'step', id, step, fast, last }, '*');
-  return p.then(m => { if (!m.ok) throw new Error(m.error); });
-}
-window.addEventListener('message', e => {
-  const m = e.data;
-  if (!m || typeof m.d1live !== 'string') return;
-  const app = Object.values(apps).find(a => a.live && (a.iframe.contentWindow === e.source || (a.live.buffer && a.live.buffer.contentWindow === e.source)));
-  if (!app) return;
-  if (m.d1live === 'key') {
-    const ev = { code: m.code, key: m.key, altKey: m.altKey, ctrlKey: m.ctrlKey, metaKey: m.metaKey, shiftKey: m.shiftKey, isComposing: false, target: document.body, preventDefault() {}, stopPropagation() {} };
-    return onKey(ev, apps[active], document);
-  }
-  const w = m.d1live === 'ready' ? [...liveWaits.entries()].find(([k, x]) => k.startsWith('ready' + app.id + ':') && x.win === e.source)?.[1] : liveWaits.get('done' + m.id);
-  if (w && w.win === e.source) w.done(m);
-});
-// A cold load of the app with its first n steps done, in a frame behind the one on screen, then swapped in.
-async function liveLoad(app, n) {
-  const L = app.live, my = ++L.gen;
-  L.busy++;
-  // An earlier load's frame still behind the one on screen is stale now; left there it would hold the app's
-  // single-window lock and keep every later load waiting.
-  for (const b of stage.querySelectorAll(`iframe.d1-buffer[data-app="${app.id}"]`)) { liveDrop(b.contentWindow); b.remove(); }
-  let f = null;
-  try {
-    f = appFrame(app.id);
-    f.classList.add('d1-buffer');
-    L.buffer = f;
-    stage.appendChild(f);
-    const ready = liveWait(f.contentWindow, 'ready' + app.id + ':' + my, 30000);
-    // The next frame loads from the other name for this computer (127.0.0.1, localhost): a second window of the same
-    // origin waits on the first one's single-window lock, and shares its storage.
-    // The other name from the frame on screen (not just the other one from last time: a failed load mustn't leave
-    // the next one on the screen frame's name).
-    f.src = /\/\/localhost:/.test(app.iframe.src) ? L.url.replace('//localhost:', '//127.0.0.1:') : L.url.replace('//127.0.0.1:', '//localhost:');
-    await ready;
-    let done = 0;
-    // A step that fails throws to the cleanup below: the frame on screen stays, at its index.
-    for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true, done === n - 1);
-    if (L.gen !== my) { liveDrop(f.contentWindow); f.remove(); return; }
-    const old = app.iframe;
-    app.iframe = f;
-    f.classList.toggle('on', active === app.id);
-    f.classList.remove('d1-buffer');
-    L.buffer = null;
-    old.remove();
-    L.index = done;
-    if (active === app.id) { try { f.contentWindow.focus(); } catch (e) {} }
-  } catch (e) { note(e); if (f && f !== app.iframe) { liveDrop(f.contentWindow); f.remove(); } if (L.buffer === f) L.buffer = null; } finally { L.busy--; }
-}
-async function liveNext(app) {
-  const L = app.live;
-  if (L.busy || L.stepping || L.index >= L.steps.length) return;
-  L.stepping = true;
-  try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { note(e); } finally { L.stepping = false; }
-}
-async function liveBack(app) {
-  const L = app.live;
-  if (L.busy) return;
-  // Re-read the steps, so an edit to the steps file shows without reloading the replica.
-  const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
-  if (info && info[app.id]) L.steps = info[app.id].steps;
-  await liveLoad(app, Math.max(0, Math.min(L.index, L.steps.length) - 1));
-}
-
 for (const a of flow.apps) {
-  const f = appFrame(a.id);
+  const f = document.createElement('iframe');
+  f.setAttribute('data-app', a.id);
+  f.setAttribute('allow', 'clipboard-read; clipboard-write');
   stage.appendChild(f);
   apps[a.id] = { id: a.id, iframe: f, state: null };
-  const li = liveInfo[a.id];
-  if (li && li.ready) apps[a.id].live = { url: li.url, steps: li.steps || [], index: 0, gen: 0, busy: 0, buffer: null };
 }
 // Each module's default export gets this API: on('key' | 'activate' | 'jump', fn) (a key hook returns true to take
 // the key), expose(name, value) (on window.d1, for the checks), and the stage, apps and step groups.
@@ -2517,7 +2411,7 @@ const moduleApi = {
   // A step to another of an app's screens, as a transition there would (a focus point's `via`).
   morph: async (id, st) => { busy++; try { await go(apps[id], st, { scroll: 'target' }); } finally { busy--; } },
   // The screen's next scripted step (⌥N), and whether it has one (the presenter guide's clicker).
-  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && (a.live ? a.live.index < a.live.steps.length || !!pathAfterLive(a) : a.state && ((S[a.state] || {}).next || pathNext(a)))); },
+  next: () => next(apps[active]), hasNext: () => { const a = apps[active]; return !!(a && a.state && ((S[a.state] || {}).next || pathNext(a))); },
   // The editor's changes: forget fetched captures (the server serves them with the new edits), and load each app's
   // screen again as it is now.
   invalidate: () => { texts.clear(); parsedSnaps.clear(); },
@@ -2545,8 +2439,6 @@ await jump(0);
 window.d1 = {
   get state() { return { active, busy, states: Object.fromEntries(order.map(id => [id, apps[id].state])) }; },
   get filling() { return Object.values(apps).some(a => a.filling); },
-  // Live apps: the step each is at, and whether it's loading or stepping (for the checks).
-  get live() { return Object.fromEntries(Object.values(apps).filter(a => a.live).map(a => [a.id, { index: a.live.index, steps: a.live.steps.length, busy: !!(a.live.busy || a.live.stepping) }])); },
   errors,
   jump, activate, next: () => next(apps[active]), fill: () => fill(apps[active]),
   // The whole recording in another theme or on the other platform (null: as captured). Reloads each app where it is.
@@ -2576,7 +2468,7 @@ window.d1 = {
   // Settled: nothing playing and no hover waiting to show or hide.
   // Settled: no move under way, fonts in, no hover or group timer, and the active screen's images arrived (up to 3 s:
   // a cold start's first visit to a screen of icons, such as Copilot's Plugins, drew them a moment late).
-  idle: async () => { const t0 = Date.now(); while (busy || nextQueued || nextTimer || fontWaits.size || snapPending.size || Object.values(apps).some(a => a.live && (a.live.busy || a.live.stepping)) || Object.values(apps).some(a => a.filling || a.preparing || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
+  idle: async () => { const t0 = Date.now(); while (busy || nextQueued || nextTimer || fontWaits.size || snapPending.size || Object.values(apps).some(a => a.filling || a.preparing || (a.bandWait && a.bandWait.size) || layoutQueued.has(a) || (a.hv && (a.hv.timers.size || a.hv.sweepPending)) || (a.grp && a.grp.timers.size)) || (Date.now() - t0 < 3000 && imagesArriving())) await sleep(50); },
   // Which captured hovers apply at a point, and whether their in-place changes fit (for tests/hover-check.mjs).
   hoverAt(x, y, id) {
     const app = apps[id || active];

@@ -29,8 +29,6 @@ import { MOD } from './drive.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 const URL0 = arg(args, '--url', demo.url);
 // --speed: the replica's clock runs faster (the resize's ⌥N steps play sooner).
 const SPEED = +arg(args, '--speed', 1);
@@ -52,7 +50,7 @@ const skipped = new Set(EXEMPT.filter(e => e.state && !e.kind && !e.what).map(e 
 const sizeKey = v => String(v || '').replace(/×/g, 'x').replace(/\s+/g, '');
 const exemptWhy = (p, r) => { for (const e of EXEMPT) { if (e.state && e.state !== p.state) continue; if (e.sizes && r && !e.sizes.map(sizeKey).some(z => z === sizeKey(r.viewport) || z === sizeKey(r.spec))) continue; if (e.kind && e.kind !== p.kind) continue; if (e.what && !String(p.what || '').includes(e.what)) continue; return e.reason || 'listed in demo.json layout.exempt'; } return null; };
 const sortOut = r => { const keep = []; r.exempt = r.exempt || []; for (const p of r.problems) { const why = exemptWhy(p, r); if (why) r.exempt.push({ ...p, exempt: why }); else keep.push(p); } r.problems = keep; };
-const wanted = id => S[id] && S[id].app && !S[id].fallback && !LIVE.has(S[id].app) && !skipped.has(id) && (!APPS.length || APPS.includes(S[id].app)) && !SKIP.includes(S[id].app);
+const wanted = id => S[id] && S[id].app && !S[id].fallback && !skipped.has(id) && (!APPS.length || APPS.includes(S[id].app)) && !SKIP.includes(S[id].app);
 const visit = (STATES.length ? STATES : Object.keys(S)).filter(wanted);
 rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
 
@@ -127,7 +125,7 @@ const park = async p => { const [w, h] = await p.evaluate(() => [innerWidth, inn
 // Tooltips or hover cards showing with nothing hovered (a hover kept in a capture, or left from a step).
 const strayTips = (p, app) => p.evaluate(a => { const d = window.d1.doc(a); if (!d) return [];
   return [...d.querySelectorAll('[role=tooltip]')].filter(e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e); return r.width > 2 && r.height > 2 && cs.visibility !== 'hidden' && +cs.opacity > 0.1 && cs.display !== 'none'; }).map(e => (e.textContent || '').trim().slice(0, 50)); }, app).catch(() => []);
-const sigExpr = () => { const s = window.d1.state, a = s.active, l = (window.d1.live || {})[a]; return l ? `${a}#${l.index}` : `${a}:${s.states[a]}`; };
+const sigExpr = () => { const s = window.d1.state, a = s.active; return `${a}:${s.states[a]}`; };
 async function pixelDiff(shotA, shotB) {
   if (!cmpPage) cmpPage = await (await b.newContext()).newPage();
   return cmpPage.evaluate(async ([x, y]) => {
@@ -144,19 +142,18 @@ async function arrivePass(size, row, direct) {
   const page = await openAt(size), dpage = await openAt(size);
   try {
     await page.keyboard.press(MOD + 'Digit0'); await settle(page);
-    const key = async () => { const st = await page.evaluate(() => ({ s: window.d1.state, l: window.d1.live || {} })); const a = st.s.active; return { a, id: st.s.states[a], live: st.l[a] }; };
+    const key = async () => { const st = await page.evaluate(() => window.d1.state); const a = st.active; return { a, id: st.states[a] }; };
     const seen = new Set(); let still = 0, last = await page.evaluate(sigExpr);
-    const cap = (flow.path || []).length + 40; // presses: the path plus a live app's steps
+    const cap = (flow.path || []).length + 40;
     for (let i = 0; i < cap && still < 3; i++) {
       await page.keyboard.press(MOD + 'KeyN');
-      // The step lands when the front app's screen (or a live app's step) changes; a press at the end changes nothing.
+      // The step lands when the front app's screen changes; a press at the end changes nothing.
       await page.waitForFunction(`(${sigExpr})() !== ${JSON.stringify(last)}`, null, { timeout: 10000, polling: 100 }).catch(() => {});
       await settle(page);
-      let k = await key();
-      if (k.live) { await page.waitForFunction(a => !(window.d1.live || {})[a] || !window.d1.live[a].busy, k.a, { timeout: 180000, polling: 200 }).catch(() => {}); k = await key(); }
-      const sig = k.live ? `${k.a}#${k.live.index}` : `${k.a}:${k.id}`;
+      const k = await key();
+      const sig = `${k.a}:${k.id}`;
       if (sig === last) { still++; continue; } still = 0; last = sig;
-      if (k.live || !wanted(k.id) || seen.has(k.id)) continue;
+      if (!wanted(k.id) || seen.has(k.id)) continue;
       // The screen and the capture it shows, read together once it settles (a screen that moves on by itself between
       // two reads would pair one screen with the next one's capture).
       await settle(page);

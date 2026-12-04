@@ -17,8 +17,6 @@ import { startRecorder, stopRecorder, flashes } from './flash-lib.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
-// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
-const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 // --sizes, --zooms, --matrix: once per window size (matrix.mjs); --size: this run's.
 await perSizeMain(fileURLToPath(import.meta.url), args, demo, 'flash');
 const URL0 = arg(args, '--url', demo.url);
@@ -28,7 +26,7 @@ const OUT = join(demo.out, 'flash');
 const flow = await bundleFlow(URL0);
 const S = flow.states;
 const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
-const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback && !LIVE.has(S[id].app));
+const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback);
 const VP = sizeOf(args, demo.cfg.viewport);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 

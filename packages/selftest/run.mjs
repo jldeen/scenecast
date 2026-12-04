@@ -31,7 +31,6 @@ step('two recorders', process.execPath, ['packages/selftest/two-recorders.mjs'])
 step('real tabs', process.execPath, ['packages/selftest/real-tabs.mjs']);
 step('redirected tab', process.execPath, ['packages/selftest/redirect-tab.mjs']);
 step('combobox', process.execPath, ['packages/selftest/combobox.mjs']);
-step('live agent', process.execPath, ['packages/selftest/live-agent.mjs']);
 step('pause and go on', process.execPath, ['packages/selftest/pause-go-on.mjs']);
 step('selftest', process.execPath, ['packages/selftest/selftest.mjs']);
 step('fidelity loop', process.execPath, ['packages/selftest/fidelity-loop.mjs']);

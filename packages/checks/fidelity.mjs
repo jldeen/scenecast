@@ -97,9 +97,6 @@ const REST = SPEED > 1 ? 250 : 900, AFTER = SPEED > 1 ? 180 : 400;
 // show as warnings, not failures.
 // replica-kit's wording is accepted too, so a demo from it keeps its list ("replica screen is dark").
 const known = msg => { const alt = msg.replace(/: replica screen reads (dark|light) /, ': replica screen is $1 '); return ((demo.cfg.checks || {}).known || []).some(k => msg.startsWith(k) || alt.startsWith(k)); };
-// Checks of the recorded path and its captured controls play every app from its captures (?live=0): a live app's
-// frame is another origin, which the shell can't read.
-const capture = u => { const x = new globalThis.URL(u); x.searchParams.set('live', '0'); return x.href; };
 const withSpeed = (u, sp) => { const x = new globalThis.URL(u); if (sp > 1) x.searchParams.set('speed', String(sp)); return x.href; };
 // A fresh replica page at a zoom (1 = the demo's viewport), with errors and off-site requests collected.
 async function open(z = 1, speed = SPEED) {
@@ -113,7 +110,7 @@ async function open(z = 1, speed = SPEED) {
   // Not Chrome's own notice about the captured page's aria-hidden (the product says the same live).
   page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
   page.on('request', r => { if (!/^(http:\/\/(127\.0\.0\.1|localhost)[:/]|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
-  await page.goto(withSpeed(capture(URL), speed));
+  await page.goto(withSpeed(URL, speed));
   await page.waitForFunction(() => window.d1 && window.d1.state.active);
   return page;
 }
@@ -262,7 +259,7 @@ try {
     // ---- two-run: the recorded path twice, identical, each step on the recorded state, no errors or network.
     if (!QUICK && (want('two-run') || want('light') || want('contact-sheet'))) {
       rmSync(join(demo.out, 'check', 'report.json'), { force: true });
-      const r = await node('checks/check.mjs', ['--demo', demo.dir, '--runs', '2', '--url', capture(URL), '--speed', String(SPEED)]);
+      const r = await node('checks/check.mjs', ['--demo', demo.dir, '--runs', '2', '--url', URL, '--speed', String(SPEED)]);
       try { check = JSON.parse(readFileSync(join(demo.out, 'check', 'report.json'), 'utf8')); } catch (e) {}
       if (want('two-run')) {
         if (!check) add('two-run', 'Two runs, identical', 'fail', r.out.slice(-1500));
@@ -293,7 +290,7 @@ try {
         try {
           for (let k = 0; k < 150; k++) { try { if ((await fetch(`http://127.0.0.1:${port}/__replica/status`)).ok) break; } catch (e) {} await sleep(100); }
           rmSync(out, { recursive: true, force: true });
-          const r = await node('checks/check.mjs', ['--demo', dir, '--runs', '1', '--url', capture(`http://127.0.0.1:${port}/`), '--speed', String(SPEED), '--out', out]);
+          const r = await node('checks/check.mjs', ['--demo', dir, '--runs', '1', '--url', `http://127.0.0.1:${port}/`, '--speed', String(SPEED), '--out', out]);
           try { return JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')); } catch (e) { bad.push(`clone ${i + 1}: ${r.out.slice(-400)}`); return null; }
         } finally { srv.kill(); }
       }));
