@@ -176,7 +176,7 @@ async function frameKeys(p) {
 // Nov 2026, on real Chrome: the checks found a scrollbar, a caret and a hovered row in the pictures, not the pages.
 const CLEAN_CSS = '*{caret-color:transparent!important}';
 // Scrollbars the replica doesn't draw: overlay ones (they show only while scrolling), and on a Mac every one, as the
-// replica's macOS look has none (player/app/variants.js); with a mouse connected macOS shows classic bars (Nov 23,
+// replica hides them too (capture/bars.mjs, from meta.shotBars); with a mouse connected macOS shows classic bars (Nov 23,
 // Jessica's Mac: a scrollbar in the admin capture). Windows' are drawn by the replica, so they stay in the picture.
 const CLEAN_BARS = '*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}';
 // The page's scrollbars hidden by the browser itself (Emulation.setScrollbarsHidden), not only by CSS: Chrome on a Mac
@@ -192,6 +192,7 @@ async function hideBars(p, hidden) {
 async function cleanFor(p, id = '') {
   const done = [];
   let bars = false;
+  const hidden = new Set();
   // The page's scroll containers and the room their scrollbars take (offsetWidth - clientWidth), for the log: a clean
   // picture that still shows a scrollbar then says which container had one, and whether hiding it worked.
   const room = [];
@@ -206,6 +207,7 @@ async function cleanFor(p, id = '') {
       return { bars: overlay, before, after: list() };
     }, [CLEAN_CSS, CLEAN_BARS], 3000, { noContext: 'skip' }).catch(() => false);
     if (ok) { done.push(f); if (ok.before && ok.before.length) room.push(`${f === p.mainFrame() ? 'main' : 'frame'} ${ok.before.join(' ')} -> ${ok.after.join(' ')}`); }
+    if (ok && ok.bars) hidden.add(f);
     if (ok && ok.bars && f === p.mainFrame()) bars = true;
   }
   if (bars) await hideBars(p, true);
@@ -235,12 +237,15 @@ async function cleanFor(p, id = '') {
   const seen = await look();
   let blurred = await unfocus();
   if (blurred) { await poll(100); if ((await look()) !== seen) { await refocus(); await poll(150); blurred = false; } }
-  return async () => { if (bars) await hideBars(p, false); if (blurred) await refocus(); if (parked) await p.mouse.move(was.x, was.y).catch(() => {}); for (const f of done) await frameEval(p, f, () => { for (const s of document.querySelectorAll('style[data-sc-clean]')) s.remove(); }, undefined, 3000, { noContext: 'skip' }).catch(() => {}); };
+  // The frames whose scrollbars the picture hid: the replica hides them too (meta.shotBars, capture/bars.mjs).
+  return Object.assign(async () => { if (bars) await hideBars(p, false); if (blurred) await refocus(); if (parked) await p.mouse.move(was.x, was.y).catch(() => {}); for (const f of done) await frameEval(p, f, () => { for (const s of document.querySelectorAll('style[data-sc-clean]')) s.remove(); }, undefined, 3000, { noContext: 'skip' }).catch(() => {}); }, { hidden });
 }
 async function snap(p, id, opts = {}) {
   const t0 = Date.now();
+  let hidden = null;
   if (opts.shot !== false) {
     const undo = opts.clean ? await cleanFor(p, id) : null;
+    if (undo) hidden = undo.hidden;
     try { const b = await p.screenshot({ timeout: 60000 }); await post('/shot', { id, b64: b.toString('base64') }); } finally { if (undo) await undo(); }
   }
   const keys = await frameKeys(p);
@@ -249,6 +254,7 @@ async function snap(p, id, opts = {}) {
   for (const [f, key] of [[p.mainFrame(), 'main'], ...keys]) {
     try {
       const r = await frameEval(p, f, SERX({}), undefined, f === p.mainFrame() ? 120000 : 20000, { noContext: 'blank' });
+      if (hidden && r.meta) r.meta.shotBars = hidden.has(f) ? 'hidden' : 'shown';
       docs.push({ key, parent: f === p.mainFrame() ? null : (keys.get(f.parentFrame()) || 'main'), frameUrl: f.url(), frame: f, ...r });
     } catch (e) { await rlog(`snap ${id}: frame ${key} failed: ${e.message}`); }
   }

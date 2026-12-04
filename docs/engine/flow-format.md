@@ -89,6 +89,7 @@ A demo folder holds:
   hoverPages: [ { page, app, base, frame?, only?, cssFrom?, delayMs? } ],
   clickPages: [ clickPage… ],  // panes, sections, menus off the path (record side clicks)
   drags: [ drag… ],            // resize handles (record side drags)
+  panZoom: [ map… ],           // maps that pan and zoom (from overrides)
   groups: [ group… ],          // collapsed step groups in answers (record side groups)
   variants: [ snapId… ],       // captures used only as sources (zoom bands, composed parts)
   lists: [ { app, state, list, seen, count, placed } ],
@@ -252,6 +253,93 @@ writes the rule:
 
 Sizes stay through morphs and go back on ⌥0 and beat jumps.
 
+### Maps (`panZoom`)
+
+A map the app pans and zooms by script (React Flow's viewport, a circle pack's layer) is still in a capture. A
+`panZoom` entry, written in `flow.overrides.mjs` from the app's own source, gives it back: the wheel zooms around the
+pointer, a drag pans (the click that ends a pan clicks nothing), and the parts that change with the zoom follow the
+app's rules. Nothing changes until she wheels, drags or presses a zoom button (or the screen has its own `views`
+entry); a morph puts the capture's view back.
+
+```js
+{ app: 'waypoint', frame, states,      // states: only these screens (default: wherever pane is)
+  pane: '[aria-label="Zoomable agent map"]',               // takes the wheel and the drag
+  sel: '[aria-label="Zoomable agent map"] > div.origin-top-left',  // its transform: translate(x, y) scale(k)
+  fit: 0.96,                 // fitted scale = fit × min(pane / sel size); min, max and `at` are × it (else absolute)
+  min: 0.5, max: 3, wheel: { perPx: 0.0018, maxStep: 0.12 }, drag: 4,
+  dots: 18,                  // the pane's first background layer is a dot grid that moves with the map
+  release: 1.08,             // held rules let go below this
+  counter: { pow: 0.5, min: 0.9, max: 1.2 },               // {counter} = clamp(rel^pow, min, max) / k
+  buttons: { in: '<selector>', out: '<selector>', step: 1.25 },  // zoom buttons off the recorded path
+  reset: { sel: 'button', text: 'All agents' },  // puts the view back as the screen came, after a wheel or a drag
+  empty: { as: { sel: 'button[aria-label="Zoom out"]' } },  // a click on empty map space: what `as` does on this
+                             // screen (its recorded step), else the view put back
+  views: { 'waypoint-05-zoom-into-caldova-iq': { zoom: 1, dx: 0, dy: -40 } },  // this screen comes zoomed and moved
+                             // so, with every rule applied (labels held there show on arrival)
+  rules: [ { sel, at: 0.8 | [from, to], step: 0.5, hold: '<selector>', inert: true,
+             style: { opacity: '{0..1}', transform: 'scale({counter}) translate(-50%, {-14|-21}px)' },
+             swap: ['h-5 w-5', 'h-[34px] w-[34px]'],
+             label: { attr: 'aria-label', match: '^(.*?) \\(', class: '…' } } ] }
+```
+
+A rule's `t` is 1 at or above `at` (a number) or the smoothstep over `[from, to]`; `step` makes it 0 or 1 at that
+value; no `at` is 1. `hold`: 1 while that selector matched when she started (a bubble she'd clicked into), until she
+zooms out below `release`. In styles, `{a..b}` is a to b by t, `{a|b}` is a below t 0.5 and b from it, `{k}` the
+scale, `{rel}` the zoom × the fitted view; an empty value takes the style off. `swap` puts the first classes below t
+0.5 and the second from it; `inert` sets `inert` below it; `label` adds a span with the attribute's text (the regex's
+first group) from it. The `pan-zoom` check wheels each map to its max and min and drags it.
+
+### Shared controls (`shareControls`)
+
+On by default (`flow.shareControls`, set before the hand edits run; `false` in demo.json `engine.shareControls` or in
+the hand edits turns it off). The recording walks each control once, on one screen; the real app's controls work on
+every screen that shows them. After the hand edits, the compiler (`compile/controls.mjs`):
+
+- **pairs equivalent controls** on each screen: a recorded Enter in a field gets the form's Send button (`click`,
+  with `typedFrom` the field) where the screen's capture has a Send button, a recorded Send click gets Enter in its
+  field; a recorded `esc` gets the overlay's
+  own Close (X) button (`aria-label` Close, Dismiss, Close dialog or Close + the overlay's own name or its first
+  words, such as Close details in the Details dialog or Close run detail in "Run detail for INV-…", inside a dialog, menu or popover: `overlayClose` in its matcher); a recorded Close
+  click gets `escClose: { click, to }`, which Escape presses only while that button is the open overlay's own Close
+  ("Close issue" on an issue's page never is). Each added transition has
+  `paired: 'enter' | 'click' | 'esc' | 'toggle'`. An in-place toggle (Toggle, Collapse, Expand) recorded one way
+  works back: on the screen it made, the same control goes back to the screen it was clicked on (`paired: 'toggle'`).
+- **shares each recorded click and typing** with the app's other screens: `apps[].shared`, transitions with
+  `from` (the screen it was recorded on), `when` (the screens it's shared with) and `alt` (the same control's other
+  matchers). The same control is the same matcher, or the same role and name (a link "Agents" by its label or its
+  text). A screen's own transition for the control wins (it isn't in `when`), and so does a recorded click on that
+  screen (`clickPages`). Not shared: in-place controls (Toggle, Collapse, Expand, Show, Hide, Close, More, Copy …),
+  scoped and flag transitions, and sending (Enter, Send): typing on another screen goes to a typed screen, which
+  sends. Typing is shared only forward in the story (a follow-up typed on an answer doesn't jump back to the first
+  prompt's typed screen); clicks go where they were recorded to. A control recorded to different places takes the
+  nearest recording before the screen (else the first after it), and only forward in the story.
+
+- **groups in-place toggles recorded as a pair of screens** (Toggle sidebar, Collapse, Expand): `apps[].toggles`
+  `[{ click, alt, pairs: [[before, after]] }]`. On a screen with the same control and no transition of its own for
+  it, the player makes the other half from a pair: every attribute the recorded toggle changed (classes, styles) on
+  elements at the same place with the same tag, changed the same way where this screen has the pair's starting
+  value (`player/app/nav.js` `togglePatch`; the pair most of whose changes fit, either way). The same control undoes
+  it; it stays as she left it while the app moves between screens, until ⌥0 or a beat. `d1.clickAt` says `toggle`;
+  `d1.toggles(app)` lists the pairs and `d1.toggleWith(app, a, b, dir)` applies one (the check that compares a
+  made-up half with a real capture: Copilot's collapsed sidebar from section 3's pair on section 2's New page, 0.23%
+  of pixels off the real one).
+
+The player fires a shared transition only where its control is on screen and not outside an open overlay, and a
+shared click only in the region it was recorded in: the nearest landmark or labelled region (`nav`, `aside`, `main`,
+a labelled `section` or `region`, a `tablist`, `toolbar`, `dialog` …, `player/app/nav.js`), read from the capture it
+was recorded on (navigation is one region: the sidebar's Issues and a breadcrumb's Issues are the same). A recorded exit (Escape, Close) back to the screen an overlay was opened from shortens the trail
+there, so Back doesn't reopen it. It adds
+the **default exits** at run time, from the page as it is: on a screen with an open dialog, drawer or menu that has
+no `esc`, Escape, its Close (X) and a click outside it (its dimmed backdrop too) go back to the screen it was opened from (the last screen
+before it without one; after a jump, the nearest recorded screen before it without one); a click outside a dialog on
+a control with a transition of its own (the left nav under a drawer's backdrop) does that instead. **Back** controls
+(`aria-label` Back or Go back, with nothing recorded) and the browser's Back go to the app's screen before (after a
+jump, the screen the recording reached this one from: a detail page's list). A control whose recorded click lands on
+the screen already showing (the open chat's row, the selected span) does nothing and isn't a miss
+(`d1.clickAt` says `current`). A Send button whose field is empty is `aria-disabled`, as the app draws it. A click
+on a control with none of these does nothing, on screen or in the console; it's listed in `d1.dead` (`d1.misses`) for
+the checks.
+
 ### Overrides-only fields
 
 | Field | What |
@@ -321,19 +409,27 @@ captures) or is only served live.
 `go(app, state)` (a fresh load: panes and sizes reset), `morph(app, state)` (like a transition: they stay),
 `locate(matcher, app)`, `reveal(matcher, app)`, `focused(matcher, app)`, `idle()`, `doc(app)`, `fill()`, `next()`,
 `hovers(app)`, `hoverAt(x, y, app)`, `clicks(app)`, `clickAt(x, y, app)`, `openAt(name, app)`, `clickFit(name, app)`,
-`groups(app)`, `groupButtons(app)`, `flags(app)`,
+`groups(app)`, `groupButtons(app)`, `flags(app)`, `dead` (controls clicked with nothing to do), `trail(app)` (the
+screens Back goes through),
 `sizes(app)`. `?speed=N` in the URL runs the replica's clock N× faster (hover delays, stream pace, timers), for
 the checks; `?pace=N` sets the stream pace for a person.
 
 ## Presenter keys
 
 All keys use ⌥ and show nothing: **⌥0** reset, **⌥1–⌥9** beats, **⌥ + an app's key** switch app, **⌥← ⌥→**
-previous / next app, **⌥P** type the scripted text into the field she's in, **⌥N** the screen's next step, **⌥F**
+previous / next app, **⌥P** type the scripted text into the field she's in, **⌥N**
+the screen's next step, **⌥F**
 the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms out and **↑ ↓** or the wheel step the zoom).
 **⌥⇧E** turns the editor on and off where the replica is served for authoring (docs/cli.md).
 
 ## Changes
 
+- **1** (frontier-7382-map): added, optional: `panZoom` `reset`, `empty` and `views`. A click on a dialog's own
+  see-through box around its panel, or on a hidden backdrop layer inside it, is a click outside it.
+- **1** (frontier-7382-nav): added, optional: `shareControls`, `apps[].shared` (`from`, `when`, `alt`),
+  transitions' `paired`, states' `escClose`. `d1.clickAt` reports `how` (`transition`, `shared`, `through`, `click`, `exit`, `back`, `current`, `zoom`) and
+  `to`, and `disabled` (the control is); `d1.dead`, `d1.trail`.
+- **1** (after scenecast 0.5.7): added, optional: `panZoom` (maps that pan and zoom: Caldova's agent map).
 - **1**: added, optional: focus points' `via` (from replica-kit's LTG1189/LTG1194 replicas); `source: "plan"` points
   in `focus.json`, from Make it from my script.
 - **1** (scenecast 0.5, stage E): added, all optional: `{ use }` in `apps[].layout` and `drags`, `packs` in

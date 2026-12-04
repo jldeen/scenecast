@@ -2,7 +2,7 @@
 // warns, or is left to a person (manual). Writes .out/fidelity.json and .out/fidelity.md; exits 1 on any failure.
 //   node checks/fidelity.mjs --demo <dir> [--quick] [--states id,id] [--url …] [--skip id,id] [--only id,id]
 //                            [--speed 10] [--jobs N]
-// Items: secrets, redact, presenter (nothing of the recorded presenter left after the swap), render, two-run, light, transitions, composer, keys, lists, zoom, clicks, drags, groups, chips,
+// Items: secrets, redact, presenter (nothing of the recorded presenter left after the swap), render, two-run, light, transitions, composer, keys, walk, lists, zoom, clicks, drags, pan-zoom, groups, chips,
 // reset, hovers, notes (the presenter guide), contact-sheet, then the manual ones. The replica server is started for the
 // run on a free port if the demo's isn't up.
 // Fast: the items run at the same time (--jobs pages at once), on a clock --speed times faster (the replica's
@@ -10,7 +10,7 @@
 // --quick checks only what changed since the last passing check (.out/check-base.json): the screens whose served
 // page, frames or definition changed (tweaks included, as the server applies them), with their controls, groups,
 // panes and chips; the presenter keys if the beats changed; hovers if an app's hover data changed. No two-run, zoom,
-// drags, reset or contact sheet: those are for a release (scenecast fidelity, no --quick).
+// drags, pan-zoom, reset or contact sheet: those are for a release (scenecast fidelity, no --quick).
 import { at as __at } from '@stuntdouble/core/lib/at.mjs';
 import { chromium } from 'playwright-core';
 import { spawn, spawnSync } from 'node:child_process';
@@ -31,6 +31,8 @@ import { textOverlaps } from './overlap.mjs';
 import { renamedNames, listDupes, listsOn } from './list-dupes.mjs';
 import { staleOn } from '@stuntdouble/core/lib/stale.mjs';
 import { focusLands } from './lands.mjs';
+import { offBoxes, describeOff } from './popover-place.mjs';
+import { MOD, idle, stateOf, locate, clickOn, focusIn } from './drive.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -39,13 +41,16 @@ let URL = arg(args, '--url', demo.url);
 const fileBase = new globalThis.URL(URL).protocol === 'file:' ? new globalThis.URL('.', URL).href : null;
 const QUICK = args.includes('--quick');
 const SPEED = +arg(args, '--speed', 10);
-const MOD = process.platform === 'win32' ? 'Control+Alt+' : 'Alt+';
 const JOBS = +arg(args, '--jobs', Math.max(2, Math.min(6, cpus().length - 2)));
 const T_START = Date.now();
 const skip = new Set((arg(args, '--skip', '') || '').split(',').filter(Boolean));
 const only = new Set((arg(args, '--only', '') || '').split(',').filter(Boolean));
 const want = id => !skip.has(id) && (!only.size || only.has(id));
 const VP = demo.cfg.viewport;
+// --sizes, --zooms, --matrix (matrix.mjs): the walk, the hovers and the flash check again at each window size and
+// zoom, failing if any size fails. The layout check always runs at them (--matrix stage without).
+const MX = ['--sizes', '--zooms', '--matrix'].flatMap(k => arg(args, k, null) ? [k, arg(args, k, null)] : []);
+const SKIP_APPS = arg(args, '--skip-apps', null);
 // The recorded size and a presenter's narrower stage windows (62.5% and half): a narrower window plays other captures.
 const SIZES = [[VP.width, VP.height], [Math.round(VP.width * 0.625), Math.round(VP.height * 0.8)], [Math.round(VP.width * 0.5), Math.round(VP.height * 0.75)]];
 const items = [];
@@ -104,7 +109,7 @@ async function open(z = 1, speed = SPEED) {
   page.on('pageerror', e => page.noise.push('pageerror: ' + e.message.slice(0, 160)));
   // Not Chrome's own notice about the captured page's aria-hidden (the product says the same live).
   page.on('console', m => { if (!/^Blocked aria-hidden on an element because its descendant retained focus/.test(m.text())) page.noise.push(m.type() + ': ' + m.text().slice(0, 160)); });
-  page.on('request', r => { if (!/^(http:\/\/127\.0\.0\.1|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
+  page.on('request', r => { if (!/^(http:\/\/(127\.0\.0\.1|localhost)[:/]|data:|blob:|about:)/.test(r.url()) && !(fileBase && r.url().startsWith(fileBase))) page.noise.push('offsite: ' + r.url().slice(0, 100)); });
   await page.goto(withSpeed(URL, speed));
   await page.waitForFunction(() => window.d1 && window.d1.state.active);
   return page;
@@ -124,20 +129,16 @@ function cloneFiles(dir) {
 }
 const freePort = () => new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
 const shards = (list, n) => { const k = Math.max(1, Math.min(n, list.length)); return Array.from({ length: k }, (_, i) => list.filter((_, j) => j % k === i)); };
-const idle = page => page.evaluate(() => window.d1.idle());
 const go = async (page, st) => { await page.evaluate(([a, s]) => window.d1.go(a, s), [S[st].app, st]); await idle(page); await sleep(150); };
-const stateOf = async (page, app) => (await page.evaluate(() => window.d1.state)).states[app];
-const locate = (page, m, app) => page.evaluate(([m, app]) => window.d1.locate(m, app), [m, app]);
-async function clickOn(page, m, app) {
-  let r = await locate(page, m, app);
-  for (let i = 0; r && i < 10 && (r.y < 10 || r.y > page.viewportSize().height - 10); i++) { await page.mouse.move(page.viewportSize().width / 2, page.viewportSize().height / 2); await page.mouse.wheel(0, r.y - page.viewportSize().height / 2); await sleep(300); r = await locate(page, m, app); }
-  if (!r || !r.w) return false;
-  await page.mouse.move(r.x, r.y, { steps: 3 }); await sleep(80); await page.mouse.click(r.x, r.y); return true;
-}
-const focusIn = async (page, m, app) => { if (!(await page.evaluate(([m, a]) => window.d1.focused(m, a), [m, app]))) return clickOn(page, m, app); return true; };
 const streamTo = t => t.stream ? (flow.streams[t.stream] || {}).to : t.to;
-// The page's markup in short (an app, or one of its frames), to see it's back as it was.
-const bodySig = (page, app, frame) => page.evaluate(([a, f]) => { const d = window.d1.doc(a); const doc = f ? [...d.querySelectorAll('iframe')].map(x => { try { return x.contentDocument; } catch (e) { return null; } }).find(x => x && x.defaultView.frameElement.getAttribute('data-d1-frame') === f) : d; return doc.body.innerHTML.replace(/\sstyle="[^"]*anchor-name[^"]*"/g, '').replace(/\sstyle=""/g, '').length + ':' + doc.body.querySelectorAll('*').length + ':' + doc.body.innerText.length; }, [app, frame]);
+// The page's markup in short (an app, or one of its frames), to see it's back as it was. A style attribute is
+// read without its spaces: Playwright's screenshot hides the caret in the focused field's inline style and puts
+// the rest back written its own way ("overflow:hidden;" comes back "overflow: hidden;"), the same style.
+const bodySig = (page, app, frame) => page.evaluate(([a, f]) => { const d = window.d1.doc(a); const doc = f ? [...d.querySelectorAll('iframe')].map(x => { try { return x.contentDocument; } catch (e) { return null; } }).find(x => x && x.defaultView.frameElement.getAttribute('data-d1-frame') === f) : d; return doc.body.innerHTML.replace(/\sstyle="[^"]*anchor-name[^"]*"/g, '').replace(/\sstyle="([^"]*)"/g, (m, v) => v.trim() ? ` style="${v.replace(/\s+/g, '')}"` : '').length + ':' + doc.body.querySelectorAll('*').length + ':' + doc.body.innerText.length; }, [app, frame]);
+// Where everything on the page is (an app, or one of its frames), leaving out open popups: a click's CSS that stays
+// on the page after it closes (Fela's `.dg` from another page load) moves boxes without changing the markup. Where
+// they are in their scrolled panes: a sticky pane's morph puts a list back at its captured scroll, which is fine (its sticky headers stay put; screen-reader-only text, 1 px, isn't counted).
+const layoutSig = (page, app, frame) => page.evaluate(([a, f]) => { const d = window.d1.doc(a); const doc = f ? [...d.querySelectorAll('iframe')].map(x => { try { return x.contentDocument; } catch (e) { return null; } }).find(x => x && x.defaultView.frameElement.getAttribute('data-d1-frame') === f) : d; const all = [...doc.body.querySelectorAll('*')], scrolled = all.filter(e => e.scrollTop || e.scrollLeft).map(s => ({ s, pinned: [...s.querySelectorAll('*')].filter(e => /sticky|fixed/.test(getComputedStyle(e).position)) })); return all.filter(e => !e.closest('[data-d1-clk],[data-d1-hv]')).map(e => { const r = e.getBoundingClientRect(); if (r.width * r.height <= 1) return '-'; let x = r.x, y = r.y; for (const { s, pinned } of scrolled) if (s !== e && s.contains(e) && !pinned.some(q => q.contains(e))) { x += s.scrollLeft; y += s.scrollTop; } return Math.round(x) + ',' + Math.round(y) + ',' + Math.round(r.width) + ',' + Math.round(r.height); }); }, [app, frame]);
 const hoversOf = app => { const f = join(demo.data, 'snaps', `hovers-${app}.json`); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}; };
 const grpApps = flow.apps.map(a => a.id).filter(a => hoversOf(a).groups);
 // What changed since the last passing check: each state's fingerprint is its definition, its page and frames as
@@ -257,6 +258,7 @@ try {
   tasks.push({ id: 'two-run', deps: [], run: async () => {
     // ---- two-run: the recorded path twice, identical, each step on the recorded state, no errors or network.
     if (!QUICK && (want('two-run') || want('light') || want('contact-sheet'))) {
+      rmSync(join(demo.out, 'check', 'report.json'), { force: true });
       const r = await node('checks/check.mjs', ['--demo', demo.dir, '--runs', '2', '--url', URL, '--speed', String(SPEED)]);
       try { check = JSON.parse(readFileSync(join(demo.out, 'check', 'report.json'), 'utf8')); } catch (e) {}
       if (want('two-run')) {
@@ -466,7 +468,8 @@ try {
                 // A section's second control (Show less) shows only once its first (Show more) has been clicked.
                 const first = t.scope && ts.find(o => o !== t && o.click && o.scope);
                 const ok = first && await clickOn(page, first.click, app) && (await sleep(300), await clickOn(page, t.click, app));
-                if (!ok) { bad.push(`${id}: ${what}: not on screen`); continue; }
+                // A paired Close or reversed toggle (compile/controls.mjs) is there only when the page has that control.
+                if (!ok) { if (!t.paired) bad.push(`${id}: ${what}: not on screen`); continue; }
               }
               if (t.scope) expect = null;
             } else if (t.enter) {
@@ -570,6 +573,29 @@ try {
             if (got !== want) bad.push(`${id} at ${w} px: ⌥P left ${JSON.stringify(got)} in the box, not the script's ${JSON.stringify(want)}`);
           }
           await page.setViewportSize({ width: VP.width, height: VP.height });
+          // Typing is idempotent: ⌥P again on the typed screen, and coming back to it, leave exactly the script.
+          const typedTo = (st.on.find(t => t.type && t.to) || {}).to, tst = S[typedTo];
+          if (tst) {
+            await page.keyboard.press(MOD + 'KeyP'); await sleep(200);
+            await page.waitForFunction(() => !window.d1.filling, null, { timeout: 120000 }); await idle(page); n++;
+            let got = await page.evaluate(([m, a]) => window.d1.text(m, a), [st.fill[0], st.app]);
+            if (got !== want) bad.push(`${id}: ⌥P a second time left ${JSON.stringify(got)}, not the script's text`);
+            await go(page, id); await go(page, typedTo); n++;
+            const box = (tst.fill && tst.fill[0]) || st.fill[0];
+            got = await page.evaluate(([m, a]) => window.d1.text(m, a), [box, tst.app]);
+            if (got !== want) bad.push(`${typedTo}: coming back left ${JSON.stringify(got)} in the box, not the script's text`);
+            // Sending with real input: the Send button clicked with the mouse, and Enter pressed in the box, each
+            // reach the recorded next screen (a dead Send can't pass on the step runner alone).
+            for (const t of tst.on || []) {
+              const to = streamTo(t); if (!to || !(t.enter || (t.click && !t.type))) continue;
+              await go(page, typedTo); await page.evaluate(a => window.d1.activate(a), tst.app); n++;
+              const how = t.enter ? 'Enter' : 'clicking ' + JSON.stringify(t.click.sel || t.click.text);
+              if (t.enter) { await focusIn(page, t.enter, tst.app); await page.keyboard.press('Enter'); }
+              else if (!(await clickOn(page, t.click, tst.app))) { bad.push(`${typedTo}: ${how}: not on screen`); continue; }
+              const ok = await page.waitForFunction(([a, s]) => window.d1.state.states[a] === s, [tst.app, to], { timeout: 120000, polling: 250 }).then(() => true, () => false);
+              if (!ok) bad.push(`${typedTo}: ${how} left the replica on ${await stateOf(page, tst.app)}, not ${to}`);
+            }
+          }
         }
         for (const t of st.on || []) {
           if (!(t.click && t.typedFrom) || !st.typedOf && !Object.values(S).some(x => (x.on || []).some(y => y.type && y.to === id))) continue;
@@ -643,6 +669,23 @@ try {
       add('keys', 'Presenter keys (⌥0–9, app keys)', bad.length ? 'fail' : 'pass', bad.length ? bad.join('\n') : `${Math.min(10, flow.beats.length)} beats, ${flow.apps.filter(x => x.key).length} app keys`);
       await page.context().close();
     }
+  } });
+
+  tasks.push({ id: 'walk', deps: [], run: async () => {
+    // ---- walk: the replica used as a presenter uses it, real mouse and keyboard only (walk.mjs): the path from a
+    // cold start, every control on its screens, the ways out of what she opens, and the composer from every way in.
+    // In --quick, controls and exits on the changed screens only (the path and the composer every time).
+    if (!want('walk')) return;
+    const a = ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--jobs', String(JOBS)];
+    if (QUICK) a.push(...(SCOPE.size ? ['--states', [...SCOPE].join(',')] : ['--parts', 'walk,composer']));
+    rmSync(join(demo.out, 'walk', 'report.json'), { force: true });
+    const r = await node('checks/walk.mjs', [...a, ...MX]);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'walk', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep) return add('walk', 'Presenter walk (real mouse and keyboard)', 'fail', r.out.slice(-1500));
+    // Dead controls (reach) are listed for the presenter (a capture can't do what the live page did there), not a
+    // failure: a step, an exit or a composer path that doesn't work is.
+    const hard = rep.failures.filter(f => f.part !== 'reach');
+    add('walk', 'Presenter walk (real mouse and keyboard)', hard.length ? 'fail' : rep.pass ? 'pass' : 'warn', `${rep.summary} (walk/report.md)` + (rep.pass ? '' : '\n' + [...hard, ...rep.failures.filter(f => f.part === 'reach')].slice(0, 60).map(f => f.line).join('\n') + (rep.failures.length > 60 ? `\n… ${rep.failures.length - 60} more in walk/report.md` : '')));
   } });
 
   tasks.push({ id: 'focus', deps: [], run: async () => {
@@ -836,7 +879,7 @@ try {
         const stateOfSnap = snap => (Object.entries(S).find(([, s]) => s.snap === snap) || [snap])[0];
         const sig = (app, frame) => bodySig(page, app, frame);
         const isOpen = async (app, d) => (await page.evaluate(a => window.d1.clicks(a), app)).some(c => c.id === d.id || c.name === d.name);
-        const bad = [], rows = []; let ok = 0, onPath = 0, ruled = 0;
+        const bad = [], rows = [], placed = []; let ok = 0, onPath = 0, ruled = 0;
         const outDir = join(demo.out, 'clicks'); mkdirSync(join(outDir, 'rows'), { recursive: true });
         for (const cp of pages) for (const d of defsOf(cp.app).filter(x => x.page === cp.page)) {
           const st = stateOfSnap(cp.base);
@@ -858,13 +901,16 @@ try {
             if ((await sig(cp.app, d.frame)) !== was) ruled++; else bad.push(`${d.name} (${cp.page}): its rule changed nothing`);
             continue;
           }
-          const before = await sig(cp.app, d.frame);
+          const before = await sig(cp.app, d.frame), boxes = await layoutSig(page, cp.app, d.frame);
           // Rest on the control first (its hover shows, as when a presenter clicks), then click.
           await page.mouse.move(ctl.x, ctl.y, { steps: 3 }); await sleep(REST); await page.mouse.click(ctl.x, ctl.y);
           // One that undoes itself (a Copy button's check mark) is looked for at once: on the fast clock it's gone soon.
           const openedNow = d.restore === 'auto' && await isOpen(cp.app, d);
           await page.mouse.move(vp.width - 1, vp.height / 2, { steps: 2 }); await sleep(AFTER);
           const opened = openedNow || await isOpen(cp.app, d);
+          // A menu or flyout it opened: where and how big, against the real page's next to the same control.
+          const off = opened ? offBoxes((await page.evaluate(a => window.d1.popovers(a), cp.app)).filter(x => x.id === d.id)) : [];
+          placed.push(...off);
           const png = await page.screenshot();
           let stays = true;
           if (d.sticky && opened) { await page.evaluate(([a, s]) => window.d1.morph(a, s), [cp.app, st]); await sleep(300); stays = await isOpen(cp.app, d); }
@@ -875,12 +921,14 @@ try {
           await page.mouse.move(vp.width - 1, vp.height / 2, { steps: 2 }); await sleep(400);
           const closed = !(await isOpen(cp.app, d));
           const same = (await sig(cp.app, d.frame)) === before;
-          if (opened && closed && same && stays) ok++; else bad.push(`${d.name} (${cp.page}): ${[!opened && "didn't open", !stays && "didn't stay through a morph", !closed && `didn't close by ${d.restore}`, opened && closed && !same && 'the page differs after closing'].filter(Boolean).join(', ')}`);
+          const after = await layoutSig(page, cp.app, d.frame), moved = after.length === boxes.length ? after.filter((x, i) => x !== boxes[i]).length : -1;
+          if (opened && closed && same && !moved && stays) ok++; else bad.push(`${d.name} (${cp.page}): ${[!opened && "didn't open", !stays && "didn't stay through a morph", !closed && `didn't close by ${d.restore}`, opened && closed && !same && 'the page differs after closing', opened && closed && same && moved && `the page's layout differs after closing (${moved < 0 ? "elements added or removed" : moved + " boxes moved"})`].filter(Boolean).join(', ')}`);
           const file = join(outDir, 'rows', d.id + '.png'); writeFileSync(file, png);
           const real = join(demo.raw, 'hovers', d.shot || '');
-          rows.push({ d, cp, file, real: d.shot && existsSync(real) ? real : null, ok: opened && closed && same && stays });
+          rows.push({ d, cp, file, real: d.shot && existsSync(real) ? real : null, ok: opened && closed && same && !moved && stays });
         }
         const errs = [...(await page.evaluate(() => window.d1.errors)), ...page.noise];
+        bad.push(...placed.map(o => `${describeOff(o)}: not where or as the real page opened it (more than 4 px off)`));
         await page.context().close();
         if (rows.length) {
           const sp = await (await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 })).newPage();
@@ -931,6 +979,81 @@ try {
         }
         const errs = [...(await page.evaluate(() => window.d1.errors)), ...page.noise];
         add('drags', 'Resizing panes', bad.length || errs.length ? 'fail' : 'pass', bad.length || errs.length ? [...bad, ...errs].join('\n') : done.join(', '));
+        await page.context().close();
+      }
+    }
+  } });
+
+  tasks.push({ id: 'pan-zoom', deps: [], run: async () => {
+    // ---- pan-zoom: every captured map (flow.panZoom) zooms around the pointer on the wheel, up to its max and down to
+    // its min, without scrolling the page; its rules show at max and go at min; a drag pans it by the pointer's move
+    // and clicks nothing; a morph puts the captured view back.
+    if (want('pan-zoom') && !QUICK) {
+      if (!(flow.panZoom || []).length) add('pan-zoom', 'Maps pan and zoom', 'skip', 'no maps (flow.panZoom)');
+      else {
+        const page = await open();
+        const bad = [], done = [];
+        const states = [...new Set((flow.path || []).map(s => s.checkpoint).filter(Boolean))];
+        const pzOf = async (app, i) => (await page.evaluate(a => window.d1.panZoom(a), app)).find(x => x.i === i && x.found);
+        // In the map's document: each rule's elements, how many show a label, and the page's own scroll.
+        const look = (app, e) => page.evaluate(([app, e]) => {
+          const pane = [window.d1.doc(app), ...[...window.d1.doc(app).querySelectorAll('iframe')].map(f => { try { return f.contentDocument; } catch (x) { return null; } })].filter(Boolean).map(d => d.querySelector(e.pane)).find(Boolean);
+          if (!pane) return null;
+          const el = pane.matches(e.sel) ? pane : pane.querySelector(e.sel);
+          const shown = l => { const r = l.getBoundingClientRect(); return r.width > 0 && r.height > 0 && l.textContent.trim(); };
+          return { transform: el && (el.getAttribute('transform') || el.style.transform), scroll: pane.ownerDocument.scrollingElement.scrollTop,
+            rules: (e.rules || []).map(r => { const els = [...pane.querySelectorAll(r.sel)]; return { n: els.length, labels: els.filter(x => [...x.children].some(c => c.hasAttribute('data-d1-pz-label') && shown(c))).length }; }) };
+        }, [app, e]);
+        for (const [i, e] of flow.panZoom.entries()) {
+          const pm = { sel: e.pane, frame: e.frame };
+          let st = null;
+          for (const s of states.filter(s => S[s] && S[s].app === e.app && (!e.states || e.states.includes(s)))) { await go(page, s); const r = await locate(page, pm, e.app); if (r && r.w) { st = s; break; } }
+          if (!st) { bad.push(`${e.pane}: not on any screen of the path`); continue; }
+          await page.evaluate(([m, a]) => window.d1.reveal(m, a), [pm, e.app]); await sleep(200);
+          const p = await locate(page, pm, e.app), v0 = await pzOf(e.app, i), l0 = await look(e.app, e);
+          if (!v0) { bad.push(`${e.pane}: ${e.sel} has no translate(x, y) scale(k) on ${st}`); continue; }
+          const name = `${e.app} ${e.pane}`;
+          // In: the map point under the pointer stays under it.
+          await page.mouse.move(p.x, p.y);
+          const pointOf = v => [(p.w / 2 - v.x) / v.k, (p.h / 2 - v.y) / v.k];
+          for (let n = 0; n < 60; n++) { await page.mouse.wheel(0, -120); if (n % 10 === 9 && (await pzOf(e.app, i)).rel >= e.max - 1e-6) break; }
+          await sleep(150);
+          const vIn = await pzOf(e.app, i), lIn = await look(e.app, e);
+          if (!(vIn.k > v0.k)) bad.push(`${name}: the wheel didn't zoom in (scale ${v0.k} → ${vIn.k})`);
+          if (e.max !== undefined && Math.abs(vIn.rel - e.max) > 1e-3) bad.push(`${name}: zoomed in to ${vIn.rel.toFixed(3)}×, the app stops at ${e.max}×`);
+          const [ax, ay] = pointOf(v0), [bx, by] = pointOf(vIn);
+          if (Math.hypot((ax - bx) * vIn.k, (ay - by) * vIn.k) > 2) bad.push(`${name}: the zoom drifted from under the pointer`);
+          if (!lIn.transform || !lIn.transform.includes(`scale(${Math.round(vIn.k * 1e4) / 1e4})`)) bad.push(`${name}: its transform doesn't show the zoom (${lIn.transform})`);
+          if (lIn.scroll !== l0.scroll) bad.push(`${name}: the wheel scrolled the page`);
+          (e.rules || []).forEach((r, j) => {
+            if (!lIn.rules[j].n) bad.push(`${name}: rule ${j} (${r.sel}) finds nothing`);
+            if (r.at !== undefined && vIn.ts[j] !== 1) bad.push(`${name}: rule ${j} (${r.sel}) isn't shown at ${e.max}×`);
+            if (r.label && lIn.rules[j].labels !== lIn.rules[j].n) bad.push(`${name}: rule ${j} shows ${lIn.rules[j].labels} of ${lIn.rules[j].n} labels at ${e.max}×`);
+          });
+          // A drag pans by the pointer's move and clicks nothing on its way.
+          await page.mouse.move(p.x, p.y); await page.mouse.down(); await page.mouse.move(p.x + 60, p.y + 40, { steps: 6 }); await page.mouse.up(); await sleep(250);
+          const vDrag = await pzOf(e.app, i);
+          if (Math.abs(vDrag.x - vIn.x - 60) > 1 || Math.abs(vDrag.y - vIn.y - 40) > 1) bad.push(`${name}: a drag by (60, 40) panned (${(vDrag.x - vIn.x).toFixed(1)}, ${(vDrag.y - vIn.y).toFixed(1)})`);
+          if (await stateOf(page, e.app) !== st) bad.push(`${name}: the drag clicked through to ${await stateOf(page, e.app)}`);
+          // Out: the rules go, held ones too, once she's below release.
+          await page.mouse.move(p.x, p.y);
+          for (let n = 0; n < 80; n++) { await page.mouse.wheel(0, 120); if (n % 10 === 9 && (await pzOf(e.app, i)).rel <= e.min + 1e-6) break; }
+          await sleep(150);
+          const vOut = await pzOf(e.app, i), lOut = await look(e.app, e);
+          if (e.min !== undefined && Math.abs(vOut.rel - e.min) > 1e-3) bad.push(`${name}: zoomed out to ${vOut.rel.toFixed(3)}×, the app stops at ${e.min}×`);
+          (e.rules || []).forEach((r, j) => {
+            const below = r.at !== undefined && (Array.isArray(r.at) ? r.at[1] : r.at) > e.min;
+            if (below && vOut.ts[j] !== 0) bad.push(`${name}: rule ${j} (${r.sel}) still shown at ${e.min}×`);
+            if (below && r.label && lOut.rules[j].labels) bad.push(`${name}: rule ${j} still shows ${lOut.rules[j].labels} labels at ${e.min}×`);
+          });
+          // A morph puts the capture's view back.
+          await page.evaluate(([a, s]) => window.d1.morph(a, s), [e.app, st]); await sleep(300);
+          const vBack = await pzOf(e.app, i), lBack = await look(e.app, e);
+          if (!vBack || vBack.engaged || Math.abs(vBack.k - v0.k) > 1e-6 || lBack.transform !== l0.transform) bad.push(`${name}: a morph to ${st} didn't put its view back (${lBack.transform})`);
+          done.push(`${name} on ${st}: ${v0.rel.toFixed(2)}× → ${vIn.rel.toFixed(2)}× → ${vOut.rel.toFixed(2)}×, ${(e.rules || []).length} rules`);
+        }
+        const errs = [...(await page.evaluate(() => window.d1.errors)), ...page.noise];
+        add('pan-zoom', 'Maps pan and zoom', bad.length || errs.length ? 'fail' : 'pass', bad.length || errs.length ? [...bad, ...errs].join('\n') : done.join(', '));
         await page.context().close();
       }
     }
@@ -1120,18 +1243,63 @@ try {
       if (!(flow.hoverPages || []).length) add('hovers', 'Hover states', 'warn', 'no hover captures: run scenecast record side hovers on each screen with hover cards or tooltips');
       else {
         if (QUICK && !changedHovers.size) return;
-        const r = await node('checks/hover-check.mjs', ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--no-sheet', ...(QUICK ? ['--apps', [...changedHovers].join(',')] : [])]);
+        rmSync(join(demo.out, 'hovers', 'report.json'), { force: true });
+        const r = await node('checks/hover-check.mjs', ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--no-sheet', ...(QUICK ? ['--apps', [...changedHovers].join(',')] : []), ...MX]);
         let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'hovers', 'report.json'), 'utf8')); } catch (e) {}
-        if (!rep) add('hovers', 'Hover states', 'fail', r.out.slice(-800));
+        if (!rep || r.code) add('hovers', 'Hover states', 'fail', r.out.slice(-800));
         else {
           // Hovers whose control isn't on any of the replica's screens (captured on a live page that differs) can't
           // show; they're listed, and the share is of the ones whose control is there.
           const absent = Object.values(rep.pages || {}).flatMap(p => p.missing || []);
           const share = rep.total - absent.length ? rep.shown / (rep.total - absent.length) : 1;
-          add('hovers', 'Hover states', share >= 0.9 && !rep.errors.length ? (rep.failed.length || absent.length ? 'warn' : 'pass') : 'fail', `${rep.shown}/${rep.total - absent.length} shown` + (rep.failed.length ? '\n' + rep.failed.slice(0, 20).map(f => `${f.id}: ${f.text}${f.at ? ` (${JSON.stringify(f.at)})` : ''}${f.trace && f.trace.length ? '\n  ' + f.trace.join('\n  ') : ''}`).join('\n') : '') + (absent.length ? `\n${absent.length} captured hovers have no control on the replica's screens:\n` + absent.slice(0, 30).join('\n') : ''));
+          // A tooltip or card that shows somewhere else, or at another size (its CSS didn't come with it), fails.
+          const off = rep.placed || [];
+          add('hovers', 'Hover states', share >= 0.9 && !rep.errors.length && !off.length ? (rep.failed.length || absent.length ? 'warn' : 'pass') : 'fail', `${rep.shown}/${rep.total - absent.length} shown` + (off.length ? `\n${off.length} not where or as the real page showed them (more than 4 px off):\n` + off.slice(0, 20).map(describeOff).join('\n') : '') + (rep.failed.length ? '\n' + rep.failed.slice(0, 20).map(f => `${f.id}: ${f.text}${f.at ? ` (${JSON.stringify(f.at)})` : ''}${f.trace && f.trace.length ? '\n  ' + f.trace.join('\n  ') : ''}`).join('\n') : '') + (absent.length ? `\n${absent.length} captured hovers have no control on the replica's screens:\n` + absent.slice(0, 30).join('\n') : ''));
         }
       }
     }
+  } });
+
+  tasks.push({ id: 'flash', deps: [], run: async () => {
+    // ---- flash: every dropdown and hover trigger on every screen, rested on with the real mouse, frame by frame
+    // (flash-check.mjs): no hover that goes off and on again, no popup gone and back or drawn without its styles.
+    if (!want('flash')) return;
+    const a = ['--demo', demo.dir, '--url', URL, '--jobs', String(JOBS)];
+    if (QUICK && SCOPE.size) a.push('--states', [...SCOPE].join(','));
+    rmSync(join(demo.out, 'flash', 'report.json'), { force: true });
+    const r = await node('checks/flash-check.mjs', [...a, ...MX]);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'flash', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep) return add('flash', 'No flash on hover', 'fail', r.out.slice(-1500));
+    add('flash', 'No flash on hover', r.code || rep.flashes.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
+  } });
+
+  tasks.push({ id: 'layout', deps: [], run: async () => {
+    // ---- layout: every screen at every window size, density and zoom (layout-check.mjs), and the window resized in
+    // the middle of the path as when her laptop is plugged into the venue's display: no card, frame, table cell or
+    // dialog cut short, no sideways scroll, the app filling the window, no popup off it or away from its control.
+    // Quick: the changed screens, at her laptop size and a 4K display, without the resize.
+    if (!want('layout')) return;
+    const a = ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--jobs', String(JOBS), ...(MX.length ? MX : ['--matrix', 'stage']), ...(SKIP_APPS ? ['--skip-apps', SKIP_APPS] : [])];
+    if (QUICK) { if (!(SCOPE && SCOPE.size)) return; a.splice(a.indexOf(MX.length ? MX[0] : '--matrix'), MX.length || 2, '--sizes', '1454x674@1.1,d3840x2160*2'); a.push('--states', [...SCOPE].join(','), '--no-resize'); }
+    rmSync(join(demo.out, 'layout', 'report.json'), { force: true });
+    const r = await node('checks/layout-check.mjs', a);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'layout', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep) return add('layout', 'Every window size and zoom', 'fail', r.out.slice(-1500));
+    add('layout', 'Every window size and zoom', rep.pass ? 'pass' : 'fail', r.out.trim().split('\n').filter(l => !/^\S.*: \d+ screens/.test(l)).slice(0, 60).join('\n'));
+  } });
+
+  tasks.push({ id: 'cards', deps: [], run: async () => {
+    // ---- cards: every Adaptive Card shows whole, at the demo's size and at 1454×674 at 110% (card-check.mjs), against
+    // its screen's own capture at the same size.
+    if (!want('cards')) return;
+    const a = ['--demo', demo.dir, '--url', URL];
+    if (QUICK && SCOPE.size) a.push('--states', [...SCOPE].join(','));
+    rmSync(join(demo.out, 'cards', 'report.json'), { force: true });
+    const r = await node('checks/card-check.mjs', a);
+    let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'cards', 'report.json'), 'utf8')); } catch (e) {}
+    if (!rep || (r.code && !rep.off.length)) return add('cards', 'Cards show whole', 'fail', r.out.slice(-1500));
+    if (!rep.cards) return add('cards', 'Cards show whole', 'skip', 'no Adaptive Cards on any screen');
+    add('cards', 'Cards show whole', rep.off.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
   } });
 
   tasks.push({ id: 'notes', deps: [], run: async () => {
@@ -1186,7 +1354,7 @@ try {
   if (server) server.kill();
 }
 const fails = items.filter(i => i.status === 'fail');
-const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'groups', 'chips', 'reset', 'hovers', 'notes', 'contact-sheet'];
+const ORDER = ['secrets', 'redact', 'presenter', 'render', 'two-run', 'cold-start', 'light', 'transitions', 'composer', 'keys', 'walk', 'focus', 'lists', 'zoom', 'clicks', 'drags', 'pan-zoom', 'groups', 'chips', 'reset', 'hovers', 'flash', 'layout', 'cards', 'notes', 'contact-sheet'];
 items.sort((a, b) => ((ORDER.indexOf(a.id) + 1) || 99) - ((ORDER.indexOf(b.id) + 1) || 99));
 const secs = Math.round((Date.now() - T_START) / 1000);
 const report = { demo: demo.name, at: new Date().toISOString(), quick: QUICK, scope: SCOPE ? [...SCOPE] : null, secs, pass: !fails.length, items };

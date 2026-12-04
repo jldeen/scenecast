@@ -936,7 +936,7 @@ try {
     const built = existsSync(join(ext, 'sw.js')) ? readFileSync(join(ext, 'sw.js'), 'utf8') : '';
     check('extension builds, for this test\'s receiver only', r.code === 0 && built.includes(`const DEFAULT_PORT = ${RX_EXT};`), r.out);
     if (!built.includes(`const DEFAULT_PORT = ${RX_EXT};`)) throw new Error('the extension isn\'t built for this test\'s receiver');
-    ctx = await chromium.launchPersistentContext(join(tmp, 'ext-profile'), { channel: 'chromium', headless: true, viewport: null, colorScheme: 'light', ignoreDefaultArgs: ['--disable-extensions'],
+    ctx = await chromium.launchPersistentContext(join(tmp, 'ext-profile'), { channel: 'chromium', headless: true, viewport: null, colorScheme: 'light', ignoreDefaultArgs: ['--disable-extensions', '--hide-scrollbars'],
       args: ['--silent-debugger-extension-api', '--force-device-scale-factor=1', '--window-size=1700,1100', '--screen-info={0,0 2560x1600}', '--disable-features=DisableLoadExtensionCommandLineSwitch', `--disable-extensions-except=${ext}`, `--load-extension=${ext}`] });
     if (!ctx.serviceWorkers().length) await ctx.waitForEvent('serviceworker', { timeout: 30000 });
     const page = await ctx.newPage(); await page.goto(tasks.url);

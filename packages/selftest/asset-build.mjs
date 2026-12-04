@@ -98,7 +98,8 @@ try {
   assert.match(readFileSync(join(demo, 'data', 'snaps', 'start.html'), 'utf8'), /data-d1-compose=""[^]*@keyframes spin/);
   assert.match(readFileSync(join(demo, 'data', 'streams', 's1', '000.html'), 'utf8'), /<div><div class="card root-123">source part<\/div><\/div>/);
   assert.match(readFileSync(join(demo, 'data', 'snaps', 'part.html'), 'utf8'), /class="card d1v-root-123"/);
-  assert.equal(readFileSync(join(demo, 'data', 'snaps', 'start.f1.html'), 'utf8'), '<!doctype html><html><body>Frame</body></html>');
+  // A frame's page is the frame as captured, with the scrollbar rule every captured page gets (capture/bars.mjs).
+  assert.match(readFileSync(join(demo, 'data', 'snaps', 'start.f1.html'), 'utf8'), /^<!doctype html><html data-sd-bars="0"><head><style data-sd-bars="">[^<]*<\/style><\/head><body>Frame<\/body><\/html>$/);
   const interactions = JSON.parse(readFileSync(join(demo, 'data', 'snaps', 'hovers-app.json'), 'utf8'));
   assert.equal(interactions.defs[0].ops.length, 1);
   assert.equal(interactions.clicks[0].ops.length, 1);

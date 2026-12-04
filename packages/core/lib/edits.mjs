@@ -68,9 +68,10 @@ function dropRows(html, e) {
   return html;
 }
 // A side state's recorded words: a control's text, name and label (and their starts, kept for long ones), its selector and attributes (aria-label,
-// title), which carry the words on its element. The page's words are edited, so these are too, or a renamed control
-// isn't found (ids and file names stay as recorded).
-const WORDS = new Set(['text', 'textStarts', 'name', 'label', 'labelStarts', 'sel', 'aria-label', 'title']);
+// title), which carry the words on its element, and the text a hover's or click's removal finds its element by
+// (restText). The page's words are edited, so these are too, or a renamed control isn't found (ids and file names
+// stay as recorded).
+const WORDS = new Set(['text', 'textStarts', 'name', 'label', 'labelStarts', 'sel', 'aria-label', 'title', 'restText']);
 export const editWords = (v, compiled) => Array.isArray(v) ? v.map(x => editWords(x, compiled)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, WORDS.has(k) && typeof x === 'string' ? applyEdits(x, compiled) : editWords(x, compiled)])) : v;
 // Every string in a JSON value (hover data holds HTML in strings).
 export function applyEditsJson(value, compiled) {
