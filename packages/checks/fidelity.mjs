@@ -1246,7 +1246,7 @@ try {
         rmSync(join(demo.out, 'hovers', 'report.json'), { force: true });
         const r = await node('checks/hover-check.mjs', ['--demo', demo.dir, '--url', URL, '--speed', String(SPEED), '--no-sheet', ...(QUICK ? ['--apps', [...changedHovers].join(',')] : []), ...MX]);
         let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'hovers', 'report.json'), 'utf8')); } catch (e) {}
-        if (!rep) add('hovers', 'Hover states', 'fail', r.out.slice(-800));
+        if (!rep || r.code) add('hovers', 'Hover states', 'fail', r.out.slice(-800));
         else {
           // Hovers whose control isn't on any of the replica's screens (captured on a live page that differs) can't
           // show; they're listed, and the share is of the ones whose control is there.
@@ -1270,7 +1270,7 @@ try {
     const r = await node('checks/flash-check.mjs', [...a, ...MX]);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'flash', 'report.json'), 'utf8')); } catch (e) {}
     if (!rep) return add('flash', 'No flash on hover', 'fail', r.out.slice(-1500));
-    add('flash', 'No flash on hover', rep.flashes.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
+    add('flash', 'No flash on hover', r.code || rep.flashes.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
   } });
 
   tasks.push({ id: 'layout', deps: [], run: async () => {
@@ -1297,7 +1297,7 @@ try {
     rmSync(join(demo.out, 'cards', 'report.json'), { force: true });
     const r = await node('checks/card-check.mjs', a);
     let rep = null; try { rep = JSON.parse(readFileSync(join(demo.out, 'cards', 'report.json'), 'utf8')); } catch (e) {}
-    if (!rep) return add('cards', 'Cards show whole', 'fail', r.out.slice(-1500));
+    if (!rep || (r.code && !rep.off.length)) return add('cards', 'Cards show whole', 'fail', r.out.slice(-1500));
     if (!rep.cards) return add('cards', 'Cards show whole', 'skip', 'no Adaptive Cards on any screen');
     add('cards', 'Cards show whole', rep.off.length || rep.errors.length ? 'fail' : 'pass', r.out.trim().split('\n').slice(0, 40).join('\n'));
   } });
