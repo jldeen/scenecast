@@ -133,7 +133,7 @@ function prepare(doc, app) {
   W.addEventListener('resize', () => queueLayout(app));
   doc.addEventListener('scroll', () => queueLayout(app), true);
   // A part that slides (a nav collapsing as the window narrows) moves the controls popups sit against.
-  doc.addEventListener('transitionend', () => queueLayout(app), true);
+  doc.addEventListener('transitionend', e => { for (let d = e.target && e.target.ownerDocument; d; d = d.defaultView.frameElement && d.defaultView.frameElement.ownerDocument) d.__d1fit = null; queueLayout(app); }, true);
   try { new W.ResizeObserver(() => queueLayout(app)).observe(doc.documentElement); } catch (e) {}
   for (const name of (app.customElements || [])) { try { if (!W.customElements.get(name)) W.customElements.define(name, class extends W.HTMLElement {}); } catch (e) {} }
   post(doc, 'target', []);
@@ -1736,7 +1736,28 @@ function fitWidths(doc, gen) {
     if (r.right <= Math.min(pr.right, W.innerWidth) + 1 || room < 40) continue;
     e.__d1mw = e.style.maxWidth; e.style.maxWidth = Math.floor(room) + 'px';
   }
+  fitSvgs(doc);
   fitResizeGroups(doc);
+}
+// A chart drawn for the capture's window (Highcharts, Recharts: <svg width="616" height="350">) is redrawn to its
+// container's width live. Here one wider than its container is scaled down to it through its viewBox (one is added
+// if it has none), keeping its proportions, and put back when there's room again.
+function fitSvgs(doc) {
+  for (const sv of doc.querySelectorAll('svg[data-d1-fit]')) {
+    sv.style.width = sv.__d1fit.w; sv.style.height = sv.__d1fit.h;
+    if (sv.__d1fit.vb) sv.removeAttribute('viewBox');
+    sv.removeAttribute('data-d1-fit');
+  }
+  for (const sv of doc.querySelectorAll('svg[width][height]')) {
+    const w = parseFloat(sv.getAttribute('width')), h = parseFloat(sv.getAttribute('height')), p = sv.parentElement;
+    if (!(w > 100) || !(h > 0) || /%/.test(sv.getAttribute('width')) || !p || sv.parentElement.closest('svg')) continue;
+    const room = p.clientWidth;
+    if (!(room > 40) || w <= room + 1) continue;
+    sv.__d1fit = { w: sv.style.width, h: sv.style.height, vb: !sv.hasAttribute('viewBox') };
+    if (sv.__d1fit.vb) sv.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    sv.style.width = room + 'px'; sv.style.height = Math.round(h * room / w * 10) / 10 + 'px';
+    sv.setAttribute('data-d1-fit', '');
+  }
 }
 // Fluent's ResizeGroup (Word's status bar, Office command bars) measures its row and drops items until it fits, which
 // a capture can't do. Here, in a group whose row runs past its edge, the items with the longest labels go first
