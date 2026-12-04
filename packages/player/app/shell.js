@@ -3,7 +3,7 @@
 // Streamed answers replay the real run's frames, then its final page, at the flow's pace. Everything is local and
 // fixed, so it runs the same way every time. Presenter keys are hidden (see docs/flow-format.md).
 import { morphDocument, morphNode, morphChildren, pathOf, atPath, wasInserted } from './morph.js';
-import { presenterKey } from './presenter-key.js';
+import { presenterKey, guardDeadKeys } from './presenter-key.js';
 import { flowFromBundle, applyFlowOverrides } from './bundle-flow.js';
 import { applyTheme, applyPlatform } from './variants.js';
 import { presenterSwap, presenterNow, presenterCookie, swapTargets } from './presenter-swap.js';
@@ -101,6 +101,7 @@ function prepare(doc, app) {
   doc.addEventListener('wheel', e => fallbackInput(e, app, doc), { capture: true, passive: false });
   doc.addEventListener('auxclick', e => { if (e.target.closest && e.target.closest('a')) e.preventDefault(); }, true);
   doc.addEventListener('submit', e => e.preventDefault(), true);
+  doc.__d1hold = guardDeadKeys(doc);
   doc.addEventListener('keydown', e => onKey(e, app, doc), true);
   doc.addEventListener('input', e => onInput(e, app, doc), true);
   doc.addEventListener('change', e => { const t = e.target; if (t && t.type === 'checkbox') t.toggleAttribute('checked', t.checked); }, true);
@@ -365,6 +366,7 @@ function onKey(e, app, doc) {
   // Presenter keys: ⌥ on the Mac; Ctrl+Alt too, on any OS (Windows and Edge keep Alt alone for their menus).
   if (presenterKey(e)) {
     const c = e.code;
+    if ((e.key === 'Dead' || e.isComposing) && doc && doc.__d1hold) doc.__d1hold();
     let handled = true;
     if (/^Digit\d$/.test(c)) jump(+c.slice(5));
     else if (c === 'ArrowRight') switchApp(1);
@@ -1553,8 +1555,9 @@ async function jump(n) {
 }
 
 // ⌥P types the scripted text (fill[].value) into the field she's in, or the screen's first field, at a steady pace.
+// In a live app: the next step when it types the prompt, else nothing. No key steps back in a live app.
 async function fill(app) {
-  if (app && app.live) return liveBack(app);
+  if (app && app.live) return livePrompt(app);
   if (busy) return;
   const st = S[app.state] || {};
   const doc = app.iframe.contentDocument;
@@ -1597,7 +1600,8 @@ async function next(app) {
 
 // ---- live apps (demo.json liveApps; ../live.mjs) ------------------------------------------------------------------
 // The app's real frontend, served by its own backend on another port, in the app's frame. Its step agent
-// (live-agent.js) does ⌥N's steps with real events and sends back the ⌥ keys pressed in it. ⌥P goes back a step by
+// (live-agent.js) does ⌥N's steps with real events and sends back the ⌥ keys pressed in it. ⌥P types the next prompt
+// (plays the next step when it's a type step). No key steps back; liveBack (not bound to a key) goes back a step by
 // loading the app cold again and doing the steps before it quickly, behind the frame she sees, then swapping.
 const liveInfo = offline ? {} : await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
 let liveSeq = 0;
@@ -1614,7 +1618,7 @@ const liveWait = (win, key, ms) => new Promise((res, rej) => {
   const w = { win, done: m => { end(); res(m); }, fail: e => { end(); rej(e); } };
   liveWaits.set(key, w);
 });
-// A frame taken away: whatever waits on it fails now, not at its timeout (which would hold ⌥N/⌥P that long).
+// A frame taken away: whatever waits on it fails now, not at its timeout (which would hold ⌥N that long).
 const liveDrop = (win, cancelled) => { for (const w of [...liveWaits.values()]) if (w.win === win) w.fail(Object.assign(new Error(cancelled ? 'live app: step called off' : 'live app: frame replaced'), { cancelled })); };
 function liveStep(win, step, fast) {
   const id = ++liveSeq;
@@ -1639,6 +1643,7 @@ window.addEventListener('message', e => {
 // would show the wrong screen, and every ⌥N after it would land one step behind. → true when swapped in.
 async function liveLoad(app, n) {
   const L = app.live, my = ++L.gen;
+  L.target = n;
   L.busy++;
   // An earlier load's frame still behind the one on screen is stale now; left there it would hold the app's
   // single-window lock and keep every later load waiting.
@@ -1682,7 +1687,7 @@ async function liveNext(app) {
   const L = app.live;
   if (L.busy || L.stepping) { if (L.index < L.steps.length) L.queued = true; return; }
   if (L.index >= L.steps.length) return;
-  // The screen holds part of a step ⌥P called off (its rebuild didn't go through): the step's screen is built
+  // The screen holds part of a step a rebuild called off (its rebuild didn't go through): the step's screen is built
   // instead of playing the step on top of what's there.
   if (L.stale) {
     L.busy++;
@@ -1697,6 +1702,15 @@ async function liveNext(app) {
   try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { if (!e.cancelled) note(e); } finally { L.stepping = false; }
   liveDrain(app);
 }
+// The step ⌥N would play next: after a rebuild, the one it lands on; during a step, the one after it.
+function liveUpcoming(app) {
+  const L = app.live;
+  return L.busy && L.target != null ? L.target : L.stepping ? L.index + 1 : L.index;
+}
+function livePrompt(app) {
+  const step = app.live.steps[liveUpcoming(app)];
+  if (step && typeof step.type === 'string' && !step.frame) return liveNext(app);
+}
 function liveDrain(app) {
   const L = app.live;
   if (L.queued && !L.busy && !L.stepping) { L.queued = false; liveNext(app); }
@@ -1704,12 +1718,12 @@ function liveDrain(app) {
 async function liveBack(app) {
   const L = app.live;
   if (L.busy) return;
-  // A ⌥N kept from before this ⌥P is dropped: ⌥P is the newer word.
+  // A ⌥N kept from before this is dropped: going back is the newer word.
   L.queued = false;
   // Busy from the first moment (the steps' fetch included), so a ⌥N pressed now waits for the rebuild.
   L.busy++;
   try {
-    // A step still running is called off at once (typing, a wait), not waited for: ⌥P goes back to the screen before it.
+    // A step still running is called off at once (typing, a wait), not waited for: it goes back to the screen before it.
     const cancelled = L.stepping;
     if (cancelled) { try { app.iframe.contentWindow.postMessage({ d1live: 'stop' }, '*'); } catch (e) {} liveDrop(app.iframe.contentWindow, true); }
     while (L.stepping) await sleep(10);
@@ -1762,6 +1776,7 @@ for (const m of flow.modules || []) { try { (await import(offline ? offline.modu
 // the replica has is loaded before the first screen (7.5 MB from localhost for Demo 1, a fraction of a second).
 const fontsKept = [];
 try { const list = offline ? JSON.parse(offline.text(local('/__replica/fonts'))) : await (await fetch(local('/__replica/fonts'), { cache: 'no-store' })).json(); await Promise.all(list.map(u => { const f = new FontFace('d1-font', `url("${offline ? offline.asset(local(u)) : local(u)}")`, { display: 'block' }); fontsKept.push(f); return f.load().catch(() => {}); })); } catch (e) {}
+document.__d1hold = guardDeadKeys(document);
 document.addEventListener('keydown', e => onKey(e, apps[active], document), true);
 await jump(0);
 

@@ -62,8 +62,8 @@ A demo folder holds:
   absolute; a `.mjs` command runs with the server's node. The backend loads `SCENECAST_LIVE_AGENT` (the player's
   `app/live-agent.js`) first in its page. `steps` names a JSON list (or `{ steps }`) that ⌥N does in order:
   `{ click: "words" | { text, nth, role, name, sel } }` (`nth: -1` is the last; it waits for the control),
-  `{ type: "words", ms }`, `{ press: "Enter" }`, `{ wait: ms }`. ⌥P goes back one: the app loads cold, behind the
-  frame on screen, does the steps before it quickly, and is swapped in. Clicks and typing are the app's own.
+  `{ type: "words", ms }`, `{ press: "Enter" }`, `{ wait: ms }`. ⌥P types the prompt (plays the next step when it's a `type` step, else does nothing), ⌥N plays the
+  next step; no key steps back. Clicks and typing are the app's own.
 - `build` (optional): `{ hook, hookFiles }`, the demo's own text pass. `hook` is a module whose default export takes
   `{ elementEnd }` and returns `{ html(text, ctx, opt), plain(text, ctx), leftovers(text, ctx), unused(), report() }`;
   `html` runs after the edits on every page (ctx: its snap id), stream frame (`stream:<name>`, `{ partial: true }`)
@@ -336,7 +336,7 @@ the checks; `?pace=N` sets the stream pace for a person.
 ## Presenter keys
 
 All keys use ⌥ and show nothing: **⌥0** reset, **⌥1–⌥9** beats, **⌥ + an app's key** switch app, **⌥← ⌥→**
-previous / next app, **⌥P** type the scripted text into the field she's in (in a live app: back one step), **⌥N**
+previous / next app, **⌥P** type the scripted text into the field she's in (in a live app: the next prompt), **⌥N**
 the screen's next step, **⌥F**
 the next focus point (**⌥⇧F** the one before; while zoomed, **Esc** zooms out and **↑ ↓** or the wheel step the zoom).
 **⌥⇧E** turns the editor on and off where the replica is served for authoring (docs/cli.md).
