@@ -27,6 +27,8 @@ import { MOD } from './drive.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
+// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
+const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 const URL0 = arg(args, '--url', demo.url);
 // --speed: the replica's clock runs faster (the resize's ⌥N steps play sooner).
 const SPEED = +arg(args, '--speed', 1);
@@ -47,7 +49,7 @@ const EXEMPT = ((demo.cfg.layout || {}).exempt || []).filter(e => e && (e.state 
 const skipped = new Set(EXEMPT.filter(e => e.state && !e.kind && !e.what).map(e => e.state));
 const exemptWhy = p => { for (const e of EXEMPT) { if (e.state && e.state !== p.state) continue; if (e.kind && e.kind !== p.kind) continue; if (e.what && !String(p.what || '').includes(e.what)) continue; return e.reason || 'listed in demo.json layout.exempt'; } return null; };
 const sortOut = r => { const keep = []; r.exempt = r.exempt || []; for (const p of r.problems) { const why = exemptWhy(p); if (why) r.exempt.push({ ...p, exempt: why }); else keep.push(p); } r.problems = keep; };
-const wanted = id => S[id] && S[id].app && !S[id].fallback && !skipped.has(id) && (!APPS.length || APPS.includes(S[id].app)) && !SKIP.includes(S[id].app);
+const wanted = id => S[id] && S[id].app && !S[id].fallback && !LIVE.has(S[id].app) && !skipped.has(id) && (!APPS.length || APPS.includes(S[id].app)) && !SKIP.includes(S[id].app);
 const visit = (STATES.length ? STATES : Object.keys(S)).filter(wanted);
 rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
 

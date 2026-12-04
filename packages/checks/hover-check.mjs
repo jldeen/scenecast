@@ -23,6 +23,8 @@ async function shotOf(p, clip) {
 }
 
 const demo = loadDemo(process.argv.slice(2));
+// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
+const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 // --sizes, --zooms, --matrix: once per window size (matrix.mjs); --size: this run's.
 await perSizeMain(fileURLToPath(import.meta.url), process.argv.slice(2), demo, 'hovers');
 const SIZE = sizeOf(process.argv.slice(2), demo.cfg.viewport);
@@ -148,7 +150,7 @@ for (const hp of flow.hoverPages) {
 // capture has open (a menu, a tooltip the pointer was on), against their control as it is on that screen.
 report.coverage = {};
 for (const [st, s] of Object.entries(flow.states)) {
-  const app = s.app; if (!app || s.fallback) continue;
+  const app = s.app; if (!app || s.fallback || LIVE.has(app)) continue;
   if (APPS.length && !APPS.includes(app)) continue;
   await p.evaluate(([a, s]) => window.d1.go(a, s), [app, st]); await settle();
   report.placed.push(...offBoxes((await p.evaluate(app => window.d1.popovers(app), app)).filter(x => x.kind === 'captured').map(x => ({ ...x, id: `${st}: ${x.id}` }))));

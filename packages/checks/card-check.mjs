@@ -17,6 +17,8 @@ import { parseSizes, cardsOff, describeCard, CARD_SEL } from './card-lib.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
+// A live app (demo.json liveApps) runs its real frontend; its recorded screens aren't shown, so they aren't checked here.
+const LIVE = new Set(Object.keys(demo.cfg.liveApps || {}));
 const URL0 = arg(args, '--url', demo.url);
 const TOL = +arg(args, '--tol', 4);
 const OUT = join(demo.out, 'cards');
@@ -25,7 +27,7 @@ const sizes = parseSizes(args.flatMap((a, i) => args[i - 1] === '--size' ? [a] :
 const flow = await bundleFlow(URL0);
 const S = flow.states;
 const STATES = (arg(args, '--states', '') || '').split(',').filter(Boolean);
-const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback);
+const visit = (STATES.length ? STATES : Object.keys(S)).filter(id => S[id] && S[id].app && !S[id].fallback && !LIVE.has(S[id].app));
 const base = new URL('.', URL0).href;
 
 // In the page: each card's visible height with it scrolled into view (clipped by every box around it that clips and
