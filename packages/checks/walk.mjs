@@ -1,13 +1,20 @@
 // The readiness walk: a replica as she presents it, first pass, no repairs. In the installed Chrome in a real window
 // off the screen (as its pictures were taken: headless draws text differently), at her window size (default 1454×674
-// at 110 %: 1322×613 at a pixel ratio of 2.2) and the stage's (1920×1080 at 1× and 2×). Five parts:
+// at 110 %: 1322×613 at a pixel ratio of 2.2) and the stage's (1920×1080 at 1× and 2×). One Chrome per pixel ratio,
+// drawing at it for real (--force-device-scale-factor): an emulated ratio doesn't reach a frame from another site
+// (Dec 3's rehearsal). Only the size is emulated (on Windows a window can't be bigger than the display). Seven parts:
 //   next      ⌥N alone, from a cold load: every press lands on the recorded path's next screen, in order, in every app
 //   mouse     the recorded path with real input, from a cold load: each click a mouse click on its control where it
 //             is, each typed text typed, each Enter and Escape pressed, each app switch its ⌥ key; each lands where
 //             the recording did
-//   arrival   each screen reached by ⌥N looks like the same screen opened directly (a pixel compare, at most 2 % apart)
+//   arrival   each screen reached by ⌥N looks like the same screen opened directly (a pixel compare, at most 2 % apart,
+//             both settled, the mouse parked off every control at the window's right edge), and no tooltip is up
 //   sizes     on each screen of the path, a live switch to the stage sizes and back, no reload: nothing runs off the
-//             side, every overlay stays by its control, and the screen comes back as it was (2 %)
+//             side, every overlay stays by its control, the page and its frames take each size, and the screen comes
+//             back as it was (2 %)
+//   stage     each screen of the path in a Chrome of its own at each stage size: it fits, its overlays are by their
+//             controls, and no tooltip is up
+//   density   every page walked, and each of its frames, draws at the size and pixel ratio under test
 //   offline   nothing the replica does leaves this machine
 // Writes .out/walk/walk.json and walk.md (failing pairs of pictures under .out/walk/), exits 1 on any failure.
 //   node checks/walk.mjs --demo <dir> [--url …] [--size 1322x613x2.2] [--pixel-max 0.02] [--only next,mouse,…]
@@ -56,19 +63,76 @@ const steps = [];
     steps.push({ i, app, to: st, step: s });
   } }
 
-const cb = await openCaptureBrowser({ viewport: HER, light: true, log: () => {} });
-if (!cb) { console.log('FAIL walk: no Chrome to walk the replica in'); process.exit(2); }
+const chromes = new Map();
+async function chromeFor(dpr) {
+  if (!chromes.has(dpr)) chromes.set(dpr, openCaptureBrowser({ flags: [`--force-device-scale-factor=${dpr}`], light: true, log: () => {} }));
+  const c = await chromes.get(dpr);
+  if (!c) { console.log('FAIL walk: no Chrome to walk the replica in'); process.exit(2); }
+  return c;
+}
+const cb = await chromeFor(HER.dpr);
 const outside = new Set();
 const errors = [];
+const parts = {};
+const fail = (part, what) => (parts[part].problems.push(what), console.log(`FAIL ${part}: ${what}`));
+const begin = id => (parts[id] = { problems: [], t0: Date.now() });
+begin('density');
+// The page at the size under test, and each of its frames at its pixel ratio: what isn't is said.
+async function densityOf(page, z) {
+  const bad = [];
+  for (const f of page.frames()) {
+    const r = await f.evaluate(() => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, url: location.href.slice(0, 80) })).catch(() => null);
+    if (!r) continue;
+    const top = f === page.mainFrame();
+    if (Math.abs(r.dpr - z.dpr) > 0.01) bad.push(`${top ? 'the page' : `a frame (${r.url})`} draws at ${Math.round(r.dpr * 100) / 100}×, not ${z.dpr}×`);
+    if (top && (Math.abs(r.w - z.width) > 1 || Math.abs(r.h - z.height) > 1)) bad.push(`the page is ${r.w}×${r.h}, not ${z.width}×${z.height}`);
+  }
+  return bad;
+}
 async function open(vp = HER) {
-  const page = await cb.open('about:blank', { viewport: vp });
+  // The size emulated, the ratio left as the browser draws (0: not overridden).
+  const page = await (await chromeFor(vp.dpr)).open('about:blank', { viewport: { width: vp.width, height: vp.height, dpr: 0 } });
   page.on('request', r => { const u = r.url(); if (!u.startsWith(URL) && !/^(data|blob|about|chrome-extension):/.test(u)) outside.add(u.slice(0, 160)); });
   page.on('pageerror', e => errors.push(e.message.slice(0, 200)));
   await page.goto(URL);
   await page.waitForFunction(() => window.d1 && window.d1.state && window.d1.state.active, null, { timeout: 60000 });
   await settle(page);
+  for (const b of await densityOf(page, vp)) fail('density', `${vp.name} (${vp.width}×${vp.height} at ${vp.dpr}×): ${b}`);
   return page;
 }
+// The mouse off every control: at the window's right edge, half way down.
+async function park(page) {
+  const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
+  await page.mouse.move(w - 2, Math.round(h / 2));
+}
+// Tooltips up with nothing hovered (the mouse parked), in the page and its frames: their words.
+const strayTips = page => page.evaluate(() => {
+  const docs = [document], out = new Set();
+  for (let i = 0; i < docs.length; i++) for (const f of docs[i].querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} }
+  for (const d of docs) for (const el of d.querySelectorAll('[role=tooltip], .tooltip, [class*="tooltip__content" i], [class*="tooltip-content" i], [class*="tooltipcontent" i]')) {
+    const r = el.getBoundingClientRect(), cs = d.defaultView.getComputedStyle(el), v = d.defaultView;
+    if (r.width < 4 || r.height < 4 || cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity < 0.05 || el.closest('[aria-hidden="true"]')) continue;
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= v.innerWidth || r.top >= v.innerHeight) continue;
+    const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (t) out.add(t);
+  }
+  return [...out];
+});
+// What doesn't fit on an app's screen: how far it runs off the side, and overlays away from their controls.
+const layoutOf = (page, app) => page.evaluate(app => {
+  const d = window.d1.doc(app), de = d.documentElement, out = { over: Math.max(0, de.scrollWidth - de.clientWidth), off: [] };
+  for (const el of d.querySelectorAll('[data-sd-anchor]')) {
+    const [trig] = el.getAttribute('data-sd-anchor').split(' ');
+    const t = d.querySelector(`[data-sdn="${trig}"]`);
+    if (!t) continue;
+    const p = el.getBoundingClientRect(), c = t.getBoundingClientRect();
+    if (!p.width || !c.width) continue;
+    const gap = Math.max(0, p.top - c.bottom, c.top - p.bottom, p.left - c.right, c.left - p.right);
+    const inView = p.left >= -1 && p.top >= -1 && p.right <= d.defaultView.innerWidth + 1 && p.bottom <= d.defaultView.innerHeight + 1;
+    if (gap > 24 || !inView) out.off.push(`${el.getAttribute('role') || el.localName} ${Math.round(gap)} px from its control${inView ? '' : ', past the window\'s edge'}`);
+  }
+  return out;
+}, app);
 const settle = async page => { await page.evaluate(() => window.d1.idle()).catch(() => {}); await sleep(250); await page.evaluate(() => window.d1.idle()).catch(() => {}); };
 const where = page => page.evaluate(() => { const s = window.d1.state; return { app: s.active, state: s.states[s.active] }; });
 const go = async (page, app, state) => { await page.evaluate(([a, s]) => window.d1.go(a, s), [app, state]); await settle(page); };
@@ -86,10 +150,7 @@ async function pixelDiff(a, b) {
     return off / (w * h);
   }, [a.toString('base64'), b.toString('base64')]);
 }
-const shot = async page => { await page.mouse.move(2, 2); await sleep(300); await settle(page); return page.screenshot(); };
-const parts = {};
-const fail = (part, what) => (parts[part].problems.push(what), console.log(`FAIL ${part}: ${what}`));
-const begin = id => (parts[id] = { problems: [], t0: Date.now() });
+const shot = async page => { await park(page); await sleep(300); await settle(page); return page.screenshot(); };
 
 // 1 · ⌥N alone.
 const reached = [];
@@ -193,6 +254,7 @@ if (want('arrival') && reached.length) {
     done.add(k);
     await go(direct, now.app, now.state); await direct.evaluate(a => window.d1.activate(a), now.app); await settle(direct);
     const a = await shot(page), b = await shot(direct);
+    for (const [pg, how] of [[page, 'reached by ⌥N'], [direct, 'opened directly']]) for (const t of await strayTips(pg)) fail('arrival', `${k} ${how}: a tooltip is up with nothing hovered ("${t}")`);
     const d = await pixelDiff(a, b);
     if (d > PIXEL_MAX) {
       writeFileSync(join(OUT, `${now.state}-arrived.png`), a); writeFileSync(join(OUT, `${now.state}-direct.png`), b);
@@ -205,37 +267,28 @@ if (want('arrival') && reached.length) {
   await page.close(); await direct.close();
 }
 
-// 4 · Stage sizes, switched live and back.
+// 4 · Stage sizes, switched live and back (emulated, as a display change gives a page; the window stays hers).
+const screens = [...new Map(steps.filter(s => s.to).map(s => [`${s.app}:${s.to}`, s])).values()];
 if (want('sizes')) {
   begin('sizes');
   const page = await open();
   const cdp = await cb.ctx.newCDPSession(page);
-  const set = z => cdp.send('Emulation.setDeviceMetricsOverride', { width: z.width, height: z.height, deviceScaleFactor: z.dpr, mobile: false });
-  const screens = [...new Map(steps.filter(s => s.to).map(s => [`${s.app}:${s.to}`, s])).values()];
+  // Her size again is her window's: its size, the ratio the browser draws at.
+  const set = z => cdp.send('Emulation.setDeviceMetricsOverride', { width: z.width, height: z.height, deviceScaleFactor: z === HER ? 0 : z.dpr, mobile: false });
+  // A picture through the session that set the size (one through another puts that one's size back).
+  const pic = async () => Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })).data, 'base64');
   let checked = 0;
   for (const s of screens) {
     await go(page, s.app, s.to); await page.evaluate(a => window.d1.activate(a), s.app); await settle(page);
     const before = await shot(page);
     for (const z of [...STAGE, HER]) {
       await set(z); await sleep(350); await settle(page);
-      const r = await page.evaluate(app => {
-        const d = window.d1.doc(app), de = d.documentElement, out = { over: Math.max(0, de.scrollWidth - de.clientWidth), off: [] };
-        for (const el of d.querySelectorAll('[data-sd-anchor]')) {
-          const [trig] = el.getAttribute('data-sd-anchor').split(' ');
-          const t = d.querySelector(`[data-sdn="${trig}"]`);
-          if (!t) continue;
-          const p = el.getBoundingClientRect(), c = t.getBoundingClientRect();
-          if (!p.width || !c.width) continue;
-          const gap = Math.max(0, p.top - c.bottom, c.top - p.bottom, p.left - c.right, c.left - p.right);
-          const inView = p.left >= -1 && p.top >= -1 && p.right <= d.defaultView.innerWidth + 1 && p.bottom <= d.defaultView.innerHeight + 1;
-          if (gap > 24 || !inView) out.off.push(`${el.getAttribute('role') || el.localName} ${Math.round(gap)} px from its control${inView ? '' : ', past the window\'s edge'}`);
-        }
-        return out;
-      }, s.app);
+      const r = await layoutOf(page, s.app);
       checked++;
+      for (const b of await densityOf(page, z)) fail('sizes', `${s.app}:${s.to} at ${z.name}: ${b}`);
       if (r.over > 2) fail('sizes', `${s.app}:${s.to} at ${z.name}: runs ${r.over} px off the side`);
       for (const o of r.off) fail('sizes', `${s.app}:${s.to} at ${z.name}: ${o}`);
-      if (r.over > 2 || r.off.length) writeFileSync(join(OUT, `${s.to}-${z.name}.png`), await page.screenshot());
+      if (r.over > 2 || r.off.length) writeFileSync(join(OUT, `${s.to}-${z.name}.png`), await pic());
     }
     const after = await shot(page);
     const d = await pixelDiff(before, after);
@@ -246,7 +299,29 @@ if (want('sizes')) {
   await page.close();
 }
 
-// 5 · Offline.
+// 5 · Each stage size in a Chrome of its own, drawing at its pixel ratio for real (frames too).
+if (want('stage')) {
+  begin('stage');
+  let checked = 0;
+  for (const z of STAGE) {
+    const page = await open(z);
+    for (const s of screens) {
+      await go(page, s.app, s.to); await page.evaluate(a => window.d1.activate(a), s.app); await park(page); await settle(page);
+      const r = await layoutOf(page, s.app);
+      checked++;
+      if (r.over > 2) fail('stage', `${s.app}:${s.to} at ${z.name}: runs ${r.over} px off the side`);
+      for (const o of r.off) fail('stage', `${s.app}:${s.to} at ${z.name}: ${o}`);
+      for (const t of await strayTips(page)) fail('stage', `${s.app}:${s.to} at ${z.name}: a tooltip is up with nothing hovered ("${t}")`);
+      if (r.over > 2 || r.off.length) writeFileSync(join(OUT, `${s.to}-${z.name}-own.png`), await page.screenshot());
+    }
+    await page.close();
+  }
+  parts.stage.checked = checked;
+  console.log(`stage: ${checked} screens at ${STAGE.length} sizes, each in its own Chrome`);
+}
+console.log(`density: ${parts.density.problems.length ? parts.density.problems.length + ' pages off' : 'every page and frame at the size and ratio under test'}`);
+
+// 6 · Offline.
 begin('offline');
 for (const u of outside) fail('offline', `a request left this machine: ${u}`);
 
@@ -256,6 +331,6 @@ writeFileSync(join(OUT, 'walk.json'), JSON.stringify(report, null, 1));
 writeFileSync(join(OUT, 'walk.md'), `# ${demo.cfg.title || demo.name} · walk\n\n${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${pass ? 'passes' : 'fails'} · her window ${HER.width}×${HER.height} at ${HER.dpr}, then 1920×1080 at 1× and 2×\n\n` +
   Object.entries(report.parts).map(([k, v]) => `## ${k}: ${v.problems.length ? 'fails' : 'passes'}\n\n${v.problems.map(p => `- ${p}`).join('\n') || '- nothing wrong'}\n`).join('\n'));
 console.log(pass ? 'walk: passes' : `walk: ${Object.values(parts).reduce((n, p) => n + p.problems.length, 0)} problems (.out/walk/walk.md)`);
-await cb.close();
+for (const c of chromes.values()) { const b = await c; if (b) await b.close(); }
 if (server) server.kill();
 process.exit(pass ? 0 : 1);

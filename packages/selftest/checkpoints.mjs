@@ -3,7 +3,8 @@
 // while it's open, a pane closed and opened, a page, a search, a row's details, Escape, a second prompt sent with the
 // send arrow, a control that appears after its screen was saved, and a part of a saved screen drawn again before she
 // clicks in it); the replica is built the usual way and walked
-// as she presents it (checks/walk.mjs: ⌥N alone, real mouse and keys, arrival, stage sizes, offline).
+// as she presents it (checks/walk.mjs: ⌥N alone, real mouse and keys, arrival, stage sizes live and in a Chrome of
+// their own, real pixel ratios, offline).
 //   node packages/selftest/checkpoints.mjs [--keep]
 import './reap.mjs';
 import { spawn } from 'node:child_process';
@@ -144,7 +145,7 @@ try {
   r = await run([join(KIT, 'checks', 'walk.mjs'), '--demo', DEMO], { node: true, limitS: 1200, echo: true });
   times.walk = Math.round((Date.now() - tw) / 1000);
   const walk = existsSync(join(DEMO, '.out', 'walk', 'walk.json')) ? JSON.parse(readFileSync(join(DEMO, '.out', 'walk', 'walk.json'), 'utf8')) : null;
-  for (const part of ['next', 'mouse', 'arrival', 'sizes', 'offline']) check(`walk: ${part}`, !!walk && walk.parts[part] && !walk.parts[part].problems.length, walk ? JSON.stringify(walk.parts[part]).slice(0, 1200) : r.out.slice(-1200));
+  for (const part of ['next', 'mouse', 'arrival', 'sizes', 'stage', 'density', 'offline']) check(`walk: ${part}`, !!walk && walk.parts[part] && !walk.parts[part].problems.length, walk ? JSON.stringify(walk.parts[part]).slice(0, 1200) : r.out.slice(-1200));
   console.log(`TIME walk ${times.walk} s`);
 } catch (e) {
   check('ran to the end', false, e.stack || e);
