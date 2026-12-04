@@ -101,6 +101,7 @@ Each runs on the project you're in (or `--demo <dir>`) and passes its other argu
 | `scenecast status`, `scenecast save "<msg>"` | Where things stand; secret scan and commit. |
 | `scenecast release [--push]` | Build, manifest, full checklist, secret scan, commit (and push). |
 | `scenecast sheet`, `scenecast hovers`, `scenecast scan [<dir>]` | Contact sheet, hover sheet, secret scan. |
+| `node packages/checks/diff-reference.mjs --demo <dir> [--video ref.mp4] [--script talk-track.md]` | The replica (or its raw recording) next to its reference video or script, before the build and the checks. See [the checklist](engine/checklist.md#before-the-build-the-reference). |
 | `scenecast schema [--out <file>]` | The manifest's JSON Schema (v2), generated from the Rust types. |
 
 Builds inspect raw captures before processing and write `.out/scrub.json` without including matched values.
