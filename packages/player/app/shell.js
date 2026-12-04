@@ -1856,6 +1856,8 @@ function applyLayout(app) {
     morphNode(live, twin);
     restoreKeep(doc, kept);
     live.__d1band = want; live.__d1gen = app.morphGen;
+    // The band's capture has its Send as captured: disabled again while the box is empty, as after any move.
+    syncSend(app);
   }
   for (const r of L.set || []) {
     const d = docFor(app, r.frame); if (!d) continue;
