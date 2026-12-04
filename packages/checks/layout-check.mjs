@@ -126,9 +126,14 @@ async function arrivePass(size, row, direct) {
       const sig = k.live ? `${k.a}#${k.live.index}` : `${k.a}:${k.id}`;
       if (sig === last) { still++; continue; } still = 0; last = sig;
       if (k.live || !wanted(k.id) || seen.has(k.id)) continue;
+      // The screen and the capture it shows, read together once it settles (a screen that moves on by itself between
+      // two reads would pair one screen with the next one's capture).
+      await settle(page);
+      const now = await page.evaluate(() => { const s = window.d1.state, a = s.active; return { id: s.states[a], shown: window.d1.shownSnap(a) }; });
+      if (now.id !== k.id) { last = null; continue; }
       seen.add(k.id);
       const { probs } = await problemsOn(page, k.id, baseScans[k.id]);
-      const shown = await page.evaluate(a => window.d1.shownSnap(a), S[k.id].app);
+      const shown = now.shown;
       if (k.id in direct && bandOff(shown, direct[k.id])) probs.push({ kind: 'arrival', what: `reached by ⌥N it shows ${shown}; opened directly at this size it shows ${direct[k.id]}` });
       for (const p of probs) row.problems.push({ state: k.id, when: '⌥N arrival', ...p });
     }
