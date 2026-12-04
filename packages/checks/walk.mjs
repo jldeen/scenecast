@@ -64,7 +64,24 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const REST = SPEED > 1 ? 40 : 600, AFTER = SPEED > 1 ? 60 : 400;
 const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
 const keyOf = app => (flow.apps.find(a => a.id === app) || {}).key;
-const failures = [], listed = [];
+const failures = [], listed = [], exempt = [];
+// Exempt dead clicks (listed in the report, never failed): a row of a list the scripted path doesn't click (run rows,
+// evaluation lists: the talk track never opens them), unless demo.json walk.exemptRows is false; plus demo.json
+// walk.exempt [{ role?, name?, nameStarts?, state?, reason }]. Nav, tabs, buttons and the path's own clicks still gate.
+const WALKCFG = (demo.cfg && demo.cfg.walk) || {};
+const pathNames = new Set((flow.path || []).filter(s => s.click).map(s => norm(s.click.text || s.click.textStarts || matcherName(s.click)).toLowerCase()));
+const onPath = c => { const n = norm(c.name || '').toLowerCase(); return n && [...pathNames].some(p => p && (n === p || n.startsWith(p) || p.startsWith(n))); };
+function exemptWhy(d) {
+  for (const e of WALKCFG.exempt || []) {
+    if (e.state && e.state !== d.state) continue;
+    if (e.role && e.role !== d.c.role) continue;
+    if (e.name && norm(d.c.name || '') !== e.name) continue;
+    if (e.nameStarts && !norm(d.c.name || '').startsWith(e.nameStarts)) continue;
+    return e.reason || 'listed in demo.json walk.exempt';
+  }
+  if (WALKCFG.exemptRows !== false && d.likely === 'a row of a list' && !onPath(d.c)) return 'a list row the talk track never clicks';
+  return null;
+}
 const fail = (part, state, control, what) => failures.push({ part, state, control, what });
 
 // ---- pages: at most JOBS at once, each its own context with its errors and off-site requests collected.
@@ -319,7 +336,9 @@ async function reachAll() {
   const why = likelyDead(deadClicks, works);
   deadClicks.map((d, i) => ({ ...d, likely: why[i] })).sort((a, b) => !a.likely - !b.likely).forEach(d => {
     const f = { part: 'reach', state: d.state, control: label(d.c), what: 'dead click: nothing happens' + (d.likely ? ` (${d.likely})` : ''), likely: d.likely || undefined };
-    if (scope.has(d.state)) failures.push(f); else listed.push({ ...f, what: f.what + ', off the path' });
+    const ex = exemptWhy(d);
+    if (ex) exempt.push({ ...f, what: f.what + `, exempt: ${ex}` });
+    else if (scope.has(d.state)) failures.push(f); else listed.push({ ...f, what: f.what + ', off the path' });
   });
 }
 
@@ -415,7 +434,7 @@ const summary = [
 const line = f => `${f.part} · ${f.state} · ${f.control}: ${f.what}`;
 const ORDER = f => ({ clicker: 0, walk: 0, exits: 1, composer: 2 })[f.part] ?? (f.likely ? 3 : f.what.startsWith('dead') ? 5 : 4);
 failures.sort((a, b) => ORDER(a) - ORDER(b));
-const report = { demo: demo.name, url: URL, speed: SPEED, secs, partSecs, pass: !failures.length, summary, counts, failures: failures.map(f => ({ ...f, line: line(f) })), listed, walk: walk.steps, clicker: clicker.steps, states: reach.perState, composer: composer.tries, pathStates: [...pathStates], visited: visit };
+const report = { demo: demo.name, url: URL, speed: SPEED, secs, partSecs, pass: !failures.length, summary, counts, failures: failures.map(f => ({ ...f, line: line(f) })), listed, exempt, walk: walk.steps, clicker: clicker.steps, states: reach.perState, composer: composer.tries, pathStates: [...pathStates], visited: visit };
 mkdirSync(OUT, { recursive: true });
 writeFileSync(join(OUT, 'report.json'), JSON.stringify(report, null, 1));
 // The Markdown: counts, then each part's failures; dead clicks grouped by control, so one dead in every screen of an
@@ -441,6 +460,7 @@ const md = [
   byPart('reach').filter(f => !f.what.startsWith('dead')).length && ['## Clicks that errored', '', ...byPart('reach').filter(f => !f.what.startsWith('dead')).map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
   byPart('exits').length && ['## Traps and broken exits', '', ...byPart('exits').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
   byPart('composer').length && ['## Composer', '', ...byPart('composer').map(f => `- **${f.state}** · ${esc(f.control)}: ${esc(f.what)}`), ''].join('\n'),
+  exempt.length && ['## Exempt dead clicks (listed, not failed)', '', ...group(exempt).map(([c, sts]) => `- ${esc(c)} · ${sts.length} screen${sts.length > 1 ? 's' : ''}: ${sts.join(', ')}`), ''].join('\n'),
   listed.length && ['## Dead clicks off the path (listed, not failed)', '', ...listed.map(f => `- ${f.state} · ${esc(f.control)}`), ''].join('\n'),
   Object.values(reach.perState).some(s => s.skipped.some(x => x.why === 'capped')) && ['## Not clicked (over the cap; --no-cap clicks them)', '', ...Object.entries(reach.perState).filter(([, s]) => s.skipped.some(x => x.why === 'capped')).map(([id, s]) => `- ${id}: ${s.skipped.filter(x => x.why === 'capped').length} (${esc(s.skipped.filter(x => x.why === 'capped').slice(0, 4).map(x => x.control.replace(/ at \d+,\d+$/, '')).join('; '))}…)`), ''].join('\n'),
 ].filter(x => typeof x === 'string').join('\n');
