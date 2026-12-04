@@ -112,6 +112,16 @@ const bandOff = (shown, want) => bandOf(shown) !== bandOf(want) || (bandOf(shown
 // than 48 counts. Small (a focus line, a chart's tick spacing) stays under PIXEL_MAX; a picture drawn wrong doesn't.
 const PIXEL_MAX = +arg(args, '--pixel-max', 0.02);
 let cmpPage = null;
+// Screenshots through CDP: Playwright's page.screenshot resets a CDP size override (the live switch), so it would undo
+// the very size being checked.
+const cdpFor = new WeakMap();
+async function shot(page, path) {
+  let c = cdpFor.get(page); if (!c) { c = await page.context().newCDPSession(page); cdpFor.set(page, c); }
+  const buf = Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
+  if (path) writeFileSync(path, buf);
+  return buf;
+}
+const sigExpr = () => { const s = window.d1.state, a = s.active, l = (window.d1.live || {})[a]; return l ? `${a}#${l.index}` : `${a}:${s.states[a]}`; };
 async function pixelDiff(shotA, shotB) {
   if (!cmpPage) cmpPage = await (await b.newContext()).newPage();
   return cmpPage.evaluate(async ([x, y]) => {
@@ -129,12 +139,12 @@ async function arrivePass(size, row, direct) {
   try {
     await page.keyboard.press(MOD + 'Digit0'); await settle(page);
     const key = async () => { const st = await page.evaluate(() => ({ s: window.d1.state, l: window.d1.live || {} })); const a = st.s.active; return { a, id: st.s.states[a], live: st.l[a] }; };
-    const seen = new Set(); let still = 0, last = null;
+    const seen = new Set(); let still = 0, last = await page.evaluate(sigExpr);
     const cap = (flow.path || []).length + 40; // presses: the path plus a live app's steps
     for (let i = 0; i < cap && still < 3; i++) {
       await page.keyboard.press(MOD + 'KeyN');
       // The step lands when the front app's screen (or a live app's step) changes; a press at the end changes nothing.
-      await page.waitForFunction(prev => { const s = window.d1.state, a = s.active, l = (window.d1.live || {})[a]; return (l ? `${a}#${l.index}` : `${a}:${s.states[a]}`) !== prev; }, last, { timeout: 10000, polling: 100 }).catch(() => {});
+      await page.waitForFunction(`(${sigExpr})() !== ${JSON.stringify(last)}`, null, { timeout: 10000, polling: 100 }).catch(() => {});
       await settle(page);
       let k = await key();
       if (k.live) { await page.waitForFunction(a => !(window.d1.live || {})[a] || !window.d1.live[a].busy, k.a, { timeout: 180000, polling: 200 }).catch(() => {}); k = await key(); }
@@ -145,7 +155,7 @@ async function arrivePass(size, row, direct) {
       // two reads would pair one screen with the next one's capture).
       await settle(page);
       const now = await page.evaluate(() => { const s = window.d1.state, a = s.active; return { id: s.states[a], shown: window.d1.shownSnap(a) }; });
-      if (now.id !== k.id) { last = null; continue; }
+      if (now.id !== k.id) { last = `${k.a}:${now.id}`; continue; }
       seen.add(k.id);
       const { probs } = await problemsOn(page, k.id, baseScans[k.id]);
       const shown = now.shown;
@@ -153,10 +163,10 @@ async function arrivePass(size, row, direct) {
       // And it looks the same: the screen she arrived at, against the same screen opened directly, both settled.
       await page.mouse.move(2, 2); await page.waitForTimeout(1500); await settle(page);
       await arrive(dpage, k.id); await dpage.mouse.move(2, 2); await dpage.waitForTimeout(1500); await settle(dpage);
-      const diff = await pixelDiff(await page.screenshot({ scale: 'css' }), await dpage.screenshot({ scale: 'css' }));
+      const diff = await pixelDiff(await shot(page), await shot(dpage));
       if (diff > PIXEL_MAX) {
         const dir = join(OUT, 'arrival', specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
-        await page.screenshot({ path: join(dir, `${k.id}-arrived.png`), scale: 'css' }); await dpage.screenshot({ path: join(dir, `${k.id}-direct.png`), scale: 'css' });
+        await shot(page, join(dir, `${k.id}-arrived.png`)); await shot(dpage, join(dir, `${k.id}-direct.png`));
         probs.push({ kind: 'arrival', what: `reached by ⌥N it looks ${Math.round(diff * 100)}% different from opening it directly (arrival/${specOf(size)}/${k.id}-*.png)` });
       }
       for (const p of probs) row.problems.push({ state: k.id, when: '⌥N arrival', ...p });
@@ -224,6 +234,15 @@ if (!args.includes('--no-resize')) {
         const shown = await page.evaluate(a => window.d1.shownSnap(a), S[id].app);
         const want = await (await freshPage(size, id)).evaluate(a => window.d1.shownSnap(a), S[id].app);
         if (bandOff(shown, want)) probs.push({ kind: 'arrival', what: `after the switch it shows ${shown}; opened directly at this size it shows ${want}` });
+        // And it looks the same as the screen opened directly at this size, both settled.
+        await page.mouse.move(2, 2); await page.waitForTimeout(1500); await settle(page);
+        const fp = await freshPage(size, id); await fp.mouse.move(2, 2); await fp.waitForTimeout(1500); await settle(fp);
+        const diff = await pixelDiff(await shot(page), await shot(fp));
+        if (diff > PIXEL_MAX) {
+          const dir = join(OUT, 'arrival', 'live-' + specOf(size).replace(/[^\w.@*-]+/g, '_')); mkdirSync(dir, { recursive: true });
+          await shot(page, join(dir, `${id}-arrived.png`)); await shot(fp, join(dir, `${id}-direct.png`));
+          probs.push({ kind: 'arrival', what: `after the switch it looks ${Math.round(diff * 100)}% different from opening it directly (arrival/live-${specOf(size)}/${id}-*.png)` });
+        }
       }
       return probs;
     };
@@ -267,8 +286,12 @@ if (!args.includes('--no-resize')) {
     await check('cold start');
     while (k < want.length) {
       for (let i = 0; i < STEPS && k < want.length; i++, k++) {
-        await page.keyboard.press(MOD + 'KeyN'); await settle(page);
+        const before = await page.evaluate(sigExpr);
+        await page.keyboard.press(MOD + 'KeyN');
+        // The press lands when the screen changes (waiting for the path's screen to show would pass at once on a revisit).
+        await page.waitForFunction(`(${sigExpr})() !== ${JSON.stringify(before)}`, null, { timeout: 10000, polling: 100 }).catch(() => {});
         await page.waitForFunction(w => Object.values(window.d1.state.states).includes(w), want[k], { timeout: 15000, polling: 100 }).catch(() => {});
+        await settle(page);
         await settle(page); await check(`⌥N ${k + 1}`);
       }
       if (k >= want.length) break;
