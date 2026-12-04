@@ -26,7 +26,15 @@ const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
 // What it made is kept in the raw folder's .scrub-made.json, so the build's leak scans know those values.
 const MADE = { made: new Set() }; let madeSaved = 0;
 // Counted as saved only once written: a write that fails is tried again with the next.
-const clean = s => { const t = scrubSecrets(String(s), MADE); if (MADE.made.size !== madeSaved) { recordMade(RAW, MADE); madeSaved = MADE.made.size; } return t; };
+const clean = s => {
+  const t = scrubSecrets(String(s), MADE);
+  if (MADE.made.size !== madeSaved) {
+    // A record that can't be written doesn't stop the capture (its values are neutral anyway): the build then stops on
+    // them, which is safe. Tried again with the next new value.
+    try { recordMade(RAW, MADE); madeSaved = MADE.made.size; } catch (e) { console.log(`${new Date().toISOString()} the scrub record couldn't be written (${e.code || 'error'})`); }
+  }
+  return t;
+};
 // A file named by an id is named as the scrubbed files that refer to it name it.
 const fid = id => clean(id);
 const save = (p, v, ...json) => writeFileSync(p, clean(JSON.stringify(v, ...json)));

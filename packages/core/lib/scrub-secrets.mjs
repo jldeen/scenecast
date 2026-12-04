@@ -26,24 +26,26 @@ const PLACEHOLDER = /^(?:\$|\{|<|%|[*xX•]+$|https?:|\/)/;
 const looksSecret = (v, name) => !PLACEHOLDER.test(v) && v.toLowerCase() !== name.toLowerCase()
   && (/(?:password|passwd|secret)$/i.test(name) ? !/^[A-Za-z][a-z]*$/.test(v)
     : (/[0-9]/.test(v) && /[A-Za-z]/.test(v)) || (v.length >= 20 && /[A-Z]/.test(v) && /[a-z]/.test(v)));
+// A word starts here, also right after an escaped line break or tab in JSON text (\nBearer).
+const W = String.raw`(?:\b|(?<=\\[nrt]))`;
 const SCHEME = [
-  /(\bBearer\s+)([A-Za-z0-9._~+/=-]{16,})/gi,
-  /(\bBasic\s+)([A-Za-z0-9+/=]{16,})/g,
+  new RegExp(String.raw`(${W}Bearer\s+)([A-Za-z0-9._~+/=-]{16,})`, 'gi'),
+  new RegExp(String.raw`(${W}Basic\s+)([A-Za-z0-9+/=]{16,})`, 'g'),
   /((?:[?&;]|\\u0026)(?:access_token|id_token|refresh_token|token|sig|signature|skypetoken|authorization|auth|client_secret|code|session_state|client_info|skoid|sktid|ske|sks|skv)=)([A-Za-z0-9%._~+/=-]{16,})/gi,
   /(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"'\\]{1,256}:)([^\s:/@"'\\]{6,256})(?=@)/gi,
   /((?:AccountKey|SharedAccessKey)=)([A-Za-z0-9+/=]{20,})/g,
 ];
 // Whole values in a known format.
 const FORMATS = [
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?/g,
-  /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}/g,
-  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
-  /\bwhsec_[A-Za-z0-9]{16,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-];
+  String.raw`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?`,
+  String.raw`(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})`,
+  String.raw`xox[abprs]-[A-Za-z0-9-]{10,}`,
+  String.raw`sk-(?:proj-)?[A-Za-z0-9_-]{32,}`,
+  String.raw`(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`,
+  String.raw`whsec_[A-Za-z0-9]{16,}`,
+  String.raw`AKIA[0-9A-Z]{16}\b`,
+  String.raw`AIza[0-9A-Za-z_-]{35}\b`,
+].map(f => new RegExp(W + f, 'g'));
 const KEY_BLOCK = /(-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)([\s\S]{0,20000}?)(-----END [A-Z ]{0,30}PRIVATE KEY-----)/g;
 
 // "Basic" or "Bearer" followed by a long word is a sentence: a basic credential decodes to user:password, a bearer
@@ -72,12 +74,17 @@ export function scrubSecrets(text, stats) {
     if (!v || isNeutral(v)) return v;
     // neutral() keeps %HH as it is: the bytes a value encodes that way are swapped first, so none of them is left.
     const h = createHash('sha256').update('scrub-secrets-pct\0' + v).digest(); let i = 0;
-    const out = neutral(v.replace(/%[0-9A-Fa-f]{2}/g, () => '%' + HEX[h[i % 32] >> 4] + HEX[h[i++ % 32] & 15]));
+    let out = neutral(v.replace(/%[0-9A-Fa-f]{2}/g, () => '%' + HEX[h[i % 32] >> 4] + HEX[h[i++ % 32] & 15]));
+    // Nothing in it neutral() changes (punctuation only): letters of the same length in its place.
+    if (out === v) out = neutral([...v].map((c, k) => 'abcdefghijklmnopqrstuvwxyz'[h[k % 32] % 26]).join(''));
     if (stats) { stats.count = (stats.count || 0) + 1; const made = (stats.made ||= new Set()); made.add(out); for (const f of fragments(out)) made.add(f); }
     return out;
   };
-  // A private key goes whole, its BEGIN and END lines too; markup and escapes in it (runs under 8) stay.
-  let t = text.replace(KEY_BLOCK, (m, a, body, z) => swap(a) + body.replace(/(\\[nrt])|([A-Za-z0-9+/=]{8,})/g, (x, esc, run) => esc || swap(run)) + swap(z));
+  // A key's base64, run by run: a short one (a 4-character line) is changed too, by letters and digits of its own.
+  const pem = run => { const n = swap(run); return n && n !== run ? n : [...run].map((c, k) => /[0-9]/.test(c) ? String((c.charCodeAt(0) + k + 3) % 10) : /[A-Za-z]/.test(c) ? String.fromCharCode((c.toLowerCase().charCodeAt(0) - 97 + k + 7) % 26 + 97) : c).join(''); };
+  // A private key goes whole, its BEGIN and END lines too, however its lines are wrapped; markup (<br>, entities) and
+  // escapes in it stay.
+  let t = text.replace(KEY_BLOCK, (m, a, body, z) => swap(a) + body.replace(/(<[^>]{0,200}>|&#?\w{1,10};|\\+[nrt]?)|([A-Za-z0-9+/=]+)/g, (x, keep, run) => keep || pem(run)) + swap(z));
   for (const re of FORMATS) t = t.replace(re, swap);
   for (const re of SCHEME) t = t.replace(re, (m, head, v) => head + (credential(head, v) ? swap(v) : v));
   t = t.replace(FIELDS, (m, head, name, scheme, v) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v) : v));

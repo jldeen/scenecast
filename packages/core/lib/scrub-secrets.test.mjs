@@ -132,3 +132,17 @@ test('a password is a credential unless it is a plain word, and the parts the bu
   assert.ok(st.made.has(pw) && st.made.has(pw.split('!')[0]));
   assert.ok([...st.made].some(v => v.endsWith('==')) && [...st.made].some(v => !v.endsWith('=') && v.length >= 26));
 });
+
+test('a key wrapped in short lines, a punctuation-only URL password and a token after an escaped line break are scrubbed too', () => {
+  const lines = P.keyBody.match(/.{1,4}/g);
+  const pem = '<pre>-----BEGIN ' + 'PRIVATE KEY-----<br>' + lines.join('<br>') + '<br>-----END PRIVATE KEY-----</pre>';
+  const out = scrubSecrets(pem);
+  assert.equal(out.split('<br>').length, pem.split('<br>').length);
+  assert.ok(lines.filter(l => out.split('<br>').includes(l)).length <= 1, 'the key lines are changed');
+  const pw = '!#$*()+!#';
+  assert.ok(!scrubSecrets('ftp://jessica:' + pw + '@files.example.com/').includes(pw));
+  const json = JSON.stringify({ text: 'curl -H "Authorization:\nBearer ' + P.bearer + '"\n' + P.github });
+  const s = scrubSecrets(json);
+  assert.ok(!s.includes(P.bearer.slice(0, 10)) && !s.includes(P.github.slice(-10)));
+  assert.equal(JSON.parse(s).text.split('\n').length, 3);
+});
