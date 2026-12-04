@@ -10,6 +10,9 @@ const ctx = page0.context();
 const SLEPT = { ms: 0 };
 const sleep = ms => { SLEPT.ms += ms; return new Promise(r => setTimeout(r, ms)); };
 const poll = ms => new Promise(r => setTimeout(r, ms));
+// Text for a log or a report, cut to n: the values of URL query and hash parameters go first, as a cut signature or
+// sign-in code would no longer look like one to the receiver's scrub.
+const brief = (s, n) => String(s).replace(/([?#&;][A-Za-z0-9_.%-]*=)[^&#;\s"'<>]+/g, '$1…').slice(0, n);
 // Is the screen quiet? No DOM change for ms, no finite animation running, and (where the browser's requests are
 // visible: the extension) no request in flight and none finished in the last ms. Long-lived streams and sockets
 // don't count. Waiting for this, never a fixed delay, is what keeps the recorder quick on a quick page.
@@ -64,7 +67,7 @@ async function viaRequest(p, url) {
     const type = r.headers()['content-type'] || '';
     if (/css/i.test(type) || /\.css(\?|$)/i.test(url)) return { url, text: await r.text(), type, via: 'request' };
     return { url, b64: (await r.body()).toString('base64'), type, via: 'request' };
-  } catch (e) { return { url, error: String(e.message || e).slice(0, 200), via: 'request' }; }
+  } catch (e) { return { url, error: brief(e.message || e, 200), via: 'request' }; }
 }
 async function viaPage(f, url) {
   return f.evaluate(async u => {
@@ -77,8 +80,8 @@ async function viaPage(f, url) {
       if (/css/i.test(type) || /\.css(\?|$)/i.test(u)) return { url: u, text: await b.text(), type, via: 'page' };
       const d = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => res(null); fr.readAsDataURL(b); });
       return { url: u, dataUrl: d, type, via: 'page' };
-    } catch (e) { return { url: u, error: String(e).slice(0, 200), via: 'page' }; }
-  }, url).catch(e => ({ url, error: String(e.message || e).slice(0, 200), via: 'page' }));
+    } catch (e) { return { url: u, error: brief(e, 200), via: 'page' }; }
+  }, url).catch(e => ({ url, error: brief(e.message || e, 200), via: 'page' }));
 }
 const CDP = new Map();
 async function viaCdp(p, f, url) {
@@ -94,7 +97,7 @@ async function viaCdp(p, f, url) {
       } catch (e) {}
     }
     return { url, error: 'not in cache', via: 'cdp' };
-  } catch (e) { return { url, error: String(e.message || e).slice(0, 200), via: 'cdp' }; }
+  } catch (e) { return { url, error: brief(e.message || e, 200), via: 'cdp' }; }
 }
 const cssRefs = (text, base) => {
   const out = [];
@@ -118,7 +121,7 @@ async function fetchResources(p, docs) {
         let it = await viaRequest(p, u);
         if (it.error) { const a = await viaPage(f, u); if (!a.error) it = a; }
         if (it.error) { const c = await viaCdp(p, f, u); if (!c.error) it = c; }
-        if (it.error) stats.failed.push(u.slice(0, 120) + ' ' + it.error); else stats[it.via]++;
+        if (it.error) stats.failed.push(brief(u, 120) + ' ' + it.error); else stats[it.via]++;
         const isCss = /css/i.test(it.type || '') || /\.css(\?|$)/i.test(u);
         if (!it.error && isCss && it.text) {
           const text = it.text;
@@ -149,7 +152,7 @@ async function frameEval(p, f, fn, arg, ms, o = {}) {
   try { return await Promise.race([f.evaluate(fn, arg), late]); } catch (e) {
     if (e.message === 'frame timeout') {
       if (!main) STUCK.set(f, url);
-      rlog(`${main ? 'the page' : 'a frame'} (${url.slice(0, 100)}) didn't answer in ${ms / 1000} s${main ? '' : '; left out'}`);
+      rlog(`${main ? 'the page' : 'a frame'} (${brief(url, 100)}) didn't answer in ${ms / 1000} s${main ? '' : '; left out'}`);
     }
     throw e;
   } finally { clearTimeout(t); }
@@ -258,8 +261,8 @@ async function snap(p, id, opts = {}) {
   // still doesn't land fails the snapshot, so nothing refers to a screen that was never saved (Dec 2026: a state whose
   // screenshot landed and snapshot didn't stopped the build with "no such file").
   let sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 });
-  for (let i = 1; sent.error && i <= 2; i++) { await rlog(`snap ${id}: not saved (${String(sent.error).slice(0, 120)}); again`); await poll(1000 * i); sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 }); }
-  if (sent.error) throw new Error(`snap ${id} wasn't saved: ${String(sent.error).slice(0, 200)}`);
+  for (let i = 1; sent.error && i <= 2; i++) { await rlog(`snap ${id}: not saved (${brief(sent.error, 120)}); again`); await poll(1000 * i); sent = await post('/snap', { id, docs: out, stats, opts, ms: Date.now() - t0 }); }
+  if (sent.error) throw new Error(`snap ${id} wasn't saved: ${brief(sent.error, 200)}`);
   return { id, docs: out.map(d => `${d.key} ${Math.round(d.html.length / 1024)}KB ${d.urls.length} urls`), stats: { ...stats, failed: stats.failed.slice(0, 20) }, ms: Date.now() - t0 };
 }
 
@@ -319,7 +322,7 @@ async function light(p, on) {
 const H = {
   sleep, poll, light, isQuiet, waitQuiet, post, rlog, snap, stream, STREAMS, pageFor, frameFor, SERX, fetchResources,
   async mark(p, kind) { await p.evaluate(k => sessionStorage.setItem('d1tab', k), kind); },
-  async tabs() { const out = []; for (const p of ctx.pages()) { let m = null; try { if (p.attached !== false) m = await p.evaluate(() => sessionStorage.getItem('d1tab')); } catch (e) {} out.push({ url: p.url().slice(0, 160), title: (await p.title().catch(() => '')).slice(0, 80), mark: m }); } return out; },
+  async tabs() { const out = []; for (const p of ctx.pages()) { let m = null; try { if (p.attached !== false) m = await p.evaluate(() => sessionStorage.getItem('d1tab')); } catch (e) {} out.push({ url: brief(p.url(), 160), title: (await p.title().catch(() => '')).slice(0, 80), mark: m }); } return out; },
   // Centre of the smallest visible element whose text matches, in page coordinates (frame offsets included).
   async find(p, { frame, text, sel, exact = true, minX, maxX, nth = 0 } = {}) {
     const f = frameFor(p, frame);
@@ -346,9 +349,9 @@ const OPS = {
   // What this recorder sees: who it is, every tab it tracks (attached or not, its mark), and the active one.
   async diag() {
     const pages = [];
-    for (const p of ctx.pages()) { let mark = null; try { if (p.attached !== false) mark = await p.evaluate(() => sessionStorage.getItem('d1tab')); } catch (e) {} const frames = p.attached !== false && p._ctx ? p.frames().map(f => ({ url: f.url().slice(0, 100), context: p._ctx.has(f.id), child: !!f.sessionId })) : undefined; pages.push({ url: p.url().slice(0, 160), title: (await p.title().catch(() => '')).slice(0, 80), attached: p.attached !== false, mark, frames }); }
+    for (const p of ctx.pages()) { let mark = null; try { if (p.attached !== false) mark = await p.evaluate(() => sessionStorage.getItem('d1tab')); } catch (e) {} const frames = p.attached !== false && p._ctx ? p.frames().map(f => ({ url: brief(f.url(), 100), context: p._ctx.has(f.id), child: !!f.sessionId })) : undefined; pages.push({ url: brief(p.url(), 160), title: (await p.title().catch(() => '')).slice(0, 80), attached: p.attached !== false, mark, frames }); }
     const act = ctx.activePage ? await ctx.activePage().catch(() => null) : null;
-    return { agent: typeof AGENT_ID !== 'undefined' ? AGENT_ID : null, receiver: RX, pages, active: act ? act.url().slice(0, 160) : null, recording: typeof REC !== 'undefined' ? !!REC.on : null };
+    return { agent: typeof AGENT_ID !== 'undefined' ? AGENT_ID : null, receiver: RX, pages, active: act ? brief(act.url(), 160) : null, recording: typeof REC !== 'undefined' ? !!REC.on : null };
   },
   async tabs() { return H.tabs(); },
   // The browser's open web pages, in its own order, for New demo: from its tab list, without attaching to any of them.
@@ -419,7 +422,7 @@ function startLoop() { (async () => {
       const f = OPS[c.op]; if (!f) throw new Error('unknown op ' + c.op);
       const v = await f(c);
       await post('/cmd/result', { id: c.id, ok: true, value: v === undefined ? null : v, ms: Date.now() - t0 });
-    } catch (e) { await post('/cmd/result', { id: c.id, ok: false, error: String(e && e.stack || e).slice(0, 1500), ms: Date.now() - t0 }); }
+    } catch (e) { await post('/cmd/result', { id: c.id, ok: false, error: brief(e && e.stack || e, 1500), ms: Date.now() - t0 }); }
     finally { if (!quiet) { OP_BUSY--; LAST_OP = Date.now(); } }
   }
 })(); }

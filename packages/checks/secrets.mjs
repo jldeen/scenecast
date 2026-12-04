@@ -36,8 +36,14 @@ export function scan(dirs) {
         re.lastIndex = 0;
         let m;
         while ((m = re.exec(text))) {
-          // A value the build already made neutral (same shape, known by its check): not a secret.
-          const value = m[0].replace(/^[?&;][^=]*=|^Bearer\s+/i, '');
+          // A value the build already made neutral (same shape, known by its check): not a secret. For a URL that's its
+          // password; for a private key, every run of its body.
+          if (name === 'private key') {
+            const end = text.indexOf('-----END', m.index), body = text.slice(m.index + m[0].length, end < 0 ? undefined : end);
+            const runs = body.split(/\\[nrt]|[^A-Za-z0-9+/=]/).filter(x => x.length >= 16);
+            if (end > 0 && runs.length && runs.every(isNeutral)) continue;
+          }
+          const value = name === 'password in a URL' ? m[0].replace(/^.*:/s, '').slice(0, -1) : m[0].replace(/^[?&;][^=]*=|^Bearer\s+/i, '');
           if (isNeutral(value)) continue;
           const line = text.slice(0, m.index).split('\n').length;
           findings.push({ file: rel, line, rule: name, preview: m[0].slice(0, 12) + '…' });

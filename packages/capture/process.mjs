@@ -23,6 +23,7 @@ import { activePacks, packFor, packsForDemo } from '@stuntdouble/apps/index.mjs'
 import { htmlPasses, flowPacks, packPath } from '@stuntdouble/apps/build.mjs';
 import { packRules } from '@stuntdouble/core/lib/text-rules.mjs';
 import { readRedact, redactor, redactElements, neutral, isNeutral } from '@stuntdouble/core/lib/redact.mjs';
+import { scrubSecrets } from '@stuntdouble/core/lib/scrub-secrets.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -174,7 +175,10 @@ const neutralOr = v => { if (v) SECRET_VALUES++; const n = neutral(v); if (!isNe
 // A parameter's value: the part a later scan reads as the value (letters, digits, %._~+/=-) known again by its check,
 // the rest (a value that runs on past it) neutral too.
 const neutralValue = v => { const head = /^[A-Za-z0-9%._~+/=-]*/.exec(v)[0]; return neutralOr(head) + (v.length > head.length ? neutral(v.slice(head.length)) : ''); };
-const scrub = s => s.replace(JWT, m => neutralOr(m)).replace(SECRET_PARAMS, (m, k) => k + (m.length > k.length ? neutralValue(m.slice(k.length)) : '')).replace(/(Bearer\s+)([A-Za-z0-9._~+/-]{20,})/g, (m, b, v) => b + neutralOr(v));
+// Then the credentials any recorder may have left (a raw folder from before capture scrubbed them, another recorder's).
+const SCRUBBED = {};
+const scrub = s => scrubSecrets(scrubSignedValues(s), SCRUBBED);
+const scrubSignedValues = s => s.replace(JWT, m => neutralOr(m)).replace(SECRET_PARAMS, (m, k) => k + (m.length > k.length ? neutralValue(m.slice(k.length)) : '')).replace(/(Bearer\s+)([A-Za-z0-9._~+/-]{20,})/g, (m, b, v) => b + neutralOr(v));
 
 // flow.edits: sentences removed from the captured text, with any apostrophe form and the space that follows.
 // { replace: [a, b] } without `in` replaces a text the same way, everywhere. Edits limited to some captures (e.in) are
@@ -876,7 +880,7 @@ if (REDACT.list.length) for (const [app, h] of Object.entries(hoverOut)) {
   for (const k of Object.keys(h)) h[k] = walk(h[k], k);
 }
 // A control's recorded words (its text, name, label) get the demo's edits too; ids and file names stay as recorded.
-for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), JSON.stringify(editWords(h, EDITS)));
+for (const [app, h] of Object.entries(hoverOut)) writeFileSync(join(OUT, 'snaps', `hovers-${app}.json`), scrub(JSON.stringify(editWords(h, EDITS))));
 
 // Into data/: only the files that changed are written, and the ones no longer made go.
 const changed = [], files0 = {};
@@ -971,7 +975,7 @@ report.packs = { used: flow.packs || [], rules: PACK_RULES.report() };
 if (!args.some(a => a.startsWith('--only'))) { const who = updateRecordedPresenter(demo); if (who) report.presenter = { name: who.name, email: who.email || null, photos: who.photos.length, found: who.found }; }
 // Secret values this process swapped itself (the Rust half counts its own), and what it put in their place: for the
 // build's replacements report and its credential scan. Written before any exit.
-try { mkdirSync(demo.out, { recursive: true }); writeFileSync(join(demo.out, 'replacements-js.json'), JSON.stringify({ secretValues: SECRET_VALUES, madeValues: [...MADE_VALUES] })); } catch (e) {}
+try { mkdirSync(demo.out, { recursive: true }); writeFileSync(join(demo.out, 'replacements-js.json'), JSON.stringify({ secretValues: SECRET_VALUES + (SCRUBBED.count || 0), madeValues: [...new Set([...MADE_VALUES, ...(SCRUBBED.made || [])])].filter(Boolean) })); } catch (e) {}
 const ms = Date.now() - T0;
 console.log(JSON.stringify({ ...report, edits: EDITS.map(e => `${e.n}× ${e.what.slice(0, 50)}`), assets: used.size, missing: [...missing].slice(0, 40), missingCount: missing.size, leaks, ms }, null, 1));
 // The build's reason, in one line the app shows: a take whose answers aren't the ones the demo's story was written for.

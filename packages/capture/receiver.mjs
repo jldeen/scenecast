@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadDemo } from '@stuntdouble/core/lib/demo.mjs';
 import { fencePort, fencePath } from '@stuntdouble/core/lib/test-fence.mjs';
+import { scrubSecrets } from '@stuntdouble/core/lib/scrub-secrets.mjs';
 
 const argv = process.argv.slice(2);
 const demo = argv.includes('--demo') || !argv[0] ? loadDemo(argv) : null;
@@ -19,6 +20,11 @@ for (const d of ['snaps', 'streams', 'shots', 'blobs']) mkdirSync(join(RAW, d), 
 let URLS = join(RAW, 'urls.json');
 let urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};
 const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
+// Credentials never reach the raw folder or the log: every file and log line is scrubbed before it's written, and a
+// value before it's cut short (a cut token would no longer look like one). A URL is kept by its scrubbed form, the
+// same text the snapshots that use it hold.
+const clean = s => scrubSecrets(String(s));
+const save = (p, v, ...json) => writeFileSync(p, clean(JSON.stringify(v, ...json)));
 // A receiver kept running (the desktop app's) follows demo.json: a raw folder changed there is where captures go.
 let cfgAt = demo ? statSync(join(demo.dir, 'demo.json')).mtimeMs : 0;
 function follow() {
@@ -34,13 +40,19 @@ function follow() {
   urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};
   log(`raw folder now ${RAW} (demo.json changed)`);
 }
-const log = s => { const l = `${new Date().toISOString()} ${s}`; console.log(l); appendFileSync(join(RAW, 'receiver.log'), l + '\n'); };
+const log = s => { const l = `${new Date().toISOString()} ${clean(s)}`; console.log(l); appendFileSync(join(RAW, 'receiver.log'), l + '\n'); };
 
 const EXT = { 'text/css': 'css', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/webp': 'webp', 'image/x-icon': 'ico', 'image/vnd.microsoft.icon': 'ico', 'font/woff2': 'woff2', 'font/woff': 'woff', 'font/ttf': 'ttf', 'application/font-woff2': 'woff2', 'application/font-woff': 'woff', 'application/x-font-woff': 'woff', 'font/otf': 'otf', 'application/json': 'json', 'image/avif': 'avif' };
 function storeBlob(buf, type, url) {
-  const sha = createHash('sha256').update(buf).digest('hex').slice(0, 24);
   let ext = EXT[(type || '').split(';')[0].trim().toLowerCase()];
   if (!ext) { const m = (url || '').split(/[?#]/)[0].match(/\.(woff2?|ttf|otf|png|jpe?g|gif|svg|webp|ico|css|avif)$/i); ext = m ? m[1].toLowerCase().replace('jpeg', 'jpg') : 'bin'; }
+  // Text is scrubbed, and rewritten only when that changed it: bytes that aren't UTF-8 (a font sent as text/plain, a
+  // Latin-1 stylesheet) stay exactly as they came.
+  if (['css', 'svg', 'json'].includes(ext) || (ext === 'bin' && /^text\//i.test(type || ''))) {
+    const s = buf.toString('utf8');
+    if (Buffer.from(s, 'utf8').equals(buf)) { const c = clean(s); if (c !== s) buf = Buffer.from(c, 'utf8'); }
+  }
+  const sha = createHash('sha256').update(buf).digest('hex').slice(0, 24);
   const file = `${sha}.${ext}`;
   const p = join(RAW, 'blobs', file);
   if (!existsSync(p)) writeFileSync(p, buf);
@@ -195,13 +207,14 @@ createServer(async (req, res) => {
         if (waiters.length) waiters[waiters.length - 1](c); else cmds.push(c);
         return json(res, 200, { id: c.id });
       }
-      case '/cmd/result': agentAt = Date.now(); inHand.delete(data.id); results[data.id] = data; log(`result ${data.id} ${String(data.ok)} ${(data.error || '').slice(0, 200)}`); return json(res, 200, { ok: true });
+      case '/cmd/result': agentAt = Date.now(); inHand.delete(data.id); results[data.id] = data; log(`result ${data.id} ${String(data.ok)} ${clean(data.error || '').slice(0, 200)}`); return json(res, 200, { ok: true });
       case '/result': { const id = u.searchParams.get('id') || data.id; return json(res, 200, results[id] || { pending: true }); }
-      case '/have': return json(res, 200, { missing: (data.urls || []).filter(x => !urlIndex[x] || urlIndex[x].error) });
+      case '/have': return json(res, 200, { missing: (data.urls || []).filter(x => !urlIndex[clean(x)] || urlIndex[clean(x)].error) });
       case '/res': {
         for (const it of data.items || []) {
+          it.url = clean(it.url);
           if (it.error && urlIndex[it.url] && !urlIndex[it.url].error) continue;
-          if (it.error) { urlIndex[it.url] = { error: it.error, via: it.via }; continue; }
+          if (it.error) { urlIndex[it.url] = { error: clean(it.error), via: it.via }; continue; }
           const d = it.dataUrl ? fromDataUrl(it.dataUrl) : it.text !== undefined ? { type: it.type || 'text/plain', buf: Buffer.from(it.text, 'utf8') } : { type: it.type, buf: Buffer.from(it.b64 || '', 'base64') };
           if (!d) { urlIndex[it.url] = { error: 'bad data' }; continue; }
           urlIndex[it.url] = { file: storeBlob(d.buf, it.type || d.type, it.url), type: it.type || d.type, via: it.via, bytes: d.buf.length };
@@ -210,14 +223,14 @@ createServer(async (req, res) => {
         return json(res, 200, { ok: true, n: (data.items || []).length });
       }
       case '/snap': {
-        writeFileSync(join(RAW, 'snaps', data.id + '.json'), JSON.stringify(data));
+        save(join(RAW, 'snaps', data.id + '.json'), data);
         const sizes = (data.docs || []).map(d => `${d.key}:${Math.round(d.html.length / 1024)}KB/${d.urls.length}u`);
         log(`snap ${data.id} ${sizes.join(' ')}`);
         return json(res, 200, { ok: true });
       }
       case '/frame': {
         const dir = join(RAW, 'streams', data.stream); mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, String(data.n).padStart(4, '0') + '.json'), JSON.stringify(data));
+        save(join(dir, String(data.n).padStart(4, '0') + '.json'), data);
         return json(res, 200, { ok: true });
       }
       case '/hover': { // one hover from the hover audit, and its picture
@@ -225,8 +238,8 @@ createServer(async (req, res) => {
         const name = String(data.n).padStart(4, '0');
         if (data.shot) writeFileSync(join(dir, name + '.png'), Buffer.from(data.shot, 'base64'));
         delete data.shot;
-        writeFileSync(join(dir, name + '.json'), JSON.stringify(data));
-        log(`hover ${data.page} ${name} ${(data.cand && data.cand.text || '').slice(0, 50)} ${data.res && data.res.portals ? 'portal' : ''}${data.res && data.res.ops ? ' inplace' : ''}`);
+        save(join(dir, name + '.json'), data);
+        log(`hover ${data.page} ${name} ${clean(data.cand && data.cand.text || '').slice(0, 50)} ${data.res && data.res.portals ? 'portal' : ''}${data.res && data.res.ops ? ' inplace' : ''}`);
         return json(res, 200, { ok: true });
       }
       case '/shot': {
@@ -234,17 +247,17 @@ createServer(async (req, res) => {
         log(`shot ${data.id}`);
         return json(res, 200, { ok: true });
       }
-      case '/recording-partial': writeFileSync(join(RAW, 'recording-partial.json'), JSON.stringify(data)); return json(res, 200, { ok: true });
+      case '/recording-partial': save(join(RAW, 'recording-partial.json'), data); return json(res, 200, { ok: true });
       case '/recording': {
-        writeFileSync(join(RAW, 'recording.json'), JSON.stringify(data, null, 1));
+        save(join(RAW, 'recording.json'), data, null, 1);
         // The window it was recorded in, on its own (small, read by every tool that loads the demo).
-        if (data.viewport) writeFileSync(join(RAW, 'viewport.json'), JSON.stringify(data.viewport));
+        if (data.viewport) save(join(RAW, 'viewport.json'), data.viewport);
         rmSync(join(RAW, 'recording-partial.json'), { force: true });
         log(`recording: ${Object.keys(data.states || {}).length} states, ${Object.keys(data.streams || {}).length} streams, ${(data.path || []).length} steps`);
         return json(res, 200, { ok: true });
       }
       case '/coach': coachNow = data; return json(res, 200, { ok: true });
-      case '/log': log('driver: ' + String(data.msg).slice(0, 2000)); return json(res, 200, { ok: true });
+      case '/log': log('driver: ' + clean(data.msg).slice(0, 2000)); return json(res, 200, { ok: true });
       default: return json(res, 404, { error: 'not found' });
     }
   } catch (e) { log('error ' + e.stack); json(res, 500, { error: String(e) }); }

@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,4 +96,31 @@ test('told a job has ended when none is running, the receiver changes nothing', 
   const queued = await cmd('front');
   await jobs(false);
   assert.equal((await open('ext-1', 'chrome')).id, queued.id);
+});
+
+test('credentials a page holds never reach the raw folder or the log, and a scrubbed URL is still found', async () => {
+  for (let i = 0; i < 50 && !(await ping()); i++) await sleep(100);
+  // Planted here, so this file holds none.
+  const r = (n, s) => Array.from({ length: n }, (_, i) => 'Qx7Lm2Pw5RAb3Xk9Tz4Vn8'[(i * s + n) % 22]).join('');
+  const bearer = r(44, 3), key = r(32, 5), sig = r(40, 7), cut = r(48, 9);
+  const post = (path, body) => fetch(`http://127.0.0.1:${RX}${path}`, { method: 'POST', body: JSON.stringify(body) }).then(x => x.json());
+  const url = `https://cdn.example.com/app.css?sv=1&sig=${sig}`;
+  await post('/snap', { id: 's1', docs: [{ key: 'main', html: `<pre>Authorization: Bearer ${bearer}</pre>`, urls: [url], meta: {} }] });
+  await post('/frame', { stream: 'st', n: 1, data: JSON.stringify({ headers: { 'x-api-key': key } }) });
+  await post('/res', { items: [{ url, type: 'text/css', text: `/* Bearer ${bearer} */ body{}` }] });
+  // A driver message cut at 2000 characters right through a token.
+  await post('/log', { msg: 'x'.repeat(2000 - ' Bearer '.length - 10) + ' Bearer ' + cut });
+  await post('/cmd/result', { id: 'nope', ok: false, error: `fetch failed: ${url}` });
+  const failed = `https://cdn.example.com/gone.css?sv=1&sig=${sig}`, latin = Buffer.from('a::after{content:"\xa9"}', 'latin1');
+  await post('/res', { items: [{ url: failed, error: `GET ${failed} timed out` }, { url: 'https://cdn.example.com/latin.css', type: 'text/css', b64: latin.toString('base64') }] });
+  assert.deepEqual((await post('/have', { urls: [url] })).missing, []);
+  const raw = join(tmp, 'raw'), files = [];
+  (function walk(d) { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : files.push(p); } })(raw);
+  const all = files.map(f => readFileSync(f, 'latin1')).join('\n');
+  assert.ok(all.includes('Bearer ') && all.includes('fetch failed'));
+  for (const v of [bearer, key, sig, cut]) assert.ok(!all.includes(v.slice(0, 10)) && !all.includes(v.slice(-10)), 'a part of a credential was written: ' + [bearer, key, sig, cut].indexOf(v) + ' ' + files.filter(f => readFileSync(f, 'latin1').includes(v.slice(0, 10)) || readFileSync(f, 'latin1').includes(v.slice(-10))).map(f => f.slice(raw.length)));
+  assert.doesNotMatch(all, /redacted/i);
+  // Bytes that aren't UTF-8 are kept as they came.
+  const index = JSON.parse(readFileSync(join(raw, 'urls.json'), 'utf8'));
+  assert.deepEqual(readFileSync(join(raw, 'blobs', index['https://cdn.example.com/latin.css'].file)), latin);
 });
