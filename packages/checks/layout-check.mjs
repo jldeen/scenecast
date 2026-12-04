@@ -154,7 +154,8 @@ async function arrivePass(size, row, direct) {
       await settle(page);
       const k = await key();
       const sig = `${k.a}:${k.id}`;
-      if (sig === last) { still++; continue; } still = 0; last = sig;
+      // The path's end: nothing left for ⌥N to do (no use waiting for more presses to land).
+      if (sig === last) { if (!(await page.evaluate(() => window.d1.hasNext()))) break; still++; continue; } still = 0; last = sig;
       if (!wanted(k.id) || seen.has(k.id)) continue;
       // The screen and the capture it shows, read together once it settles (a screen that moves on by itself between
       // two reads would pair one screen with the next one's capture).
@@ -289,7 +290,8 @@ if (!args.includes('--no-resize')) {
   };
   try {
     await page.keyboard.press(MOD + 'Digit0'); await settle(page);
-    let k = 0, si = 0;
+    // want[0] is the cold start; each press goes on to the next screen of the path.
+    let k = 1, si = 0;
     await check('cold start');
     while (k < want.length) {
       for (let i = 0; i < STEPS && k < want.length; i++, k++) {
@@ -299,7 +301,7 @@ if (!args.includes('--no-resize')) {
         await page.waitForFunction(`(${sigExpr})() !== ${JSON.stringify(before)}`, null, { timeout: 10000, polling: 100 }).catch(() => {});
         await page.waitForFunction(w => Object.values(window.d1.state.states).includes(w), want[k], { timeout: 15000, polling: 100 }).catch(() => {});
         await settle(page);
-        await settle(page); await check(`⌥N ${k + 1}`);
+        await settle(page); await check(`⌥N ${k}`);
       }
       if (k >= want.length) break;
       const from = (live[live.length - 1].size) || laptop, to = seq[si++ % seq.length];
