@@ -64,6 +64,15 @@ the checks serve the replica on a free port of their own, so the editor or the s
 | `manual-differences` 👤 | The demo's README lists every difference from the live product, every edit and composed part | | |
 | `manual-rehearse` 👤 | Rehearsed on the venue display, full screen (⌃⌘F), with the presenter keys | | |
 
+## The gate
+
+`scenecast gate` ([gate.mjs](../../packages/checks/gate.mjs)) runs the replica the way she presents it, with the presenter keys alone, at every window size and density and in light and dark, side by side in headless Chromes. Her own window (the demo's viewport) runs first; the other sizes are `--matrix stage` unless `--sizes`, `--zooms` or `--matrix` say otherwise. `--rounds R` adds R quiet rounds at her size, shared out over the Chromes. `--jobs` sets how many run at once (default: the cores less two, at most 4, so a rehearsal on the same computer stays smooth). If her own size fails, the jobs not yet started don't start.
+
+- With live apps: one real Chrome per size, at that density. Each live app's steps, ⌥P for a prompt and ⌥N otherwise. After each step it fails on a frame at the wrong density, a sideways scroll, a tooltip with nothing hovered, a blank page, a dark page or controls, or a stray Option character in a field; and on player errors at the end. `--expect <file>` (`{ "<app>": { "<step>": "regex" } }`) waits for text after a step. A screenshot for each step.
+- Without live apps: the presenter walk's ⌥N path (`walk --parts clicker`) at each size.
+
+Writes `gate/report.json` and `gate/report.txt` (one line per size and mode, and one for the quiet rounds).
+
 The checklist in one line each, for a run sheet:
 
 - [ ] zoom variants, 50–200%

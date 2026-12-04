@@ -30,7 +30,7 @@ const HELP = `scenecast engine ${KIT_VERSION} (run through the scenecast binary;
   script <file> [--matcher text|<file.mjs>] [--no-write] [--no-pdf] [--strict]  edit [--no-open] [--port N]
   notes [--script <file>] [--from-recording] [--check [--as-windows]]  guide-shots  ai status|sign-in|plan|record|script|coach|answer|stop|sent
   text "<old>" "<new>"  quick  status  save "<message>"  release [--push] [--skip-build]
-  check [--runs 2]  checklist [--skip a,b] [--only a,b]  fidelity-compare|fidelity-fix|fidelity-report  sheet  hovers  walk [--all] [--no-cap]  scan [<dir>]
+  check [--runs 2]  checklist [--skip a,b] [--only a,b]  fidelity-compare|fidelity-fix|fidelity-report  sheet  hovers  walk [--all] [--no-cap]  gate [--jobs N] [--rounds R]  scan [<dir>]
 
 Every demo command takes --demo <dir>, or runs from inside the demo folder.`
 
@@ -189,6 +189,7 @@ async function main() {
     case 'release': return (await import('../lib/workflow.mjs')).release(rest, (script, a) => node(script, a));
     case 'sheet': return node('checks/contact-sheet.mjs', rest.includes('--demo') ? rest : ['--demo', loadDemo(rest).dir, ...rest]);
     case 'walk': return node('checks/walk.mjs', rest.includes('--demo') ? rest : ['--demo', loadDemo(rest).dir, ...rest]);
+    case 'gate': return node('checks/gate.mjs', rest.includes('--demo') ? rest : ['--demo', loadDemo(rest).dir, ...rest]);
     case 'hovers': return node('checks/hover-check.mjs', rest.includes('--demo') ? rest : ['--demo', loadDemo(rest).dir, ...rest]);
     case 'scan': return node('checks/secrets.mjs', rest.length ? rest : [process.cwd()]);
     default: console.log(`unknown command ${cmd}\n\n${HELP}`); return 1;
