@@ -2375,16 +2375,21 @@ window.addEventListener('message', e => {
 async function liveLoad(app, n) {
   const L = app.live, my = ++L.gen;
   L.busy++;
+  // An earlier load's frame still behind the one on screen is stale now; left there it would hold the app's
+  // single-window lock and keep every later load waiting.
+  for (const b of stage.querySelectorAll(`iframe.d1-buffer[data-app="${app.id}"]`)) b.remove();
+  let f = null;
   try {
-    const f = appFrame(app.id);
+    f = appFrame(app.id);
     f.classList.add('d1-buffer');
     L.buffer = f;
     stage.appendChild(f);
     const ready = liveWait(f.contentWindow, 'ready' + app.id, 30000);
     // The next frame loads from the other name for this computer (127.0.0.1, localhost): a second window of the same
     // origin waits on the first one's single-window lock, and shares its storage.
-    L.flip = !L.flip;
-    f.src = L.flip ? L.url.replace('//127.0.0.1:', '//localhost:') : L.url.replace('//localhost:', '//127.0.0.1:');
+    // The other name from the frame on screen (not just the other one from last time: a failed load mustn't leave
+    // the next one on the screen frame's name).
+    f.src = /\/\/localhost:/.test(app.iframe.src) ? L.url.replace('//localhost:', '//127.0.0.1:') : L.url.replace('//127.0.0.1:', '//localhost:');
     await ready;
     let done = 0;
     try { for (; done < n && L.gen === my; done++) await liveStep(f.contentWindow, L.steps[done], true); } catch (e) { note(e); }
@@ -2397,7 +2402,7 @@ async function liveLoad(app, n) {
     old.remove();
     L.index = done;
     if (active === app.id) { try { f.contentWindow.focus(); } catch (e) {} }
-  } catch (e) { note(e); if (L.buffer) { L.buffer.remove(); L.buffer = null; } } finally { L.busy--; }
+  } catch (e) { note(e); if (f && f !== app.iframe) f.remove(); if (L.buffer === f) L.buffer = null; } finally { L.busy--; }
 }
 async function liveNext(app) {
   const L = app.live;
