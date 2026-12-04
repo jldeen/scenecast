@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadDemo } from '@stuntdouble/core/lib/demo.mjs';
 import { fencePort, fencePath } from '@stuntdouble/core/lib/test-fence.mjs';
-import { scrubSecrets } from '@stuntdouble/core/lib/scrub-secrets.mjs';
+import { scrubSecrets, recordMade } from '@stuntdouble/core/lib/scrub-secrets.mjs';
 
 const argv = process.argv.slice(2);
 const demo = argv.includes('--demo') || !argv[0] ? loadDemo(argv) : null;
@@ -23,7 +23,9 @@ const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
 // Credentials never reach the raw folder or the log: every file and log line is scrubbed before it's written, and a
 // value before it's cut short (a cut token would no longer look like one). A URL is kept by its scrubbed form, the
 // same text the snapshots that use it hold.
-const clean = s => scrubSecrets(String(s));
+// What it made is kept in the raw folder's .scrub-made.json, so the build's leak scans know those values.
+const MADE = { made: new Set() }; let madeSaved = 0;
+const clean = s => { const t = scrubSecrets(String(s), MADE); if (MADE.made.size !== madeSaved) { madeSaved = MADE.made.size; recordMade(RAW, MADE); } return t; };
 const save = (p, v, ...json) => writeFileSync(p, clean(JSON.stringify(v, ...json)));
 // A receiver kept running (the desktop app's) follows demo.json: a raw folder changed there is where captures go.
 let cfgAt = demo ? statSync(join(demo.dir, 'demo.json')).mtimeMs : 0;
@@ -34,7 +36,7 @@ function follow() {
   cfgAt = at;
   let raw; try { raw = loadDemo(demo.dir).raw; } catch (e) { return; }
   if (raw === RAW) return;
-  RAW = raw;
+  RAW = raw; MADE.made = new Set(); madeSaved = 0;
   for (const d of ['snaps', 'streams', 'shots', 'blobs']) mkdirSync(join(RAW, d), { recursive: true });
   URLS = join(RAW, 'urls.json');
   urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};

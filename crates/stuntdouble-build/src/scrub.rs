@@ -643,10 +643,16 @@ fn not_a_secret(text: &str, end: usize, value: &str) -> bool {
     if PSEUDO.contains(&v.as_str()) && selector_follows {
         return true;
     }
+    let next = rest.trim_start_matches([' ', '\t']);
+    // The scheme of a value that follows: a placeholder in a code sample, or a value a scrub made (the bearer rule
+    // reads the value itself).
     (v == "bearer" || v == "basic" || v == "token")
-        && rest
-            .trim_start_matches([' ', '\t'])
-            .starts_with(['$', '<', '{', '%'])
+        && (next.starts_with(['$', '<', '{', '%'])
+            || made(
+                next.split(|c: char| !(c.is_ascii_alphanumeric() || "%._~+/-=".contains(c)))
+                    .next()
+                    .unwrap_or(""),
+            ))
 }
 
 /// Finds sensitive text: credentials are replaced (neutral text of the same shape), personal data is only reported and
@@ -738,11 +744,15 @@ pub fn save_made(root: &Path) -> Result<(), ScrubError> {
     fs::write(&path, format!("{text}\n")).map_err(|e| io_error(&path, e))
 }
 
+/// Also the start of one (8 characters or more): a recorder's scrub (scrub-secrets.mjs) records a value whole, and a
+/// rule here can stop short of its end (a bearer's `=` padding, a password's `!`).
 fn made(value: &str) -> bool {
     MADE.read()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .is_some_and(|s| s.contains(value))
+        .is_some_and(|s| {
+            s.contains(value) || (value.len() >= 8 && s.iter().any(|m| m.starts_with(value)))
+        })
 }
 
 fn scrub_text_with(
@@ -780,8 +790,18 @@ fn scrub_text_with(
             {
                 continue;
             }
-            // A value this build's own scrub put there (never one that only looks neutral).
-            if rule.credential && made(m.as_str()) {
+            // A value this build's own scrub put there (never one that only looks neutral). A bearer token's value is
+            // what follows the scheme, as it's recorded.
+            let value_of = |v: &str| -> String {
+                if rule.kind == "bearer-token" {
+                    v.split_once(char::is_whitespace)
+                        .map(|(_, t)| t.trim_start().to_owned())
+                        .unwrap_or_default()
+                } else {
+                    v.to_owned()
+                }
+            };
+            if rule.credential && made(&value_of(m.as_str())) {
                 continue;
             }
             next.push_str(&current[start..m.start()]);
@@ -858,6 +878,46 @@ mod tests {
         let mut r = ScrubReport::default();
         scrub_tree(dir.path(), "raw", &[], false, &mut r).unwrap();
         assert!(!r.has_credentials(), "{made:?} {:?}", r.findings);
+    }
+
+    #[test]
+    fn a_bearer_token_the_scrub_made_is_passed_over_and_a_real_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        // Put together here, so this file holds no token-shaped text.
+        let header = format!(
+            "Authorization: Bearer {}.{}",
+            "9b4e1f7a2c8d0e3b6a5f", "4c2e9d1b7a3f"
+        );
+        fs::write(dir.path().join("a.json"), &header).unwrap();
+        assert!(redact_credentials(dir.path()).unwrap().0 >= 1);
+        let now = fs::read_to_string(dir.path().join("a.json")).unwrap();
+        assert!(
+            now.starts_with("Authorization: Bearer ") && !now.contains("9b4e1f7a2c8d0e3b6a5f"),
+            "{now}"
+        );
+        load_made(dir.path());
+        let mut r = ScrubReport::default();
+        scrub_tree(dir.path(), "raw", &[], false, &mut r).unwrap();
+        assert!(!r.has_credentials(), "{:?}", r.findings);
+        // A record kept whole by a recorder's scrub: a rule here may read less of the value (no `=`, stops at `!`).
+        let padded = format!("Authorization: Bearer {}==", "Q2xpZW50SWQ6MTIzNDU2Nzg5MA");
+        let field = format!("{{\"password\":\"{}!{}\"}}", "Summer2024", "Rain");
+        let made_padded = crate::redact::neutral(&padded["Authorization: Bearer ".len()..]);
+        let made_field = crate::redact::neutral("Summer2024!Rain");
+        remember_made("", &made_padded);
+        remember_made("", &made_field);
+        let recorded =
+            format!("Authorization: Bearer {made_padded}\n{{\"password\":\"{made_field}\"}}");
+        assert_ne!(recorded, format!("{padded}\n{field}"));
+        let (_, found) = scrub_credentials(&recorded);
+        assert!(!found.iter().any(|f| f.credential), "{found:?}");
+        // One no scrub made stops it, whatever its shape.
+        let real = format!(
+            "Authorization: Bearer {}.{}",
+            "7c1d9e4b2a6f8e0c3b5a", "1e7d4c9b2f6a"
+        );
+        let (_, found) = scrub_text(&real, &[]);
+        assert!(found.iter().any(|f| f.credential), "{found:?}");
     }
 
     #[test]

@@ -23,7 +23,7 @@ import { activePacks, packFor, packsForDemo } from '@stuntdouble/apps/index.mjs'
 import { htmlPasses, flowPacks, packPath } from '@stuntdouble/apps/build.mjs';
 import { packRules } from '@stuntdouble/core/lib/text-rules.mjs';
 import { readRedact, redactor, redactElements, neutral, isNeutral } from '@stuntdouble/core/lib/redact.mjs';
-import { scrubSecrets } from '@stuntdouble/core/lib/scrub-secrets.mjs';
+import { scrubSecrets, MADE_FILE } from '@stuntdouble/core/lib/scrub-secrets.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -940,6 +940,9 @@ if (process.env.SCENECAST_RUST_PUBLISH !== '1') {
   report.prunedAssets = pruned;
 }
 // Nothing secret may be left: no JWTs, no signed-URL parameters with values, no bearer tokens.
+// A bearer value a scrub made (this build's, or the capture's: the raw folder's .scrub-made.json) isn't a token.
+const RAW_MADE = (() => { try { return JSON.parse(readFileSync(join(RAW, MADE_FILE), 'utf8')); } catch (e) { return []; } })();
+const madeHere = v => [...MADE_VALUES, ...(SCRUBBED.made || []), ...RAW_MADE].some(x => x === v || x.startsWith(v));
 const leaks = [];
 const STATE_IDS = readdirSync(join(DATA, 'snaps')).filter(f => f.endsWith('.html')).map(f => f.replace(/(\.f\d+)?\.html$/, '')).sort((a, b) => b.length - a.length);
 const noStateIds = withoutIds(STATE_IDS);
@@ -948,7 +951,7 @@ for (const file of files) {
   const f = file.replace(/\\/g, '/').split('/').slice(-2).join('/');
   const t = readFileSync(file, 'utf8');
   if (JWT.test(t)) leaks.push(f + ' jwt');
-  if (/Bearer\s+[A-Za-z0-9._-]{20,}/.test(t)) leaks.push(f + ' bearer');
+  if ([...t.matchAll(/Bearer\s+([A-Za-z0-9._-]{20,})/g)].some(m => !madeHere(m[1]))) leaks.push(f + ' bearer');
   if (/<script/i.test(t)) leaks.push(f + ' script');
   // State ids are made from what was clicked and never shown: an edit's old words in one aren't a leftover.
   // Nor is a capture's own address (its meta url: fidelity reopens it in the real product).

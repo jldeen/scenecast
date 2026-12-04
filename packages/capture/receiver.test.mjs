@@ -105,9 +105,12 @@ test('credentials a page holds never reach the raw folder or the log, and a scru
   const bearer = r(44, 3), key = r(32, 5), sig = r(40, 7), cut = r(48, 9);
   const post = (path, body) => fetch(`http://127.0.0.1:${RX}${path}`, { method: 'POST', body: JSON.stringify(body) }).then(x => x.json());
   const url = `https://cdn.example.com/app.css?sv=1&sig=${sig}`;
-  await post('/snap', { id: 's1', docs: [{ key: 'main', html: `<pre>Authorization: Bearer ${bearer}</pre>`, urls: [url], meta: {} }] });
+  const marks = '<div data-sdn="123" data-sd-anchor="12 0 38 0 200 38" data-sd-fit="1107 500 world 2"><img src="d1res://0"><iframe src="d1frame://f0"></iframe></div>';
+  await post('/snap', { id: 's1', docs: [{ key: 'main', html: `${marks}<pre>Authorization: Bearer ${bearer}</pre>`, urls: [url], meta: {} }] });
   await post('/frame', { stream: 'st', n: 1, data: JSON.stringify({ headers: { 'x-api-key': key } }) });
   await post('/res', { items: [{ url, type: 'text/css', text: `/* Bearer ${bearer} */ body{}` }] });
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from('Bearer ' + bearer)]);
+  await post('/res', { items: [{ url: 'https://cdn.example.com/note.txt', type: 'text/plain', text: `token: Bearer ${key}` }, { url: 'https://cdn.example.com/page.html', type: 'text/html', text: `<p>Bearer ${sig}</p>` }, { url: 'https://cdn.example.com/i.png', type: 'image/png', b64: png.toString('base64') }] });
   // A driver message cut at 2000 characters right through a token.
   await post('/log', { msg: 'x'.repeat(2000 - ' Bearer '.length - 10) + ' Bearer ' + cut });
   await post('/cmd/result', { id: 'nope', ok: false, error: `fetch failed: ${url}` });
@@ -116,11 +119,20 @@ test('credentials a page holds never reach the raw folder or the log, and a scru
   assert.deepEqual((await post('/have', { urls: [url] })).missing, []);
   const raw = join(tmp, 'raw'), files = [];
   (function walk(d) { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : files.push(p); } })(raw);
-  const all = files.map(f => readFileSync(f, 'latin1')).join('\n');
+  // Binary blobs are kept byte for byte (the secret scan skips them too); every text file is checked.
+  const text = files.filter(f => !f.endsWith('.png')), all = text.map(f => readFileSync(f, 'latin1')).join('\n');
   assert.ok(all.includes('Bearer ') && all.includes('fetch failed'));
-  for (const v of [bearer, key, sig, cut]) assert.ok(!all.includes(v.slice(0, 10)) && !all.includes(v.slice(-10)), 'a part of a credential was written: ' + [bearer, key, sig, cut].indexOf(v) + ' ' + files.filter(f => readFileSync(f, 'latin1').includes(v.slice(0, 10)) || readFileSync(f, 'latin1').includes(v.slice(-10))).map(f => f.slice(raw.length)));
+  for (const v of [bearer, key, sig, cut]) assert.ok(!all.includes(v.slice(0, 10)) && !all.includes(v.slice(-10)), 'a part of a credential was written: ' + [bearer, key, sig, cut].indexOf(v) + ' ' + text.filter(f => readFileSync(f, 'latin1').includes(v.slice(0, 10)) || readFileSync(f, 'latin1').includes(v.slice(-10))).map(f => f.slice(raw.length)));
   assert.doesNotMatch(all, /redacted/i);
+  // Her ids and marks are as they came; the address in the snap is the address urls.json keeps; a binary blob is as it came.
+  const snap = JSON.parse(readFileSync(join(raw, 'snaps', 's1.json'), 'utf8'));
+  assert.ok(snap.docs[0].html.startsWith(marks));
   // Bytes that aren't UTF-8 are kept as they came.
   const index = JSON.parse(readFileSync(join(raw, 'urls.json'), 'utf8'));
   assert.deepEqual(readFileSync(join(raw, 'blobs', index['https://cdn.example.com/latin.css'].file)), latin);
+  assert.ok(index[snap.docs[0].urls[0]] && index[snap.docs[0].urls[0]].file, 'the snap\'s address is a urls.json key');
+  assert.deepEqual(readFileSync(join(raw, 'blobs', index['https://cdn.example.com/i.png'].file)), png);
+  // What the scrub made is recorded for the build's leak scans.
+  const made = JSON.parse(readFileSync(join(raw, '.scrub-made.json'), 'utf8'));
+  assert.ok(made.length >= 3 && made.every(v => all.includes(v)));
 });

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { scrubSecrets } from './scrub-secrets.mjs';
+import { scrubSecrets, recordMade, MADE_FILE } from './scrub-secrets.mjs';
 import { scan } from '@stuntdouble/checks/secrets.mjs';
 
 // Planted secrets, put together here so this file holds none.
@@ -83,4 +83,24 @@ test('a value written with escaped slashes, or as JSON in an HTML attribute, is 
   const html = scrubSecrets(attr);
   assert.ok(!html.includes(P.mcpKey.slice(-10)));
   assert.match(html, /^<div data-props="\{&quot;apiKey&quot;:&quot;\S{32}&quot;\}">$/);
+});
+
+test("a recorder's ids and markers come through untouched", () => {
+  const marks = [
+    '<div data-sdn="123" data-sd-anchor="12 0 38 0 200 38" data-sd-fit="1107 500 world 2">',
+    '<img src="d1res://4"><iframe src="d1frame://f0"></iframe><style data-d1-hcss="h12">.a{}</style>',
+    JSON.stringify({ id: 'cmx6inl3i1798', key: 'main', n: 17, urls: ['https://cdn.example.com/app.3f9a1c.css'] }),
+  ].join('\n');
+  assert.equal(scrubSecrets(marks), marks);
+});
+
+test('what a scrub made is kept in the tree\'s record, merged and sorted', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'scrub-made-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const a = {}, b = {};
+  scrubSecrets('Authorization: Bearer ' + P.bearer, a); recordMade(dir, a);
+  scrubSecrets(JSON.stringify({ apiKey: P.mcpKey }), b); recordMade(dir, b); recordMade(dir, b);
+  const kept = JSON.parse(readFileSync(join(dir, MADE_FILE), 'utf8'));
+  assert.deepEqual(kept, [...a.made, ...b.made].sort());
+  assert.ok(!JSON.stringify(kept).includes(P.bearer.slice(0, 10)));
 });

@@ -4,7 +4,11 @@
 // (redact.mjs neutral()): natural on screen, never a marker, the same every time, and known again by isNeutral(), so
 // a second pass changes nothing and the secret scan (checks/secrets.mjs) passes it.
 // Text in, text out: a JSON document stays valid (only letters and digits change), at the escaping depths real recordings have.
-// It never logs; `stats` (optional) collects how many values it changed and the text it made.
+// It never logs; `stats` (optional) collects how many values it changed and the text it made. recordMade() keeps the
+// text made in a tree's .scrub-made.json, the build's record (stuntdouble-build scrub.rs MADE_FILE): the leak scans pass
+// over a credential-shaped value only when a scrub recorded making it.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { neutral, isNeutral } from './redact.mjs';
 
 // The last part of a field's name: OPENAI_API_KEY, x-api-key, clientSecret, GITHUB_TOKEN, Authorization.
@@ -57,4 +61,15 @@ export function scrubSecrets(text, stats) {
   for (const re of SCHEME) t = t.replace(re, (m, head, v) => head + (credential(head, v) ? swap(v) : v));
   t = t.replace(FIELDS, (m, head, name, scheme, v) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v) : v));
   return t;
+}
+
+export const MADE_FILE = '.scrub-made.json';
+// Adds what a scrub made (stats.made) to dir's record: a sorted list of neutral values, none of them a secret.
+export function recordMade(dir, stats) {
+  const made = [...((stats && stats.made) || [])].filter(Boolean);
+  if (!made.length) return;
+  const f = join(dir, MADE_FILE);
+  let had = []; try { had = JSON.parse(readFileSync(f, 'utf8')); } catch (e) {}
+  const all = [...new Set([...(Array.isArray(had) ? had : []), ...made])].sort();
+  if (all.length !== had.length) writeFileSync(f, JSON.stringify(all, null, 2) + '\n');
 }
