@@ -1615,7 +1615,7 @@ const liveWait = (win, key, ms) => new Promise((res, rej) => {
   liveWaits.set(key, w);
 });
 // A frame taken away: whatever waits on it fails now, not at its timeout (which would hold ⌥N/⌥P that long).
-const liveDrop = win => { for (const w of [...liveWaits.values()]) if (w.win === win) w.fail(new Error('live app: frame replaced')); };
+const liveDrop = (win, cancelled) => { for (const w of [...liveWaits.values()]) if (w.win === win) w.fail(Object.assign(new Error(cancelled ? 'live app: step called off' : 'live app: frame replaced'), { cancelled })); };
 function liveStep(win, step, fast) {
   const id = ++liveSeq;
   const p = liveWait(win, 'done' + id, (step.timeout || 10000) + 15000);
@@ -1682,7 +1682,7 @@ async function liveNext(app) {
   if (L.busy || L.stepping) { if (L.index < L.steps.length) L.queued = true; return; }
   if (L.index >= L.steps.length) return;
   L.stepping = true;
-  try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { note(e); } finally { L.stepping = false; }
+  try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { if (!e.cancelled) note(e); } finally { L.stepping = false; }
   liveDrain(app);
 }
 function liveDrain(app) {
@@ -1694,15 +1694,17 @@ async function liveBack(app) {
   if (L.busy) return;
   // A ⌥N kept from before this ⌥P is dropped: ⌥P is the newer word.
   L.queued = false;
-  // Busy from the first moment (the steps' fetch included), so a ⌥N pressed now waits for the rebuild, and a step
-  // still running on screen lands before the index is read.
+  // Busy from the first moment (the steps' fetch included), so a ⌥N pressed now waits for the rebuild.
   L.busy++;
   try {
-    while (L.stepping) await sleep(30);
+    // A step still running is called off at once (typing, a wait), not waited for: ⌥P goes back to the screen before it.
+    const cancelled = L.stepping;
+    if (cancelled) { try { app.iframe.contentWindow.postMessage({ d1live: 'stop' }, '*'); } catch (e) {} liveDrop(app.iframe.contentWindow, true); }
+    while (L.stepping) await sleep(10);
     // Re-read the steps, so an edit to the steps file shows without reloading the replica.
     const info = await fetch(local('/__replica/live'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
     if (info && info[app.id]) L.steps = info[app.id].steps;
-    const n = Math.max(0, Math.min(L.index, L.steps.length) - 1), gen = L.gen;
+    const n = Math.max(0, Math.min(L.index, L.steps.length) - (cancelled ? 0 : 1)), gen = L.gen;
     // Once more if it didn't go through (and nothing newer started); the screen she sees stays meanwhile.
     if (!(await liveLoad(app, n)) && L.gen === gen + 1) await liveLoad(app, n);
   } finally { L.busy--; }
