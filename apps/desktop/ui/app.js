@@ -1065,6 +1065,8 @@ function preItem(d, i) {
     const add = x?.id === 'recorder-old' ? fixBtn() : `<button class="btn small" data-action="install" data-test="install-recorder">${x?.id === 'recorder-missing' || !x ? 'Add the recorder' : esc(x.action?.label || 'Show me how')}</button>`;
     return { state: 'no', title: x ? esc(x.title) : 'The Scenecast recorder', small: x ? esc(x.body) : '', right: add };
   }
+  // This computer (os, azure, ports, live apps): a row only when it needs her.
+  if (['os', 'azure', 'ports'].includes(i.id) || i.id.startsWith('live ')) return i.status === 'fail' ? { state: 'no', title: esc(x.title), small: esc(x.body), right: fixBtn() } : null;
   if (!app) return null;
   const name = esc(appLabel(app));
   const change = `<button class="alink small" data-action="edit-app" data-app="${esc(app.id)}" data-test="edit-app-${esc(app.id)}">Change</button>`;

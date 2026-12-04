@@ -71,6 +71,16 @@ const KNOWN = [
   ['the engine\u2019s build stopped with exit code 1', 'step-stopped'],
   ['the engine\'s `record start` failed (exit 1): boom', 'step-stopped'],
   ['the fidelity loop ran but wrote no report', 'step-stopped'],
+  ['this demo is made on Windows, and this is macOS: record it on a Windows PC', 'wrong-os'],
+  ["the Azure CLI (az) isn't installed: install it, then run az login", 'azure-missing'],
+  ['not ready to record: azure: the Azure CLI is on subscription "Contoso Dev" (1111); this demo needs "Contoso Demo": run az account set --subscription "Contoso Demo"', 'azure-account'],
+  ['the Azure CLI is signed in as jessica@contoso.com; this demo needs demo@fabrikam.com: run az login, and sign in as demo@fabrikam.com', 'azure-account'],
+  ["the Azure CLI isn't signed in: run az login", 'azure-signed-out'],
+  ['4732 (live app chat) is in use by pid 9 (python -m http.server): quit it, or give the demo another port in demo.json', 'port-busy'],
+  ['not ready to record: ports: 4620 (the replica) is in use (couldn\u2019t tell by what): quit it, or give the demo another port in demo.json', 'port-busy'],
+  ["its command's file /d/replay/rec.jsonl isn't there: put it back, or fix liveApps.chat.command in demo.json", 'live-file-missing'],
+  ['FOUNDRY_PROJECT_ENDPOINT not set: add it to /d/.env, or set it before starting Scenecast', 'live-env-missing'],
+  ["/d/replay/app.pid is left from a run that ended (pid 4242 isn't running): delete it", 'live-stale-lock'],
 ];
 const ENGINE_WORDS = /\b(port|receiver|preflight|scrub|manifest|unpacked|developer mode|headless|side states?|streamed|threshold|localhost|exit code|stderr|stdout|raw folder|checkpoint|chrome:\/\/|edge:\/\/|demo\.json|profile \d+)\b/i;
 const ctx = { browser: 'Chrome', appName: id => ({ teams: 'Teams', admin: 'the admin center' })[id] || id };
@@ -103,6 +113,10 @@ test('at most one action, and only ones the window knows', () => {
     const a = explain(message, { ...ctx, retry: 'ai-sign-in' }).action;
     if (a) assert.ok(a.label && (known.has(a.action) || a.goto || a.copy), `${message}: ${JSON.stringify(a)}`);
   }
+});
+
+test('a subscription that doesn\u2019t match copies the exact command to run', () => {
+  assert.deepEqual(explain(KNOWN.find(k => k[1] === 'azure-account')[0]).action, { label: 'Copy the command', copy: 'az account set --subscription "Contoso Demo"' });
 });
 
 test('a newer run taking over is not an error to show', () => {

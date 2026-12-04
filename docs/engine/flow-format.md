@@ -65,7 +65,7 @@ A demo folder holds:
   before the rule-based one (interface in `packages/checks/fixer/index.mjs`).
 - `theme` (optional): `"light"` or `"dark"`, the theme the demo should be recorded in. Only a note when a screen
   isn't (preflight, record stop, `fidelity`); either theme records.
-- `preflight` (optional): `{ theme, reset, resetFix, prep }` for `stunt preflight` (from replica-kit).
+- `preflight` (optional): `{ theme, reset, resetFix, prep, os, azure }` for `stunt preflight` (from replica-kit).
   - `theme`: `"light"` or `"dark"`. An app tab in the other theme fails preflight.
   - `reset`, `resetFix` and `prep` are capture scripts in the demo folder. They run in the recorder as `stunt run`
     runs them, with `ARGS.apps`.
@@ -73,6 +73,14 @@ A demo folder holds:
   - When `reset` fails, `resetFix` (the demo's reset) runs, then `reset` again.
   - `prep` gets the tabs to their start screens when loading the app's address isn't enough (a channel to open). It
     runs only when a tab is missing or off its start screen.
+  - `os`: `"macos"` or `"windows"`, the computer the demo is made on. Preflight fails on the other one.
+  - `azure`: `{ user, subscription }` (subscription by name or id), the Azure CLI sign-in the demo's apps use.
+    Preflight reads `az account show` and, when it doesn't match, says the `az login` or
+    `az account set --subscription …` to run. It never runs them.
+  - For each `liveApps` entry, preflight also reads three optional fields: `env` (`["FOUNDRY_PROJECT_ENDPOINT", …]`,
+    keys that must be set in the environment or in a `.env` in the demo folder or beside the app's script),
+    `lockFile` (a pid file the app leaves; one whose process has ended fails) and `ports` (more ports its backend
+    listens on besides `port`, such as a canvas on `port` + 1).
 - `checks` (optional): `known: ["text a failure starts with", …]` makes those accepted differences warnings.
 
 ## flow.json

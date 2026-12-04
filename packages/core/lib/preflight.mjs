@@ -7,6 +7,7 @@
 //   apps       each app's tab open (light or dark), on its start screen    → opens a missing tab, reloads one off its start
 //              screen (or runs demo.json preflight.prep); with preflight.theme, a tab in the other theme fails
 //   reset      demo.json preflight.reset: the demo's own check that all is as the show starts → runs preflight.resetFix
+//   os, azure, ports, live <id>   this computer: see preflight-setup.mjs (each says the fix; none changes anything)
 //   dock       macOS: where the Dock is and whether it hides (said, never a failure)
 // Matches replica-kit's `replica preflight`. Under a minute when everything is set (each probe is bounded).
 // preflight(demo, { fix, onItem }) is the library call (the desktop app shows each item as it lands).
@@ -17,6 +18,7 @@ import { join } from 'node:path';
 import { connect } from 'node:net';
 import { defaultBrowser, profileRoot, openInBrowser, chosenProfile } from '@stuntdouble/player/launch.mjs';
 import { parseProcs, listProcs, openProfiles, browserProfiles, extensionDir } from './profiles.mjs';
+import { osItem, azureItem, portsItem, judgeLiveApp } from './preflight-setup.mjs';
 
 export { parseProcs, openProfiles };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -278,6 +280,12 @@ export async function preflight(demo, { fix = true, onItem = () => {}, waitAgent
   if (P.reset) await item('reset', async () => rec.status === 'ok'
     ? checkReset(P, (file, tmoS) => runScript(port, join(demo.dir, file), { apps: cfg.apps }, tmoS), fix)
     : { status: 'skip', detail: 'needs the recorder connected' });
+  // This computer: what the demo needs outside the browser (preflight-setup.mjs). Said, never changed.
+  await item('os', () => osItem(P.os));
+  if (P.azure) await item('azure', () => azureItem(P.azure));
+  // The receiver answering is the receiver item's to judge, whoever started it.
+  await item('ports', () => portsItem(demo, { receiver: !up, listening }));
+  for (const [id, a] of Object.entries(cfg.liveApps || {})) await item(`live ${id}`, async () => judgeLiveApp(id, a, demo.dir));
   if (process.platform === 'darwin' && !process.env.STUNTDOUBLE_NO_DOCK) await item('dock', async () => ({ status: 'ok', detail: await dockNote() }));
 
   const secs = (Date.now() - t0) / 1000;
