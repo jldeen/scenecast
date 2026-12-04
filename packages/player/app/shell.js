@@ -9,6 +9,7 @@ import { applyTheme, applyPlatform, matchBars } from './variants.js';
 import { presenterSwap, presenterNow, presenterCookie, swapTargets } from './presenter-swap.js';
 import { relaxSel, layoutOnlyOp, cssNotOnPage } from './select.js';
 import { createPanZoom } from './pan-zoom.js';
+import { pickBand, bandAction } from './bands.js';
 import { bgAlpha, regionKey, sameRegion, trailAfter, openerOf, backOf as trailBack, isOverlayClose, togglePatch, patchScore, applyPatch } from './nav.js';
 
 const baseUrl = new URL('.', location.href);
@@ -1812,10 +1813,19 @@ function applyLayout(app) {
     // A band's variant is one capture, or one per state ({ default, <state>: capture }).
     const pick = v => v && typeof v === 'object' ? (v[app.state] || v.default || null) : v;
     // Narrow widths (the product collapses the part itself), else a flag she set (a Collapse sidebar toggle: t.flag).
-    const band = r.bands ? r.bands.filter(b => vw < b.below && pick(b.variant)).sort((x, y) => x.below - y.below)[0] : vw < r.below ? { variant: r.variant[app.state] || r.variant.default } : r.flag && (app.flags || {})[r.flag] ? { variant: pick(r.flagVariant) } : null;
+    // Bands: the capture laid out at the widest width that fits the window (bands.js), from the captures' viewports.
+    const fitBand = () => {
+      const widthOf = snap => (snapVps.get(snap) || [])[0] || 0;
+      const c = pickBand([{ variant: null, width: widthOf(S[app.state].snap) }, ...r.bands.filter(b => pick(b.variant)).map(b => ({ variant: pick(b.variant), width: widthOf(pick(b.variant)), below: b.below }))], vw);
+      return c && c.variant ? { variant: c.variant } : null;
+    };
+    const band = r.bands ? fitBand() : vw < r.below ? { variant: r.variant[app.state] || r.variant.default } : r.flag && (app.flags || {})[r.flag] ? { variant: pick(r.flagVariant) } : null;
     const want = band ? pick(band.variant) : null;
-    if (!want && !live.__d1band) continue;
-    if (want && live.__d1band === want && live.__d1gen === app.morphGen) continue;
+    // Every pass picks again from the width now (load, step, resize); a capture not loaded yet is swapped in when it
+    // is (a step's captures load after its first pass: under load, every other step stayed on the wide layout).
+    const act = bandAction({ want, have: live.__d1band || null, haveGen: live.__d1gen, gen: app.morphGen, ready: !!parsedSync(want || S[app.state].snap) });
+    if (act === 'none' || act === 'keep') continue;
+    if (act === 'wait') { const st = app.state; Promise.all([ensureParsed(want), snapViewport(want)]).then(() => { if (app.state === st) queueLayout(app); }).catch(note); continue; }
     const src = parsedSync(want || S[app.state].snap);
     const twin = src && partOf(src, r.part);
     if (!twin) continue;
@@ -1954,7 +1964,8 @@ async function prepareLayout(app) {
   const want = v => { const x = v && typeof v === 'object' ? (v[app.state] || v.default) : v; if (x) snaps.add(x); };
   for (const r of L.responsive || []) { if (r.bands) r.bands.forEach(b => want(b.variant)); else { snaps.add(r.variant.default); Object.values(r.variant).forEach(v => snaps.add(v)); } if (r.flagVariant) want(r.flagVariant); }
   for (const r of L.chips || []) snaps.add(r.plus.from);
-  await Promise.all([...snaps].map(ensureParsed));
+  // And the width each capture was laid out at, to choose between them.
+  await Promise.all([...snaps].map(sn => Promise.all([ensureParsed(sn), snapViewport(sn)])));
 }
 
 // ---- running transitions ---------------------------------------------------------------------------------------
@@ -2085,7 +2096,8 @@ async function goTo(app, stateId, { scroll = 'target', keep } = {}) {
   for (const d of docsOf(doc)) hvCssAll(d, app);
   applyLayout(app);
   await afterFonts(app, docs => { for (const d of docs) post(d, scroll, []); applyLayout(app); });
-  if (prev !== stateId) prepareLayout(app).catch(note);
+  // Its captures (zoom bands) load after the step: laid out again once they're in.
+  if (prev !== stateId) prepareLayout(app).then(() => { if (app.state === stateId) queueLayout(app); }).catch(note);
   if (app.id === active) { syncChrome(); if (!kept.some(k => k.focused)) autofocus(app); escFocus(app); }
   prefetch(app);
   hvRehover(app);
