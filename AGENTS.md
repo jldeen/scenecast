@@ -47,6 +47,11 @@ leave it to CI unless you're on a machine nobody is using. Details, variables an
 - **Copy** on screen and in docs: short, plain, human. Controls name their action. Errors say what happened and offer
   one fix (add new ones to `apps/desktop/ui/errors.js`; its test fails on an unmapped one). Never show green without
   proof. Use "Jessica", never "Jess", and never the word "playbook".
+- **Presenter keys** are fixed by the table in [docs/guide.md](docs/guide.md) and do the same thing in every app and
+  every replica: captured, live and canvas. Never add, remove or remap one without Jessica's explicit OK. If a brief
+  contradicts the guide, stop and ask; don't follow it. A brief that mentions keys quotes the guide's table, not a
+  paraphrase. Any change to presenter behavior gets its own "Behavior change (needs Jessica's OK)" line in the report.
+  `packages/selftest/key-contract.mjs` fails on any key that drifts.
 - **The window's look:** [docs/app/design.md](docs/app/design.md). One primary button per screen, yellow only for "you
   are here", no ports, paths or engine words on a default view (they go under **Details**).
 - **macOS and Windows are equal.** ⌥ or Ctrl+Alt, Finder or File Explorer, Trash or Recycle Bin. Test both.

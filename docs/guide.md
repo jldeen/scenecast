@@ -94,6 +94,7 @@ the stage as you go.
 | **⌥0** | **Ctrl+Alt+0** | Back to the start |
 | **⌥1 … ⌥9** | **Ctrl+Alt+1 … 9** | Jump to a beat |
 | **⌥ + an app's letter** | **Ctrl+Alt + the letter** | Switch app |
+| **⌥← ⌥→** | **Ctrl+Alt+← →** | Previous or next app |
 | **⌥F**, **⌥⇧F** | **Ctrl+Alt+F**, **Ctrl+Alt+Shift+F** | Zoom to the next focus point, or back one (**Esc** zooms out) |
 | **⌥P** | **Ctrl+Alt+P** | Type the scripted prompt (you press Enter) |
 | **⌥N** | **Ctrl+Alt+N** | The screen's next scripted step |

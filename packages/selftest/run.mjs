@@ -34,6 +34,7 @@ step('combobox', process.execPath, ['packages/selftest/combobox.mjs']);
 step('live agent', process.execPath, ['packages/selftest/live-agent.mjs']);
 step('pause and go on', process.execPath, ['packages/selftest/pause-go-on.mjs']);
 step('player jump', process.execPath, ['packages/selftest/player-jump.mjs']);
+step('key contract', process.execPath, ['packages/selftest/key-contract.mjs']);
 step('selftest', process.execPath, ['packages/selftest/selftest.mjs']);
 step('fidelity loop', process.execPath, ['packages/selftest/fidelity-loop.mjs']);
 step('real Chrome checker', process.execPath, ['packages/selftest/real-chrome-checker.mjs']);
