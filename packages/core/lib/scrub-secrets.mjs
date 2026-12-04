@@ -46,9 +46,13 @@ const FORMATS = [
   String.raw`sk-(?:proj-)?[A-Za-z0-9_-]{32,}`,
   String.raw`(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`,
   String.raw`whsec_[A-Za-z0-9]{16,}`,
+  String.raw`sbp_[0-9a-f]{40}\b`,
   String.raw`AKIA[0-9A-Z]{16}\b`,
   String.raw`AIza[0-9A-Za-z_-]{35}\b`,
 ].map(f => new RegExp(W + f, 'g'));
+// NAME=value for an environment variable named like a credential (an .env line, a shell command), its value when it
+// has letters and digits: the same names the secret scan and the build's scan know.
+const ENV = /(\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?)\s*=\s*)([A-Za-z0-9%._~+/=-]{12,})/g;
 const KEY_BLOCK = /(-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----)([\s\S]{0,20000}?)(-----END [A-Z ]{0,30}PRIVATE KEY-----)/g;
 
 // "Basic" or "Bearer" followed by a long word is a sentence: a basic credential decodes to user:password, a bearer
@@ -108,6 +112,7 @@ export function scrubSecrets(text, stats) {
   let t = text.replace(KEY_BLOCK, (m, a, body, z) => swap(a) + body.replace(/(<[^>]{0,200}>|&#?\w{1,10};|\\+[nrt]?)|([A-Za-z0-9+/=]+)/g, (x, keep, run) => keep || pem(run)) + swap(z));
   for (const re of FORMATS) t = t.replace(re, (m, at, src) => swap(m, src, at));
   for (const re of SCHEME) t = t.replace(re, (m, head, v, at, src) => head + (credential(head, v) ? swap(v, src, at + head.length) : v));
+  t = t.replace(ENV, (m, head, v, at, src) => head + (/[0-9]/.test(v) && /[A-Za-z]/.test(v) ? swap(v, src, at + head.length) : v));
   t = t.replace(FIELDS, (m, head, name, scheme, v, at, src) => head + (scheme || '') + (scheme || looksSecret(v, name) ? swap(v, src, at + head.length + (scheme || '').length) : v));
   // Each value made is recorded as made (and at each level of decoding it as a JSON string, as the build reads one): the build's scans
   // pass over a credential only when its whole value (wholeAt) is one of these, so nothing a scrub didn't change is ever

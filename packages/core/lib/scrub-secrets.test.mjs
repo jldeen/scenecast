@@ -82,6 +82,21 @@ test('a value made is left only as a whole value: a signature that starts with o
   assert.equal(scrubSecrets(`?sv=1&sig=${made}`, { known: st.made }), `?sv=1&sig=${made}`);
 });
 
+test('a credential under an environment-variable name is found by the secret scan and changed by the scrub', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'scrub-env-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sb = 's' + 'bp_' + r(40, '0123456789abcdef'), pw = r(43);
+  const text = JSON.stringify({ env: { SUPABASE_ACCESS_TOKEN: sb, PLAYWRIGHT_MCP_EXTENSION_TOKEN: pw, revision_token: r(16, '0123456789abcdef') } }) + `\nMY_SERVICE_KEY=${r(24)}\n`;
+  writeFileSync(join(dir, 'a.json'), text);
+  const found = scan([dir]);
+  assert.equal(found.filter(f => /environment/.test(f.rule)).length, 3, 'each credential under an env name');
+  assert.ok(!found.some(f => f.preview.includes('revision')), 'a lowercase id field is not one');
+  const out = scrubSecrets(text), env = JSON.parse(out.split('\n')[0]).env;
+  assert.ok(env.SUPABASE_ACCESS_TOKEN !== sb && env.PLAYWRIGHT_MCP_EXTENSION_TOKEN !== pw && !out.includes(pw));
+  writeFileSync(join(dir, 'a.json'), out);
+  assert.deepEqual(scan([dir]).filter(f => /environment/.test(f.rule)), []);
+});
+
 test('a value that only looks neutral is changed: it is left only when a scrub made it', () => {
   const st = {};
   const made = JSON.parse(scrubSecrets(JSON.stringify({ password: P.password }), st)).password;

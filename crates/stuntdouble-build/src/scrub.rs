@@ -619,7 +619,11 @@ fn rules() -> &'static [Rule] {
         [
             ("jwt", r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b", true),
             ("bearer-token", r"(?i)\bbearer\s+[a-z0-9._~+/\-]+", true),
-            ("credential", r#"(?i)\b(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|password|accountkey|sharedaccesskey|sharedaccesssignature|authorization|set-cookie|cookie)\b["'\\]*\s*[:=]\s*["'\\]*(?P<value>[a-z0-9%._~+/\-=]+)"#, true),
+            ("credential", r#"(?i)\b(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|secret|secret[_-]?key|access[_-]?key|private[_-]?key|password|passwd|accountkey|sharedaccesskey|sharedaccesssignature|authorization|set-cookie|cookie)\b["'\\]*\s*[:=]\s*["'\\]*(?P<value>[a-z0-9%._~+/\-=]+)"#, true),
+            // An environment variable named like a credential (SUPABASE_ACCESS_TOKEN, MY_SERVICE_KEY): its value, when it
+            // has letters and digits (checked below; a lowercase id field such as revision_token isn't one).
+            ("env-credential", r#"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|PAT|CREDENTIALS?)\b["'\\]*\s*[:=]\s*["'\\]*(?P<value>[A-Za-z0-9%._~+/\-=]{12,})"#, true),
+            ("supabase-token", r"\bsbp_[0-9a-f]{40}\b", true),
             ("sas-signature", r"(?i)[?&;](?:sig|signature)=(?P<value>[a-z0-9%._~+/\-=]+)", true),
             ("private-key", r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----", true),
             ("github-token", r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b", true),
@@ -945,8 +949,14 @@ fn scrub_text_with(
             let m = captures
                 .name("value")
                 .unwrap_or_else(|| captures.get(0).unwrap());
-            if rule.kind == "credential"
+            if (rule.kind == "credential" || rule.kind == "env-credential")
                 && not_a_secret(&current, captures.get(0).unwrap().end(), m.as_str())
+            {
+                continue;
+            }
+            if rule.kind == "env-credential"
+                && !(m.as_str().bytes().any(|b| b.is_ascii_digit())
+                    && m.as_str().bytes().any(|b| b.is_ascii_alphabetic()))
             {
                 continue;
             }
@@ -1270,6 +1280,45 @@ mod tests {
             scan("d.json", format!(r#"{{"password":"{w}\\q7Zp9Kk"}}"#)),
             "past a backslash"
         );
+    }
+
+    #[test]
+    fn a_credential_under_an_environment_variable_name_is_reported() {
+        let hex = "0123456789abcdef".repeat(3);
+        let sb = format!("s{}{}", "bp_", &hex[..40]);
+        let pw = "Ab3Xk9Qz7Lm2Pw5R".repeat(3)[..43].to_owned();
+        for text in [
+            format!(r#"{{"env":{{"SUPABASE_ACCESS_TOKEN":"{sb}"}}}}"#),
+            format!(r#"{{"env":{{"PLAYWRIGHT_MCP_EXTENSION_TOKEN":"{pw}"}}}}"#),
+            format!("MY_SERVICE_KEY={pw}\n"),
+        ] {
+            let (_, found) = scrub_credentials(&text);
+            assert!(
+                found.iter().any(|f| f.credential),
+                "reported: {}",
+                &text[..20]
+            );
+        }
+        let (_, found) = scrub_credentials(&format!(r#"{{"revision_token":"{}"}}"#, &hex[..16]));
+        assert!(
+            !found.iter().any(|f| f.credential),
+            "a lowercase id field is not one"
+        );
+    }
+
+    #[test]
+    fn a_secret_field_in_an_old_capture_is_reported() {
+        let v = "Ab3Xk9Qz7Lm2Pw5R".repeat(2);
+        for key in [
+            "secret",
+            "secret_key",
+            "access_key",
+            "private_key",
+            "passwd",
+        ] {
+            let (_, found) = scrub_credentials(&format!(r#"{{"{key}":"{v}"}}"#));
+            assert!(found.iter().any(|f| f.credential), "{key}");
+        }
     }
 
     #[test]
