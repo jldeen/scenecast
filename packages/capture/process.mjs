@@ -23,6 +23,7 @@ import { activePacks, packFor, packsForDemo } from '@stuntdouble/apps/index.mjs'
 import { htmlPasses, flowPacks, packPath } from '@stuntdouble/apps/build.mjs';
 import { packRules } from '@stuntdouble/core/lib/text-rules.mjs';
 import { readRedact, redactor, redactElements, neutral, isNeutral } from '@stuntdouble/core/lib/redact.mjs';
+import { expandFrames } from './frame-delta.mjs';
 
 const args = process.argv.slice(2);
 const demo = loadDemo(args);
@@ -276,7 +277,10 @@ for (const f of readdirSync(snapsDir)) {
 for (const [name, def] of Object.entries(flow.streams || {})) {
   const dir = join(RAW, 'streams', def.raw || name);
   if (!existsSync(dir)) { console.log(`stream ${name}: no raw frames (${def.raw || name})`); continue; }
-  const all = readdirSync(dir).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8')));
+  // A checkpoint recording's frames are what changed from the one before: each whole again.
+  const ex = expandFrames(readdirSync(dir).sort().map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))));
+  if (ex.missing.length) console.log(`stream ${name}: frames ${ex.missing.join(', ')} left out (the frame each was written against isn't there)`);
+  const all = ex.frames;
   const streamPack = APP_PACK[((flow.states || {})[def.to] || {}).app] || null;
   for (const fr of all) fr.urls = subUrls(fr.urls);
   const [first, last] = def.frames || [0, all.length - 1];

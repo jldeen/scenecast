@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadDemo } from '@stuntdouble/core/lib/demo.mjs';
 import { fencePort, fencePath } from '@stuntdouble/core/lib/test-fence.mjs';
+import { deltaFrame } from './frame-delta.mjs';
 
 const argv = process.argv.slice(2);
 const demo = argv.includes('--demo') || !argv[0] ? loadDemo(argv) : null;
@@ -16,6 +17,8 @@ let RAW = demo ? demo.raw : argv[0];
 const PORT = +(demo ? (process.env.REPLICA_RX_PORT || demo.cfg.receiverPort) : (argv[1] || 47621));
 fencePort(PORT); fencePath(RAW, 'raw folder');
 for (const d of ['snaps', 'streams', 'shots', 'blobs']) mkdirSync(join(RAW, d), { recursive: true });
+// Each stream's last frame, whole: the base the next one is written against.
+const lastFrame = new Map();
 let URLS = join(RAW, 'urls.json');
 let urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};
 const saveIndex = () => writeFileSync(URLS, JSON.stringify(urlIndex, null, 1));
@@ -30,6 +33,7 @@ function follow() {
   if (raw === RAW) return;
   RAW = raw;
   for (const d of ['snaps', 'streams', 'shots', 'blobs']) mkdirSync(join(RAW, d), { recursive: true });
+  lastFrame.clear();
   URLS = join(RAW, 'urls.json');
   urlIndex = existsSync(URLS) ? JSON.parse(readFileSync(URLS, 'utf8')) : {};
   log(`raw folder now ${RAW} (demo.json changed)`);
@@ -217,7 +221,10 @@ createServer(async (req, res) => {
       }
       case '/frame': {
         const dir = join(RAW, 'streams', data.stream); mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, String(data.n).padStart(4, '0') + '.json'), JSON.stringify(data));
+        // A checkpoint recording's frame (delta): what changed from the frame before, as it's written (frame-delta.mjs).
+        const out = data.delta ? deltaFrame(lastFrame.get(data.stream), data) : data;
+        writeFileSync(join(dir, String(data.n).padStart(4, '0') + '.json'), JSON.stringify(out));
+        if (data.delta) { const { delta, ...whole } = data; lastFrame.set(data.stream, whole); }
         return json(res, 200, { ok: true });
       }
       case '/hover': { // one hover from the hover audit, and its picture

@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, extname } from 'node:path';
 import { isNeutral } from '@stuntdouble/core/lib/redact.mjs';
+import { expandFrames } from '@stuntdouble/capture/frame-delta.mjs';
 
 const RULES = [
   ['JWT', /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}/g],
@@ -24,13 +25,23 @@ const BINARY = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico
 
 export function scan(dirs) {
   const findings = [];
+  // A checkpoint take's stream frames are what changed from frame to frame (frame-delta.mjs): a token can sit across
+  // two of them, so a raw stream folder is read whole again, frame by frame.
+  const deltaText = dir => {
+    const fs = readdirSync(dir).filter(f => /^\d+\.json$/.test(f)).sort();
+    let frames; try { frames = fs.map(f => JSON.parse(readFileSync(join(dir, f), 'utf8'))); } catch (e) { return null; }
+    if (!frames.some(fr => fr && fr.keep)) return null;
+    const ex = expandFrames(frames).frames, byN = new Map(ex.map(fr => [fr.n, fr]));
+    return new Map(fs.map((f, i) => [f, byN.has(frames[i].n) ? JSON.stringify(byN.get(frames[i].n)) : JSON.stringify(frames[i])]));
+  };
   const walk = (root, dir) => {
+    const whole = /(^|[\\/])streams[\\/][^\\/]+$/.test(dir) ? deltaText(dir) : null;
     for (const f of readdirSync(dir)) {
       const p = join(dir, f);
       let st; try { st = statSync(p); } catch (e) { continue; }
       if (st.isDirectory()) { if (!SKIP_DIRS.has(f)) walk(root, p); continue; }
       if (BINARY.has(extname(f).toLowerCase()) || st.size > 64 * 1024 * 1024) continue;
-      const text = readFileSync(p).toString('latin1');
+      const text = whole && whole.has(f) ? whole.get(f) : readFileSync(p).toString('latin1');
       const rel = relative(root, p).replace(/\\/g, '/');
       for (const [name, re] of RULES) {
         re.lastIndex = 0;

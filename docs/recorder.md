@@ -158,6 +158,16 @@ browser, `"record": { "mode": "checkpoints" }` does the same.
   at any window size (`data-sd-anchor`). A map's view or a chart drawn for the capture's window is fitted again to
   the container it has (`data-sd-fit`).
 
+**Streamed answers as what changed.** A checkpoint take's streamed frames are written as the part that changed
+from the frame before (`packages/capture/frame-delta.mjs`), and the build makes each whole again. On Dec 2026's
+recordings that's 263 MB of frames in 89 MB; a 4-minute answer, 72 MB in 12 MB. Other takes write whole frames, and
+the build reads both.
+
+**Apps recorded apart, joined.** Each app can have a take of its own, so one can be recorded again without the
+others: `node packages/capture/join.mjs --out <raw folder> <take's raw folder> <take's raw folder>` makes them one
+recording, the first take's path first, then a switch to the next take's app. Each app's key is demo.json's, as for
+any recording. Only checkpoint takes join, and an app is in one take only.
+
 Hovers that show a card only by script aren't recorded yet; CSS hovers work as they do live. Controls she never used
 do nothing in the replica. The build, edits, presenter swap and player are the usual ones. `scenecast fidelity` walks
 a checkpoint replica as she presents it (`walk`, [checklist](engine/checklist.md)).

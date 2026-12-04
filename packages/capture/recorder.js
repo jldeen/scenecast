@@ -428,7 +428,7 @@ async function recCapture(A, ev, trigger) {
       const O = recOwn();
       if (O) O.after();
       await fetchResources(p, [{ urls: r.urls, frame: p.mainFrame() }]);
-      await post('/frame', { stream: name, n: frames.length, t, html: r.html, urls: r.urls, inline: r.inline, meta: r.meta });
+      await post('/frame', { stream: name, n: frames.length, t, html: r.html, urls: r.urls, inline: r.inline, meta: r.meta, ...(CK ? { delta: true } : {}) });
       frames.push(t);
     } catch (e) { rlogr('frame: ' + String(e.message || e).slice(0, 120)); }
   };

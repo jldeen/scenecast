@@ -127,6 +127,9 @@ try {
   check('a screen that changed after a step she\'d made before: the change is a step of its own', !!lateStep && !!lateFrom && lateStep.checkpoint === lateFrom[0], JSON.stringify(lateStep));
   const menuFrom = clicks.find(p => /More options/.test(JSON.stringify(p.click)));
   check('the menu\'s screen has the styles it brings while it\'s open', !!menuFrom && /\.fx-menu\s*\{[^}]*background:\s*rgb\(250,\s*240,\s*255\)/.test(snapOf(menuFrom.checkpoint)), menuFrom && menuFrom.checkpoint);
+  // Streamed answers are written as what changed from frame to frame (frame-delta.mjs), and built whole.
+  const deltas = Object.values(rec.streams).map(st => readdirSync(join(tmp, 'raw', 'streams', st.raw)).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(tmp, 'raw', 'streams', st.raw, f), 'utf8'))));
+  check('a streamed answer\'s frames are written as what changed', deltas.length === 2 && deltas.every(fs => fs.length > 2 && !fs[0].keep && fs.slice(1).some(f => f.keep)), JSON.stringify(deltas.map(fs => fs.map(f => f.keep ? 'd' : 'w').join(''))));
   check('no two screens of one app are the same capture', new Set(Object.values(rec.states).map(st => `${st.app} ${st.snap}`)).size === Object.keys(rec.states).length);
   await browser.close(); browser = null;
   await cmd('capture', 'stop');
@@ -138,6 +141,8 @@ try {
   check('scenecast build', r.code === 0 && existsSync(join(DEMO, 'manifest.json')), r.out.slice(-1500));
   console.log(`TIME build ${times.build} s`);
   const snaps = readdirSync(join(DEMO, 'data', 'snaps')).filter(f => f.endsWith('.html'));
+  const built = Object.keys(rec.streams).map(k => { try { return JSON.parse(readFileSync(join(DEMO, 'data', 'streams', `${k}.json`), 'utf8')).frames.length; } catch (e) { return 0; } });
+  check('the streamed answers are built whole, frame by frame', built.length === 2 && built.every(n => n > 2), JSON.stringify(built));
   check('the built screens keep their node ids', snaps.length > 0 && snaps.every(f => readFileSync(join(DEMO, 'data', 'snaps', f), 'utf8').includes(' data-sdn="')), snaps.join(' '));
 
   // 3 · Walked as she presents it.
