@@ -114,8 +114,11 @@ export function startLive(demo, log = console) {
     async info() {
       const out = {};
       for (const [id, cfg] of apps) {
-        const r = !!(await ready.get(id)) && !down.has(id);
-        out[id] = { url: liveUrl(cfg), ready: r, steps: r && !liveSecrets({ steps: cfg.steps }, demo.dir).length ? readSteps(cfg, demo.dir) : [] };
+        let r = !!(await ready.get(id)) && !down.has(id), steps = [];
+        // One app's steps file that can't be read is that app's alone: it plays its captures, the others stay live.
+        try { if (r && !liveSecrets({ steps: cfg.steps }, demo.dir).length) steps = readSteps(cfg, demo.dir); }
+        catch (e) { r = false; log.error(`live app ${id}: its steps file can't be read (${cfg.steps})`); }
+        out[id] = { url: liveUrl(cfg), ready: r, steps };
       }
       return out;
     },

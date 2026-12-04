@@ -2518,9 +2518,10 @@ async function liveNext(app) {
   try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { if (!e.cancelled) note(e); } finally { L.stepping = false; }
   liveDrain(app);
 }
+// A kept ⌥N plays as a fresh one would: after the app's last step that's the next app on the path.
 function liveDrain(app) {
   const L = app.live;
-  if (L.queued && !L.busy && !L.stepping) { L.queued = false; liveNext(app); }
+  if (L.queued && !L.busy && !L.stepping) { L.queued = false; if (active === app.id) next(app); }
 }
 async function liveBack(app) {
   const L = app.live;

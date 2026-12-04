@@ -75,3 +75,24 @@ test("a live app whose port something else holds isn't started or trusted", asyn
     assert.ok(!existsSync(join(dir, 'ran')), 'the backend never ran');
   } finally { live.stop(); other.close(); }
 });
+
+test("one app's broken steps file leaves the other live apps as they are", async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createServer } = await import('node:net');
+  const { startLive } = await import('./live.mjs');
+  const free = () => new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+  const dir = mkdtempSync(join(tmpdir(), 'sd-live-steps-'));
+  writeFileSync(join(dir, 'backend.mjs'), "process.getBuiltinModule('node:http').createServer((q, r) => r.end()).listen(+process.argv[2], '127.0.0.1')");
+  writeFileSync(join(dir, 'good.json'), '[{"wait":1}]');
+  writeFileSync(join(dir, 'bad.json'), '[{"wait":');
+  const lines = [];
+  const live = startLive({ dir, cfg: { liveApps: { a: { command: ['backend.mjs', '{port}'], port: await free(), steps: 'good.json' }, b: { command: ['backend.mjs', '{port}'], port: await free(), steps: 'bad.json' } } } }, { error: m => lines.push(m) });
+  try {
+    const info = await live.info();
+    assert.deepEqual([info.a.ready, info.a.steps], [true, [{ wait: 1 }]]);
+    assert.deepEqual([info.b.ready, info.b.steps], [false, []]);
+    assert.match(lines.join('\n'), /live app b: its steps file can't be read \(bad\.json\)/);
+  } finally { live.stop(); }
+});
