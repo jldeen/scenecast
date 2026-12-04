@@ -426,7 +426,7 @@ async function composerTry(f, entry, how, input = 'type') {
     row.ok = true; composer.passed++;
   });
 }
-const fields = composerFields(flow);
+const fields = composerFields(flow).filter(f => !LIVE.has(f.app));
 
 // ---- run: everything side by side, as many pages at once as --jobs allows.
 const partSecs = {};
