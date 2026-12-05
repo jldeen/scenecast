@@ -10,6 +10,19 @@
 // agent there does it and answers here; ⌥ keys pressed in it come up through here to the player.
 (() => {
   if (window.parent === window || window.__d1live) return;
+  // How many of this window's own prompts went out (⌥P types the next one): counted from the app's own messages to its
+  // backend, so every window keeps its own count, however many viewers share one backend. The first prompt is the new
+  // session's submit plus its first send; each later one is a send to that session.
+  let promptSid = null, promptsSent = 0;
+  try {
+    const wsSend = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (d) {
+      try { if (typeof d === 'string' && /"type":"(submit_session_warmup|send_message)"/.test(d)) { const m = JSON.parse(d);
+        if (m.type === 'submit_session_warmup' && !promptSid) promptSid = m.request_id;
+        else if (m.type === 'send_message' && promptSid && m.session_id === promptSid) promptsSent++; } } catch (e) {}
+      return wsSend.call(this, d);
+    };
+  } catch (e) {}
   window.__d1live = true;
   const parent = window.parent;
   const send = m => parent.postMessage({ d1live: true, ...m }, '*');
@@ -187,6 +200,7 @@
       for (const [id, w] of [...kidWaits]) { kidWaits.delete(id); w.rej(new Error('stopped')); }
       return;
     }
+    if (m.d1live === 'sent?') return send({ d1live: 'done', id: m.id, ok: true, sent: promptsSent });
     if (m.d1live === 'step') chain = chain.then(async () => { if (held) await held.ready; }).then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
   // A presenter key that's a dead key on her layout (⌥N is ˜ on a US Mac) brings a composition preventDefault can't stop:

@@ -1675,6 +1675,7 @@ async function liveLoad(app, n) {
     L.buffer = null;
     old.remove();
     L.index = done;
+    L.lastPrompt = L.steps.slice(0, done).reduce((k, st, i) => isPromptStep(st) ? i : k, -1);
     L.stale = false;
     if (active === app.id) { try { f.contentWindow.focus(); } catch (e) {} }
     return true;
@@ -1699,7 +1700,7 @@ async function liveNext(app) {
     liveDrain(app); return;
   }
   L.stepping = true;
-  try { await liveStep(app.iframe.contentWindow, L.steps[L.index], false); L.index++; } catch (e) { if (!e.cancelled) note(e); } finally { L.stepping = false; }
+  try { const at = L.index; await liveStep(app.iframe.contentWindow, L.steps[at], false); if (isPromptStep(L.steps[at])) L.lastPrompt = at; L.index++; } catch (e) { if (!e.cancelled) note(e); } finally { L.stepping = false; }
   liveDrain(app);
 }
 // The step ⌥N would play next: after a rebuild, the one it lands on; during a step, the one after it.
@@ -1707,9 +1708,23 @@ function liveUpcoming(app) {
   const L = app.live;
   return L.busy && L.target != null ? L.target : L.stepping ? L.index + 1 : L.index;
 }
-function livePrompt(app) {
-  const step = app.live.steps[liveUpcoming(app)];
-  if (step && typeof step.type === 'string' && !step.frame) return liveNext(app);
+// ⌥P types the next prompt she hasn't typed yet, wherever she is (she may have clicked her own way there): into the
+// composer that has focus, else the one on screen. The step pointer moves to it, so ⌥N carries on from there.
+const isPromptStep = s => s && typeof s.type === 'string' && !s.frame;
+// How many prompts this window already sent (typed by hand counts too) comes from its agent; failing that, from the
+// prompts ⌥P and ⌥N typed here.
+async function livePrompt(app) {
+  const L = app.live;
+  if (L.busy || L.stepping) { if (isPromptStep(L.steps[liveUpcoming(app)])) return liveNext(app); return; }
+  const prompts = L.steps.map((s, i) => isPromptStep(s) ? i : -1).filter(i => i >= 0);
+  // This window's own count (its agent watches what it sends), never a count shared by everyone on the backend.
+  const id = ++liveSeq, win = app.iframe.contentWindow, ask = liveWait(win, 'done' + id, 3000);
+  win.postMessage({ d1live: 'sent?', id }, '*');
+  const sent = await ask.then(m => m.sent).catch(() => null);
+  const k = typeof sent === 'number' ? prompts[sent] : L.steps.findIndex((s, i) => i > (L.lastPrompt ?? -1) && isPromptStep(s));
+  if (k == null || k < 0 || L.busy || L.stepping) return;
+  L.index = k;
+  return liveNext(app);
 }
 function liveDrain(app) {
   const L = app.live;
@@ -1739,12 +1754,34 @@ async function liveBack(app) {
   liveDrain(app);
 }
 
+// The live app's look, Windows or macOS: ?os=windows|mac (remembered; ?os=auto forgets), else this computer's. The app
+// frame gets it as sd_os; its backend answers navigator.platform with it, as the app would see on that system.
+const LIVE_OS = (() => {
+  try {
+    const q = (new URL(location.href).searchParams.get('os') || '').toLowerCase();
+    if (q === 'auto') localStorage.removeItem('sd-os'); else if (q === 'windows' || q === 'mac') localStorage.setItem('sd-os', q);
+    const s = localStorage.getItem('sd-os'); if (s) return s;
+  } catch (e) {}
+  return /^win/i.test(navigator.userAgentData?.platform || navigator.platform || '') ? 'windows' : 'mac';
+})();
+const withOs = u => u + (u.includes('?') ? '&' : '?') + 'sd_os=' + LIVE_OS + LIVE_VIEWER;
+// Who's presenting, in the live app: ?presenter=<name>&login=<github login> (remembered; ?presenter=auto forgets). Hosted,
+// the site's sign-in names the viewer and these override it. Nothing set: the recording's own person.
+const LIVE_VIEWER = (() => {
+  try {
+    const q = new URL(location.href).searchParams;
+    if (q.get('presenter') === 'auto') { localStorage.removeItem('sd-presenter'); localStorage.removeItem('sd-login'); }
+    else { if (q.get('presenter')) localStorage.setItem('sd-presenter', q.get('presenter')); if (q.get('login')) localStorage.setItem('sd-login', q.get('login')); }
+    const n = localStorage.getItem('sd-presenter'), l = localStorage.getItem('sd-login');
+    return (n ? '&sd_name=' + encodeURIComponent(n) : '') + (l ? '&sd_login=' + encodeURIComponent(l) : '');
+  } catch (e) { return ''; }
+})();
 for (const a of flow.apps) {
   const f = appFrame(a.id);
   stage.appendChild(f);
   apps[a.id] = { id: a.id, iframe: f, state: null };
   const li = liveInfo[a.id];
-  if (li) apps[a.id].live = { url: li.url, steps: li.steps || [], index: 0, gen: 0, busy: 0, buffer: null, queued: false };
+  if (li) apps[a.id].live = { url: withOs(li.url), steps: li.steps || [], index: 0, gen: 0, busy: 0, buffer: null, queued: false };
 }
 // Each module's default export gets this API: on('key' | 'activate' | 'jump', fn) (a key hook returns true to take
 // the key), expose(name, value) (on window.d1, for the checks), and the stage, apps and step groups.
