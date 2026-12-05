@@ -1720,8 +1720,20 @@ async function livePrompt(app) {
   // This window's own count (its agent watches what it sends), never a count shared by everyone on the backend.
   const id = ++liveSeq, win = app.iframe.contentWindow, ask = liveWait(win, 'done' + id, 3000);
   win.postMessage({ d1live: 'sent?', id }, '*');
-  const sent = await ask.then(m => m.sent).catch(() => null);
-  const k = typeof sent === 'number' ? prompts[sent] : L.steps.findIndex((s, i) => i > (L.lastPrompt ?? -1) && isPromptStep(s));
+  const got = await ask.catch(() => null), sent = got && got.sent;
+  // In the canvas's endpoint field: the endpoint, typed at the usual pace (the steps file's own endpoint step gives it).
+  if (got && got.field) {
+    const at = L.steps.findIndex(s => s && s.frame && s.set && s.set.sel === '#' + got.field && typeof s.value === 'string');
+    if (at >= 0 && !L.busy && !L.stepping) {
+      L.stepping = true;
+      try { await liveStep(win, { frame: true, type: L.steps[at].value, into: { sel: '#' + got.field } }, false); L.index = at + 1; } catch (e) { if (!e.cancelled) note(e); } finally { L.stepping = false; }
+      return liveDrain(app);
+    }
+  }
+  // Otherwise the prompt that fits where she is: the New page, the first; a session, the next; a session with its canvas
+  // open, the last. Repeatable: the backend plays the turn that fits, every time.
+  const byContext = got && got.context ? prompts[Math.min({ new: 0, session: 1, canvas: 2 }[got.context] ?? 0, prompts.length - 1)] : null;
+  const k = byContext ?? (typeof sent === 'number' ? prompts[sent] : L.steps.findIndex((s, i) => i > (L.lastPrompt ?? -1) && isPromptStep(s)));
   if (k == null || k < 0 || L.busy || L.stepping) return;
   L.index = k;
   return liveNext(app);

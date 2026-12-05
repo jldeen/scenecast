@@ -190,6 +190,7 @@
       if (m.d1live === 'ready') { if ([...document.querySelectorAll('iframe')].some(f => f.contentWindow === e.source)) readyKids.add(e.source); }
       else if (m.d1live === 'key') { if (readyKids.has(e.source)) send(m); }
       else if (m.d1live === 'done') { const w = kidWaits.get(m.id); if (w && w.win === e.source) { kidWaits.delete(m.id); m.ok ? w.res() : w.rej(new Error(m.error)); } }
+      else if (m.d1live === 'focus') { const w = kidWaits.get(m.id); if (w && w.win === e.source) { kidWaits.delete(m.id); w.res(m.field); } }
       return;
     }
     const m = e.data;
@@ -200,7 +201,20 @@
       for (const [id, w] of [...kidWaits]) { kidWaits.delete(id); w.rej(new Error('stopped')); }
       return;
     }
-    if (m.d1live === 'sent?') return send({ d1live: 'done', id: m.id, ok: true, sent: promptsSent });
+    // Which field has focus here (a canvas frame answers its parent's question).
+    if (m.d1live === 'focus?') return send({ d1live: 'focus', id: m.id, field: document.activeElement && document.activeElement.id || '' });
+    // Where the presenter is, for ⌥P: the New page, a session, or a session with its canvas open; and the field focused
+    // in a canvas, if that's where she is.
+    if (m.d1live === 'sent?') return (async () => {
+      const inSession = /\/(workspaces|sessions)\//.test(location.pathname);
+      const canvas = visibleFrame();
+      let field = '';
+      if (canvas && document.activeElement === canvas) {
+        const id = 'f' + (++kidSeq);
+        field = await new Promise((res, rej) => { kidWaits.set(id, { win: canvas.contentWindow, res, rej }); canvas.contentWindow.postMessage({ d1live: 'focus?', id }, '*'); setTimeout(() => { if (kidWaits.delete(id)) res(''); }, 500); }).catch(() => '');
+      }
+      send({ d1live: 'done', id: m.id, ok: true, sent: promptsSent, context: !inSession ? 'new' : canvas ? 'canvas' : 'session', field });
+    })();
     if (m.d1live === 'step') chain = chain.then(async () => { if (held) await held.ready; }).then(async () => { await step(m.step, m.fast); if (m.fast) { await quiet(); rest(); } }).then(() => send({ d1live: 'done', id: m.id, ok: true }), err => send({ d1live: 'done', id: m.id, ok: false, error: String(err && err.message || err) }));
   });
   // A presenter key that's a dead key on her layout (⌥N is ˜ on a US Mac) brings a composition preventDefault can't stop:
