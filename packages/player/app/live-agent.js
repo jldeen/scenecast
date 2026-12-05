@@ -69,6 +69,14 @@
     const t0 = Date.now();
     for (;;) { const el = pick(q); if (el) return el; if (Date.now() - t0 > timeout) throw new Error('not found: ' + JSON.stringify(q)); await sleep(50); }
   }
+  // Brought to the top of the list it's in, by scrolling that list only. scrollIntoView also scrolls the page itself
+  // (even one that hides its overflow) when the list can't go far enough, which moved the whole app up under the
+  // window controls.
+  function toTop(el, behavior) {
+    let c = el.parentElement;
+    while (c && c !== document.body && !(c.scrollHeight > c.clientHeight && /auto|scroll|overlay/.test(getComputedStyle(c).overflowY))) c = c.parentElement;
+    if (c && c !== document.body) c.scrollBy({ top: el.getBoundingClientRect().top - c.getBoundingClientRect().top, behavior });
+  }
   // A real click's events, at the control's centre, on what's on top there (as the pointer would be).
   function click(el) {
     // Scrolled to only when its centre is off the screen: a list that's still settling isn't moved for nothing.
@@ -149,7 +157,7 @@
   async function step(s, fast) {
     const timeout = s.timeout || 10000;
     if (s.frame) return inFrame(s, fast, timeout);
-    if (s.scrollTo !== undefined) { const el = await waitFor(s.scrollTo, timeout); el.scrollIntoView({ block: 'start', behavior: fast ? 'auto' : 'smooth' }); return sleep(fast ? 50 : 700); }
+    if (s.scrollTo !== undefined) { const el = await waitFor(s.scrollTo, timeout); toTop(el, fast ? 'auto' : 'smooth'); return sleep(fast ? 50 : 700); }
     if (s.set !== undefined) {
       const el = await waitFor(s.set, timeout);
       const proto = Object.getPrototypeOf(el), d = Object.getOwnPropertyDescriptor(proto, 'value');
