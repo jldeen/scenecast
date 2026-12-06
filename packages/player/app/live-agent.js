@@ -2,7 +2,8 @@
 // a frame. It does the player's steps with real DOM events, so the app's own code answers them, and it passes the
 // presenter's ⌥ keys back to the player, which can't see keys pressed inside another origin's frame.
 //   player → app: { d1live: 'step', id, step, fast }      app → player: { d1live: 'done', id, ok, error }
-//   app → player: { d1live: 'ready' } on load, { d1live: 'key', code, key, altKey, ctrlKey, metaKey, shiftKey }
+//   app → player: { d1live: 'ready' } on load, { d1live: 'key', code, key, altKey, ctrlKey, metaKey, shiftKey },
+//   { d1live: 'chrome', title, icon } on load and whenever the app changes its title or icon (the player's tab shows them)
 // A step is one of { click: "text" | { text, nth, role, name, sel } }, { type: "text", ms }, { press: "Enter" },
 // { wait: ms }, { scrollTo: <click target> }, { set: <click target>, value } (a slider or field's value, with its input
 // event), { hover: <click target> } (the pointer comes to rest on it: a submenu opens, nothing is chosen). A click waits for its control (up to step.timeout, 10 s), so steps can follow page loads.
@@ -278,6 +279,9 @@
     if (e.key === 'Dead' || e.isComposing) holdDeadKey();
     send({ d1live: 'key', code: e.code, key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey });
   }, true);
-  const ready = () => send({ d1live: 'ready' });
+  // The app's own title and icon, for the player's tab: the player can't read a frame from another origin.
+  let shown = '';
+  const chrome = () => { const i = document.querySelector('link[rel~="icon"]'), c = { title: document.title, icon: i ? i.href : '' }; if (JSON.stringify(c) !== shown) { shown = JSON.stringify(c); send({ d1live: 'chrome', ...c }); } };
+  const ready = () => { send({ d1live: 'ready' }); chrome(); new MutationObserver(chrome).observe(document.head, { childList: true, subtree: true, characterData: true, attributes: true }); };
   if (document.readyState === 'loading') addEventListener('DOMContentLoaded', ready, { once: true }); else ready();
 })();

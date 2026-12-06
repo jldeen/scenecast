@@ -1503,14 +1503,17 @@ function prefetch(app) {
 }
 
 // ---- apps, beats, presenter keys ------------------------------------------------------------------------------
+const liveChrome = new WeakMap();
 function syncChrome() {
   const app = apps[active];
-  let d; try { d = app.iframe.contentDocument; } catch (e) { return; }
-  if (!d) return;
-  const title = (S[app.state] && S[app.state].title) || d.title;
+  // A live app's frame can't be read (another origin): its step agent reports its title and icon instead.
+  let d = null; try { d = app.iframe.contentDocument; } catch (e) {}
+  const c = d ? null : liveChrome.get(app.iframe.contentWindow);
+  if (!d && !c) return;
+  const title = (S[app.state] && S[app.state].title) || (d ? d.title : c.title);
   if (title && document.title !== title) document.title = title;
-  const icon = d.querySelector('link[rel~="icon"]');
-  const href = icon ? icon.href : (flow.apps.find(a => a.id === active) || {}).icon;
+  const icon = d ? d.querySelector('link[rel~="icon"]') : null;
+  const href = (icon ? icon.href : c && c.icon) || (flow.apps.find(a => a.id === active) || {}).icon;
   if (href && fav.href !== href) fav.href = href;
 }
 function activate(id) {
@@ -1631,6 +1634,7 @@ window.addEventListener('message', e => {
   if (!m || typeof m.d1live !== 'string') return;
   const app = Object.values(apps).find(a => a.live && (a.iframe.contentWindow === e.source || (a.live.buffer && a.live.buffer.contentWindow === e.source)));
   if (!app) return;
+  if (m.d1live === 'chrome') { liveChrome.set(e.source, { title: m.title, icon: m.icon }); if (app.id === active) syncChrome(); return; }
   if (m.d1live === 'key') {
     const ev = { code: m.code, key: m.key, altKey: m.altKey, ctrlKey: m.ctrlKey, metaKey: m.metaKey, shiftKey: m.shiftKey, isComposing: false, target: document.body, preventDefault() {}, stopPropagation() {} };
     return onKey(ev, apps[active], document);
@@ -1677,7 +1681,7 @@ async function liveLoad(app, n) {
     L.index = done;
     L.lastPrompt = L.steps.slice(0, done).reduce((k, st, i) => isPromptStep(st) ? i : k, -1);
     L.stale = false;
-    if (active === app.id) { try { f.contentWindow.focus(); } catch (e) {} }
+    if (active === app.id) { syncChrome(); try { f.contentWindow.focus(); } catch (e) {} }
     return true;
   } catch (e) { note(e); if (f && f !== app.iframe) { liveDrop(f.contentWindow); f.remove(); } if (L.buffer === f) L.buffer = null; } finally { L.busy--; }
   return false;
